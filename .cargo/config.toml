@@ -1,0 +1,8 @@
+[alias]
+lint = "clippy --locked --workspace --all-targets --all-features -- -D warnings"
+test-all = "test --locked --workspace --all-features"
+
+# Develop against the rust_tabletop checkout next to this one, so engine changes show up
+# immediately. Remove this section to build against the git repository instead.
+[patch."https://github.com/tgonzalez89/rust_tabletop"]
+tabletop-core = { path = "../rust_tabletop/crates/tabletop-core" }

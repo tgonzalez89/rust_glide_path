@@ -1,0 +1,23 @@
+[package]
+name = "glide-path-cli"
+description = "Glide Path in the terminal."
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "glide-path"
+path = "src/main.rs"
+
+[dependencies]
+tabletop-core.workspace = true
+
+[lints]
+workspace = true
