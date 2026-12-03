@@ -1,0 +1,15 @@
+// GLC - Glacier Strip. Segments from the start; the last is the runway.
+RouteDef(
+  id: "GLC",
+  name: "Glacier Strip",
+  tier: Legendary,
+  segments: [
+    (traffic_dice: 2),
+    (heading: Some([-1, 0])),
+    (traffic: 1),
+    (heading: Some([0, 1]), events: [RadioSilence]),
+    (traffic: 1, traffic_dice: 1),
+    (heading: Some([0])),
+    (traffic: 1),
+  ],
+)

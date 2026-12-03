@@ -169,6 +169,22 @@ fn pilot_options() -> Vec<Pilot> {
         .collect()
 }
 
+/// "S05 Mountain Gusts (Challenging: Crosswind)".
+fn scenario_label(info: &ScenarioInfo) -> String {
+    let modules: Vec<String> = info.modules.iter().map(|m| format!("{m:?}")).collect();
+    if modules.is_empty() {
+        format!("{} {} ({})", info.id, info.name, info.tier)
+    } else {
+        format!(
+            "{} {} ({}: {})",
+            info.id,
+            info.name,
+            info.tier,
+            modules.join(", ")
+        )
+    }
+}
+
 fn pilot_label(pilot: Pilot) -> String {
     match pilot {
         Pilot::Human => "Person".to_owned(),
@@ -328,11 +344,7 @@ impl GpMenu {
         Self::choice(
             "Scenario",
             Field::Scenario,
-            self.settings
-                .scenarios
-                .iter()
-                .map(|s| format!("{} ({})", s.name, s.tier))
-                .collect(),
+            self.settings.scenarios.iter().map(scenario_label).collect(),
             self.settings.scenario,
         )
     }

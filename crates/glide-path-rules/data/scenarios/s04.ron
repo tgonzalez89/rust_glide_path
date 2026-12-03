@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S04",
+  name: "Training Flight",
+  route: "MRB",
+  profile: "Calm",
+  modules: [Trainee],
+  abilities: 1,
+)

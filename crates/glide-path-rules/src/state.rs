@@ -1,4 +1,6 @@
-//! The state the base rules touch, and the station effects.
+//! The state the rules touch, and the station effects.
+
+use std::time::Duration;
 
 use rand::RngExt;
 use tabletop_core::{Ctx, Events, Visible};
@@ -7,10 +9,13 @@ use crate::data::Scenario;
 use crate::events::Event;
 use crate::flight::{Descent, Route};
 use crate::game::GlidePath;
+use crate::modules::{FaultId, Modules, Source, Trainee};
 use crate::outcome::{LossReason, RuleError};
-use crate::panel::{Panel, focused};
+use crate::panel::{Panel, Placed, Slot, focused};
 use crate::tuning::Tuning;
-use crate::types::{Die, DieId, MAX_FACE, MIN_FACE, Seat, SeatMap, SlotId, StationKind};
+use crate::types::{
+    Die, DieId, MAX_FACE, MIN_FACE, Seat, SeatMap, SeatRule, SlotId, StationKind, ValueSet,
+};
 
 /// An immediate loss, or nothing.
 pub(crate) type Flow = Result<(), LossReason>;
@@ -53,13 +58,15 @@ impl<'a, 'b> Fx<'a, 'b> {
     }
 }
 
-/// Everything the base rules touch.
+/// Everything the rules touch, except the phase.
 #[derive(Debug, Clone)]
 pub(crate) struct Core {
     pub(crate) panel: Panel,
     pub(crate) route: Route,
     pub(crate) descent: Descent,
     pub(crate) hands: SeatMap<Vec<Die>>,
+    /// Dice still to come from the reserve this round (Low Visibility).
+    pub(crate) reserve: SeatMap<u8>,
     pub(crate) tilt: i8,
     pub(crate) low: u8,
     pub(crate) high: u8,
@@ -70,17 +77,22 @@ pub(crate) struct Core {
     pub(crate) traffic_supply: u8,
     pub(crate) final_speed: Option<u8>,
     pub(crate) round: u16,
+    pub(crate) modules: Modules,
+    /// Game time when this round's placement began (Timer).
+    pub(crate) placement_started: Duration,
     pub(crate) tuning: Tuning,
 }
 
 impl Core {
-    /// The state at setup (rules §6).
+    /// The state at setup (rules §6), before the modules' random setup.
     pub(crate) fn new(scenario: &Scenario) -> Result<Self, RuleError> {
         let bad = |why: &str| RuleError::BadScenario(why.to_owned());
         if scenario.route.segments.len() < 2 {
             return Err(bad("the route is too short"));
         }
-        if scenario.descent.steps.len() < 2 {
+        let modules = Modules::new(&scenario.modules, &scenario.faults, &scenario.tuning);
+        let start = usize::from(modules.late_clearance);
+        if scenario.descent.steps.len() < start + 2 {
             return Err(bad("the descent profile is too short"));
         }
         let tuning = scenario.tuning.clone();
@@ -92,12 +104,15 @@ impl Core {
         let mut route = scenario.route.clone();
         route.current = 0;
         let mut descent = scenario.descent.clone();
-        descent.current = 0;
+        descent.current = start;
+        let mut panel = Panel::base();
+        modules.adapt(&mut panel);
         Ok(Self {
-            panel: Panel::base(),
+            panel,
             route,
             descent,
             hands: SeatMap::default(),
+            reserve: SeatMap::default(),
             tilt: 0,
             low: tuning.start_low,
             high: tuning.start_high,
@@ -107,9 +122,32 @@ impl Core {
             retry_supply: tuning.retry_tokens,
             traffic_supply,
             final_speed: None,
-            round: 1,
+            round: u16::try_from(start + 1).unwrap_or(1),
+            modules,
+            placement_started: Duration::ZERO,
             tuning,
         })
+    }
+
+    fn die(&self, seat: Seat, die: DieId) -> Result<Die, RuleError> {
+        self.hands
+            .get(seat)
+            .iter()
+            .find(|d| d.id == die)
+            .copied()
+            .ok_or(RuleError::NoSuchDie(die))
+    }
+
+    /// Whether `seat` may put `value` from `source` on `slot`.
+    pub(crate) fn check_slot(
+        &self,
+        seat: Seat,
+        value: u8,
+        slot: SlotId,
+        source: Source,
+    ) -> Result<(), RuleError> {
+        self.panel.check(seat, value, slot)?;
+        self.modules.check(seat, value, slot, source)
     }
 
     /// The value `seat`'s die would have on `slot` after `focus`, if the placement is legal.
@@ -120,14 +158,12 @@ impl Core {
         slot: SlotId,
         focus: i8,
     ) -> Result<u8, RuleError> {
-        let die = self
-            .hands
-            .get(seat)
-            .iter()
-            .find(|d| d.id == die)
-            .ok_or(RuleError::NoSuchDie(die))?;
+        let die = self.die(seat, die)?;
+        if slot.station == StationKind::Training {
+            return Err(RuleError::TrainingNeedsToken);
+        }
         let value = focused(die.value, focus, self.focus)?;
-        self.panel.check(seat, value, slot)?;
+        self.check_slot(seat, value, slot, Source::Die)?;
         Ok(value)
     }
 
@@ -143,21 +179,82 @@ impl Core {
         let value = self.check_place(seat, die, slot, focus)?;
         self.hands.get_mut(seat).retain(|d| d.id != die);
         self.focus = self.focus.saturating_sub(focus.unsigned_abs());
-        let target = self
-            .panel
-            .slot_mut(slot)
-            .ok_or(RuleError::Internal("checked slot vanished"))?;
-        target.occupant = Some(crate::panel::Placed { seat, value });
+        self.occupy(seat, slot, value)?;
         fx.emit(Event::DiePlaced {
             seat,
             slot,
             value,
             focus,
         });
-        Ok(self.resolve(slot, value, fx))
+        Ok(self.effect(slot, value, fx))
     }
 
-    fn resolve(&mut self, slot: SlotId, value: u8, fx: &mut Fx<'_, '_>) -> Flow {
+    /// The die value and the token, if `seat` may put `die` on their Training slot and the
+    /// next trainee token on `token_slot` (Trainee).
+    pub(crate) fn check_train(
+        &self,
+        seat: Seat,
+        die: DieId,
+        token_slot: SlotId,
+    ) -> Result<(u8, u8), RuleError> {
+        let value = self.die(seat, die)?.value;
+        self.check_slot(seat, value, Trainee::slot(seat), Source::Die)?;
+        let token = self
+            .modules
+            .trainee
+            .as_ref()
+            .and_then(|t| t.next_for(seat))
+            .ok_or(RuleError::CannotTrain)?;
+        self.check_slot(seat, token, token_slot, Source::Token)?;
+        Ok((value, token))
+    }
+
+    /// Put `seat`'s die on their Training slot, then the next trainee token on `token_slot`,
+    /// and resolve the token's slot.
+    pub(crate) fn train(
+        &mut self,
+        seat: Seat,
+        die: DieId,
+        token_slot: SlotId,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let (value, token) = self.check_train(seat, die, token_slot)?;
+        self.hands.get_mut(seat).retain(|d| d.id != die);
+        let training = Trainee::slot(seat);
+        self.occupy(seat, training, value)?;
+        fx.emit(Event::DiePlaced {
+            seat,
+            slot: training,
+            value,
+            focus: 0,
+        });
+        if let Some(trainee) = &mut self.modules.trainee {
+            trainee.take(seat);
+        }
+        self.occupy(seat, token_slot, token)?;
+        fx.emit(Event::TokenPlaced {
+            seat,
+            slot: token_slot,
+            value: token,
+        });
+        Ok(self.effect(token_slot, token, fx))
+    }
+
+    fn occupy(&mut self, seat: Seat, slot: SlotId, value: u8) -> Result<(), RuleError> {
+        let target = self
+            .panel
+            .slot_mut(slot)
+            .ok_or(RuleError::Internal("checked slot vanished"))?;
+        target.occupant = Some(Placed { seat, value });
+        Ok(())
+    }
+
+    /// The effect of `value` placed on `slot` (rules §3.2, §8).
+    fn effect(&mut self, slot: SlotId, value: u8, fx: &mut Fx<'_, '_>) -> Flow {
+        if self.modules.disabled(slot) {
+            fx.emit(Event::Disabled { slot });
+            return Ok(());
+        }
         match slot.station {
             StationKind::Attitude => self.attitude(fx),
             StationKind::Thrust => self.thrust(fx),
@@ -199,6 +296,26 @@ impl Core {
                 }
                 Ok(())
             }
+            StationKind::Fuel => {
+                if let Some(fuel) = &mut self.modules.fuel {
+                    fuel.fed = true;
+                }
+                self.burn(i16::from(value), fx)
+            }
+            StationKind::Training => Ok(()),
+            StationKind::IcyRung => {
+                self.icy_rung(slot, fx);
+                Ok(())
+            }
+            StationKind::Fault => {
+                if let (Some(faults), Some(fault)) =
+                    (&mut self.modules.faults, FaultId::of_slot(slot))
+                {
+                    faults.active.retain(|f| *f != fault);
+                    fx.emit(Event::FaultCleared { fault });
+                }
+                Ok(())
+            }
         }
     }
 
@@ -214,42 +331,122 @@ impl Core {
         }
     }
 
-    /// Attitude, once both dice are placed (rules §3.2).
+    /// Attitude, once both dice are placed (rules §3.2); then the wind dial turns (§8.4).
     fn attitude(&mut self, fx: &mut Fx<'_, '_>) -> Flow {
         let Some((cpt, fo)) = self.panel.pair(StationKind::Attitude) else {
             return Ok(());
         };
-        if cpt == fo {
-            return Ok(());
+        if cpt != fo {
+            let from = self.tilt;
+            // Toward the seat that played the higher die: Captain negative, First Officer
+            // positive.
+            let change = i16::from(fo) - i16::from(cpt);
+            self.tilt = clamp_i8(i16::from(from) + change);
+            fx.emit(Event::TiltChanged {
+                from,
+                to: self.tilt,
+            });
+            if self.tilt.abs() > self.tuning.max_tilt {
+                return Err(LossReason::Stall);
+            }
         }
-        let from = self.tilt;
-        // Toward the seat that played the higher die: Captain negative, First Officer positive.
-        let change = i16::from(fo) - i16::from(cpt);
-        self.tilt = clamp_i8(i16::from(from) + change);
-        fx.emit(Event::TiltChanged {
-            from,
-            to: self.tilt,
-        });
-        if self.tilt.abs() > self.tuning.max_tilt {
-            return Err(LossReason::Stall);
+        if let Some(wind) = &mut self.modules.wind {
+            wind.turn(self.tilt);
+            fx.emit(Event::DialTurned {
+                position: wind.position,
+                modifier: wind.modifier(),
+            });
         }
         Ok(())
     }
 
-    /// Thrust, once both dice are placed (rules §3.2).
+    /// Thrust, once both dice are placed (rules §3.2), with the wind (§8.4) and a fuel leak
+    /// (§8.2).
     fn thrust(&mut self, fx: &mut Fx<'_, '_>) -> Flow {
         let Some((cpt, fo)) = self.panel.pair(StationKind::Thrust) else {
             return Ok(());
         };
-        let speed = cpt.saturating_add(fo);
+        let wind = self
+            .modules
+            .wind
+            .as_ref()
+            .map_or(0, |w| i16::from(w.modifier()));
+        let speed = u8::try_from((i16::from(cpt) + i16::from(fo) + wind).max(0)).unwrap_or(u8::MAX);
         if self.descent.is_final() {
             self.final_speed = Some(speed);
             fx.emit(Event::FinalSpeed { speed });
-            return Ok(());
+        } else {
+            let advance = speed_to_advance(speed, self.low, self.high);
+            fx.emit(Event::SpeedResolved { speed, advance });
+            self.advance(advance, fx)?;
         }
-        let advance = speed_to_advance(speed, self.low, self.high);
-        fx.emit(Event::SpeedResolved { speed, advance });
-        self.advance(advance, fx)
+        if self.modules.fuel.as_ref().is_some_and(|f| f.leak) {
+            self.burn(i16::from(cpt.abs_diff(fo)) + 1, fx)?;
+        }
+        Ok(())
+    }
+
+    /// Burn `amount` fuel; running out loses (rules §8.1).
+    pub(crate) fn burn(&mut self, amount: i16, fx: &mut Fx<'_, '_>) -> Flow {
+        let Some(fuel) = &mut self.modules.fuel else {
+            return Ok(());
+        };
+        fuel.level = fuel.level.saturating_sub(amount);
+        fx.emit(Event::FuelChanged { level: fuel.level });
+        if fuel.level <= 0 {
+            return Err(LossReason::OutOfFuel);
+        }
+        Ok(())
+    }
+
+    /// A die on the Icy Brake ladder completes its rung when the other slot of the rung holds
+    /// one too (rules §8.5).
+    fn icy_rung(&mut self, slot: SlotId, fx: &mut Fx<'_, '_>) {
+        let pair = SlotId::new(StationKind::IcyRung, slot.index ^ 1);
+        if self.panel.slot(pair).is_none_or(|s| s.occupant.is_none()) {
+            return;
+        }
+        for id in [slot, pair] {
+            if let Some(target) = self.panel.slot_mut(id) {
+                target.deployed = true;
+            }
+        }
+        let Some(icy) = &mut self.modules.icy else {
+            return;
+        };
+        let rung = usize::from(slot.index / 2);
+        icy.completed = icy.completed.max(rung + 1);
+        fx.emit(Event::RungCompleted { rung });
+        self.brake_rating = if icy.done() {
+            icy.final_rating
+        } else {
+            icy.rungs.get(rung).copied().unwrap_or(0)
+        };
+        fx.emit(Event::BrakesChanged {
+            rating: self.brake_rating,
+        });
+    }
+
+    /// Reveal a random hidden fault: its token becomes a slot (rules §8.9).
+    pub(crate) fn reveal_fault(&mut self, fx: &mut Fx<'_, '_>) {
+        let Some(faults) = &mut self.modules.faults else {
+            return;
+        };
+        if faults.hidden.is_empty() {
+            return;
+        }
+        let index = fx.ctx.rng.random_range(0..faults.hidden.len());
+        let fault = faults.hidden.remove(index);
+        faults.active.push(fault);
+        let (seat, value) = fault.cleared_by();
+        let id = fault.slot();
+        self.panel.slots.push(Slot::new(
+            id.station,
+            id.index,
+            SeatRule::Only(seat),
+            ValueSet::of(&[value]),
+        ));
+        fx.emit(Event::FaultRevealed { fault });
     }
 
     /// Fly `steps` segments, checking each segment as it is left (rules §5.2).
@@ -327,6 +524,7 @@ pub(crate) mod testing {
             traffic,
             traffic_dice: 0,
             heading: None,
+            events: Vec::new(),
         }
     }
 
@@ -350,10 +548,14 @@ pub(crate) mod testing {
                         altitude: 0,
                         first: Seat::Captain,
                         retry: false,
+                        weather: Vec::new(),
                     })
                     .collect(),
                 current: 0,
             },
+            modules: Vec::new(),
+            abilities: 0,
+            faults: Vec::new(),
             tuning: Tuning::default(),
         }
     }

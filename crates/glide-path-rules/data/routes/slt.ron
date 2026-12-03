@@ -1,0 +1,16 @@
+// SLT - Saltmere International. Segments from the start; the last is the runway.
+RouteDef(
+  id: "SLT",
+  name: "Saltmere International",
+  tier: Legendary,
+  segments: [
+    (traffic_dice: 3),
+    (traffic: 2),
+    (traffic: 1, heading: Some([-1, 0, 1]), events: [Fault]),
+    (),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 1, heading: Some([0])),
+    (events: [Fault]),
+    (traffic: 2),
+  ],
+)

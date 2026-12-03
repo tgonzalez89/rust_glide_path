@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::modules::FaultId;
 use crate::outcome::Outcome;
 use crate::types::{Die, Seat, SlotId};
 
@@ -133,6 +134,66 @@ pub enum Event {
         /// The round that ended.
         round: u16,
     },
+    /// The round starts at once: no Briefing (Radio Silence).
+    BriefingSkipped {
+        /// Round number.
+        round: u16,
+        /// Altitude of this round's step.
+        altitude: u16,
+    },
+    /// A fault token was revealed (System Faults).
+    FaultRevealed {
+        /// Which.
+        fault: FaultId,
+    },
+    /// A fault token was cleared.
+    FaultCleared {
+        /// Which.
+        fault: FaultId,
+    },
+    /// A die had no effect: a fault disables its station.
+    Disabled {
+        /// Where it was placed.
+        slot: SlotId,
+    },
+    /// The fuel gauge changed.
+    FuelChanged {
+        /// Fuel now.
+        level: i16,
+    },
+    /// The Crosswind dial turned.
+    DialTurned {
+        /// Its position.
+        position: usize,
+        /// The speed modifier there.
+        modifier: i8,
+    },
+    /// A rung of the Icy Brake ladder was completed.
+    RungCompleted {
+        /// Which rung (from 0).
+        rung: usize,
+    },
+    /// A trainee token was taken and placed.
+    TokenPlaced {
+        /// By whom.
+        seat: Seat,
+        /// Where.
+        slot: SlotId,
+        /// Its value.
+        value: u8,
+    },
+    /// A pilot set a die aside for the round (Engine Out).
+    SetAside {
+        /// Who.
+        seat: Seat,
+    },
+    /// A pilot took a die from the reserve (Low Visibility).
+    ReserveDrawn {
+        /// Who.
+        seat: Seat,
+    },
+    /// Placement time ran out; unplaced dice are ignored (Timer).
+    TimeUp,
     /// A pilot left the game.
     Left {
         /// Who.
@@ -197,6 +258,28 @@ impl fmt::Display for Event {
             Self::BrakesChanged { rating } => write!(f, "Brake rating {rating}"),
             Self::FocusGained { total } => write!(f, "Focus tokens: {total}"),
             Self::RoundEnded { round } => write!(f, "Round {round} ended; descending"),
+            Self::BriefingSkipped { round, altitude } => {
+                write!(
+                    f,
+                    "Round {round} at {altitude} ft: radio silence, no Briefing"
+                )
+            }
+            Self::FaultRevealed { fault } => write!(f, "Fault revealed: {fault}"),
+            Self::FaultCleared { fault } => write!(f, "Fault {fault:?} cleared"),
+            Self::Disabled { slot } => write!(f, "{slot} is disabled by a fault: no effect"),
+            Self::FuelChanged { level } => write!(f, "Fuel {level}"),
+            Self::DialTurned { position, modifier } => {
+                write!(f, "Wind dial at {position}: speed {modifier:+}")
+            }
+            Self::RungCompleted { rung } => {
+                write!(f, "Icy Brake rung {} completed", rung.saturating_add(1))
+            }
+            Self::TokenPlaced { seat, slot, value } => {
+                write!(f, "{seat} placed trainee token {value} on {slot}")
+            }
+            Self::SetAside { seat } => write!(f, "{seat} set a die aside"),
+            Self::ReserveDrawn { seat } => write!(f, "{seat} took a die from the reserve"),
+            Self::TimeUp => f.write_str("Time is up: unplaced dice are ignored"),
             Self::Left { seat } => write!(f, "{seat} left the cockpit"),
             Self::GameOver(outcome) => write!(f, "{outcome}"),
         }

@@ -2,14 +2,18 @@
 
 use glide_path_rules::{CockpitView, Phase, SeatRule, Slot, StationKind};
 
-const STATIONS: [StationKind; 7] = [
+const STATIONS: [StationKind; 11] = [
     StationKind::Attitude,
     StationKind::Thrust,
     StationKind::Comms,
     StationKind::Gear,
     StationKind::Flaps,
     StationKind::Brakes,
+    StationKind::IcyRung,
     StationKind::Focus,
+    StationKind::Fuel,
+    StationKind::Training,
+    StationKind::Fault,
 ];
 
 /// The cockpit as `view.me` sees it, one line per entry.
@@ -46,20 +50,36 @@ pub(crate) fn cockpit(view: &CockpitView) -> Vec<String> {
     if let Some(speed) = view.final_speed {
         lines.push(format!("Final speed {speed}"));
     }
+    lines.extend(modules(view));
     for station in STATIONS {
-        let slots: Vec<String> = view.panel.station(station).map(slot).collect();
-        lines.push(format!("  {:<9} {}", station.to_string(), slots.join(" ")));
+        let slots: Vec<String> = view
+            .panel
+            .station(station)
+            .map(|s| slot(s, view.disabled(s.id)))
+            .collect();
+        if !slots.is_empty() {
+            lines.push(format!("  {:<10} {}", station.to_string(), slots.join(" ")));
+        }
     }
     let mut hand: Vec<String> = view.hand.iter().map(|d| d.value.to_string()).collect();
     if hand.is_empty() {
         hand.push("none".to_owned());
     }
+    let reserve = |n: u8| {
+        if n > 0 {
+            format!(" (+{n} in reserve)")
+        } else {
+            String::new()
+        }
+    };
     lines.push(format!(
-        "{} dice: {}   {} has {} dice left",
+        "{} dice: {}{}   {} has {} dice left{}",
         view.me,
         hand.join(" "),
+        reserve(view.reserve),
         view.me.partner(),
-        view.partner_dice
+        view.partner_dice,
+        reserve(view.partner_reserve),
     ));
     lines.push(phase(view));
     lines
@@ -97,8 +117,60 @@ fn route(view: &CockpitView) -> String {
     format!("Route:{}", segments.join(""))
 }
 
-/// One slot: its values and seat, then the die on it, `*` once deployed, `X` if blocked.
-fn slot(slot: &Slot) -> String {
+/// The modules' state and this round's weather, one line each.
+fn modules(view: &CockpitView) -> Vec<String> {
+    let m = &view.modules;
+    let mut lines = Vec::new();
+    if !view.weather().is_empty() {
+        let weather: Vec<String> = view.weather().iter().map(|w| format!("{w:?}")).collect();
+        lines.push(format!("Weather: {}", weather.join(", ")));
+    }
+    if let Some(fuel) = &m.fuel {
+        let leak = if fuel.leak { " (leaking)" } else { "" };
+        lines.push(format!("Fuel {}{leak}", fuel.level));
+    }
+    if let Some(trainee) = &m.trainee {
+        let row: Vec<String> = trainee.row.iter().map(ToString::to_string).collect();
+        lines.push(format!(
+            "Trainee tokens (CPT end ... FO end): {}",
+            row.join(" ")
+        ));
+    }
+    if let Some(wind) = &m.wind {
+        lines.push(format!(
+            "Wind dial at {}: speed {:+}",
+            wind.position,
+            wind.modifier()
+        ));
+    }
+    if let Some(icy) = &m.icy {
+        lines.push(format!(
+            "Icy Brakes: {}/{} rungs completed",
+            icy.completed,
+            icy.rungs.len()
+        ));
+    }
+    if let Some(faults) = &m.faults {
+        let active: Vec<String> = faults.active.iter().map(ToString::to_string).collect();
+        lines.push(format!(
+            "Faults: {} hidden; active: {}",
+            faults.hidden.len(),
+            if active.is_empty() {
+                "none".to_owned()
+            } else {
+                active.join("; ")
+            }
+        ));
+    }
+    if m.engine_out {
+        lines.push("Engines out: the plane advances 1 segment each round".to_owned());
+    }
+    lines
+}
+
+/// One slot: its values and seat, then the die on it, `*` once deployed, `X` if blocked,
+/// `!` while a fault disables it.
+fn slot(slot: &Slot, disabled: bool) -> String {
     let seat = match slot.seat {
         SeatRule::Only(seat) => format!(" {seat}"),
         SeatRule::Either => String::new(),
@@ -112,7 +184,8 @@ fn slot(slot: &Slot) -> String {
     } else {
         String::new()
     };
-    format!("[{}{seat}{state}]", slot.values)
+    let fault = if disabled { "!" } else { "" };
+    format!("[{}{seat}{state}{fault}]", slot.values)
 }
 
 fn phase(view: &CockpitView) -> String {
@@ -127,6 +200,10 @@ fn phase(view: &CockpitView) -> String {
             format!("Waiting for {} to reroll.", view.me.partner())
         }
         Phase::Reroll { .. } => "Choose dice to reroll.".to_owned(),
+        Phase::SetAside { done, .. } if done.contains(&view.me) => {
+            format!("Waiting for {} to set a die aside.", view.me.partner())
+        }
+        Phase::SetAside { .. } => "Engines out: set one die aside for this round.".to_owned(),
         Phase::Finished(outcome) => outcome.to_string(),
     }
 }

@@ -165,6 +165,14 @@ pub enum StationKind {
     Brakes,
     /// Gains a Focus token.
     Focus,
+    /// Burns fuel (Fuel module).
+    Fuel,
+    /// Takes a trainee token (Trainee module).
+    Training,
+    /// The Icy Brake ladder, two slots per rung (Icy Runway module).
+    IcyRung,
+    /// A revealed fault token, cleared by a matching die (System Faults module).
+    Fault,
 }
 
 impl fmt::Display for StationKind {
@@ -177,6 +185,10 @@ impl fmt::Display for StationKind {
             Self::Flaps => "Flaps",
             Self::Brakes => "Brakes",
             Self::Focus => "Focus",
+            Self::Fuel => "Fuel",
+            Self::Training => "Training",
+            Self::IcyRung => "Icy Brakes",
+            Self::Fault => "Fault",
         })
     }
 }

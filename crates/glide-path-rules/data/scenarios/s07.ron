@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S07",
+  name: "Squall Line",
+  route: "HLV",
+  profile: "Squall",
+  modules: [Fuel],
+  abilities: 2,
+)

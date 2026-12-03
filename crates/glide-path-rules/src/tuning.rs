@@ -20,6 +20,20 @@ pub struct Tuning {
     pub retry_tokens: u8,
     /// The most Focus tokens the crew may hold.
     pub focus_capacity: u8,
+    /// Fuel at the start (Fuel, Fuel Leak).
+    pub fuel: i16,
+    /// Fuel burnt at the end of a round with nothing on the Fuel slot.
+    pub fuel_penalty: i16,
+    /// The Crosswind dial's speed modifier at each position (Headwind negates them).
+    pub crosswind: Vec<i8>,
+    /// The Icy Brake ladder's rung values, in order.
+    pub icy_rungs: Vec<u8>,
+    /// The brake rating once every rung is completed.
+    pub icy_final: u8,
+    /// Seconds of placement per round (Timer).
+    pub round_seconds: u64,
+    /// Dice in hand with Low Visibility (the rest are the reserve).
+    pub low_visibility_hand: u8,
 }
 
 impl Default for Tuning {
@@ -32,6 +46,13 @@ impl Default for Tuning {
             traffic_tokens: 12,
             retry_tokens: 2,
             focus_capacity: 3,
+            fuel: 20,
+            fuel_penalty: 6,
+            crosswind: vec![2, 1, 0, -1, -2, -1, 0, 1],
+            icy_rungs: vec![2, 3, 4, 5],
+            icy_final: 6,
+            round_seconds: 60,
+            low_visibility_hand: 2,
         }
     }
 }

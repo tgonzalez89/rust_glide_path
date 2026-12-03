@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S10",
+  name: "Ridge Instructor",
+  route: "ODN",
+  profile: "Fogbank",
+  modules: [Trainee, Crosswind],
+  abilities: 1,
+)

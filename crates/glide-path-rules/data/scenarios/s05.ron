@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S05",
+  name: "Mountain Gusts",
+  route: "HLV",
+  profile: "Brisk",
+  modules: [Crosswind],
+  abilities: 1,
+)

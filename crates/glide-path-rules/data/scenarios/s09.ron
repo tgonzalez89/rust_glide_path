@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S09",
+  name: "Leaking Tank",
+  route: "KRS",
+  profile: "Brisk",
+  modules: [FuelLeak, Timer],
+  abilities: 2,
+)

@@ -5,11 +5,11 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use glide_path_rules::{
-    Action, Catalogue, CockpitView, Event, GlidePath, LossReason, Outcome, Scenario, Seat,
+    Action, Catalogue, CockpitView, Event, GlidePath, Outcome, Scenario, Seat, StationKind,
 };
 use rand::{RngExt, SeedableRng};
 use tabletop_core::choice::{ActionTree, Choice};
-use tabletop_core::{Engine, GameRng, Status};
+use tabletop_core::{Ctx, Engine, Game, GameRng, Status};
 use tabletop_net::Encoding;
 use tabletop_testkit::{Failure, NetPlan, Plan, network_play, random_play_saved, walked};
 
@@ -133,33 +133,111 @@ fn nobody_sees_the_partners_dice() -> Result<(), Failure> {
                 let pick = rng.borrow_mut().random_range(0..actions.len().max(1));
                 actions.get(pick).cloned()
             })?;
+            // Also the first option at every level: a fixed way to play.
+            play(&scenario, seed, first_action)?;
         }
     }
     Ok(())
 }
 
-#[test]
-fn fixed_games_end_the_same_way() -> Result<(), Failure> {
-    use LossReason::{Collision, Stall};
-    // Always taking the first option. A change here means the rules (or the order of the
-    // options) changed: check that it was intended, then update the list.
-    let expected = [
-        ("S01", [Collision, Stall, Collision]),
-        ("S02", [Collision, Collision, Stall]),
-    ];
-    let scenarios = scenarios()?;
-    for (id, outcomes) in expected {
-        let scenario = scenarios
-            .iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| Failure(format!("no scenario {id}")))?;
-        for (seed, reason) in (0..).zip(outcomes) {
-            assert_eq!(
-                play(scenario, seed, first_action)?,
-                Outcome::Lost(reason),
-                "{id} seed {seed}"
-            );
+/// A careful test pilot: never takes an action that loses at once (trying it on a copy of
+/// the game), fills its own Attitude and Thrust slots first, and otherwise picks at random.
+fn careful(game: &GlidePath, seat: Seat, rng: &mut GameRng) -> Option<Action> {
+    let view = game.view(seat);
+    let actions = walked::<GlidePath>(&view);
+    let survives = |action: &Action| {
+        let mut copy = game.clone();
+        let mut sim = GameRng::seed_from_u64(0);
+        let mut ctx = Ctx {
+            rng: &mut sim,
+            now: Duration::ZERO,
+        };
+        copy.apply(seat, action.clone(), &mut ctx).is_ok()
+            && !matches!(copy.status(), Status::Finished(Outcome::Lost(_)))
+    };
+    let controls = |action: &Action| match action {
+        Action::PlaceDie { slot, .. }
+        | Action::Train {
+            token_slot: slot, ..
+        } => {
+            matches!(slot.station, StationKind::Attitude | StationKind::Thrust)
         }
+        _ => false,
+    };
+    let safe: Vec<Action> = actions.iter().filter(|a| survives(a)).cloned().collect();
+    let urgent: Vec<Action> = safe.iter().filter(|a| controls(a)).cloned().collect();
+    let pool = [urgent, safe, actions]
+        .into_iter()
+        .find(|pool| !pool.is_empty())?;
+    pool.get(rng.random_range(0..pool.len())).cloned()
+}
+
+#[test]
+fn golden_games_end_the_same_way() -> Result<(), Failure> {
+    // One careful game per scenario: how it ends and the round it reached. A change here
+    // means the rules (or the order of the options) changed: check that it was intended, then
+    // update the list (the failure message prints the new one).
+    let expected: &[(&str, &str)] = &[
+        ("S01", "Lost: collision with traffic (round 4)"),
+        ("S02", "Lost: Attitude or Thrust was left empty (round 1)"),
+        ("S03", "Lost: out of fuel (round 6)"),
+        ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
+        ("S06", "Lost: landed short of the runway (round 6)"),
+        ("S07", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S08", "Lost: landed short of the runway (round 6)"),
+        ("S09", "Lost: landed short of the runway (round 6)"),
+        ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S11", "Lost: collision with traffic (round 1)"),
+        (
+            "S12",
+            "Lost: off course (tilt outside the heading window) (round 4)",
+        ),
+        ("S13", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S14", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ];
+    let mut actual = Vec::new();
+    for scenario in scenarios()? {
+        let fail = |why: String| Failure(format!("{}: {why}", scenario.id));
+        let (mut engine, _) =
+            Engine::<GlidePath>::new(scenario.clone(), 7).map_err(|e| fail(e.to_string()))?;
+        let mut rng = GameRng::seed_from_u64(7);
+        let mut steps = 0;
+        while let Status::Awaiting(seats) = engine.status() {
+            let seat = *seats
+                .first()
+                .ok_or_else(|| fail("nobody awaited".to_owned()))?;
+            let action = careful(engine.state(), seat, &mut rng)
+                .ok_or_else(|| fail(format!("{seat} has no action")))?;
+            engine
+                .submit(seat, action, Duration::ZERO)
+                .map_err(|e| fail(e.to_string()))?;
+            steps += 1;
+            if steps > 1000 {
+                return Err(fail("the game did not end".to_owned()));
+            }
+        }
+        let replayed = engine.replay().run().map_err(|e| fail(e.to_string()))?;
+        assert_eq!(replayed.status(), engine.status(), "{}", scenario.id);
+        let round = engine.view(Seat::Captain).round;
+        let Status::Finished(outcome) = engine.status() else {
+            return Err(fail("not finished".to_owned()));
+        };
+        actual.push((scenario.id.clone(), format!("{outcome} (round {round})")));
     }
+    let matches = actual.len() == expected.len()
+        && actual
+            .iter()
+            .zip(expected)
+            .all(|((id, text), (want_id, want))| id == want_id && text == want);
+    let listing: Vec<String> = actual
+        .iter()
+        .map(|(id, text)| format!("        (\"{id}\", \"{text}\"),"))
+        .collect();
+    assert!(
+        matches,
+        "golden games changed; new list:\n{}",
+        listing.join("\n")
+    );
     Ok(())
 }

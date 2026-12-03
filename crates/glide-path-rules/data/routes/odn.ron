@@ -1,0 +1,17 @@
+// ODN - Odenmark Ridge. Segments from the start; the last is the runway.
+RouteDef(
+  id: "ODN",
+  name: "Odenmark Ridge",
+  tier: Expert,
+  segments: [
+    (),
+    (traffic: 1, heading: Some([-2, -1])),
+    (),
+    (traffic: 1, traffic_dice: 1),
+    (heading: Some([-1, 0, 1])),
+    (traffic: 2),
+    (heading: Some([1, 2])),
+    (traffic: 1),
+    (traffic: 1),
+  ],
+)

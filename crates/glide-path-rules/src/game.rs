@@ -1,10 +1,14 @@
 //! The round structure and the [`Game`] implementation.
 
+use std::time::Duration;
+
+use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use tabletop_core::{Ctx, Events, Game, Reversal, Setup, Status};
 
 use crate::data::Scenario;
 use crate::events::Event;
+use crate::flight::{RouteEvent, Weather};
 use crate::outcome::{LossReason, Outcome, RuleError, WinFailure};
 use crate::state::{Core, Flow, Fx};
 use crate::types::{Die, DieId, Seat, SlotId, StationKind};
@@ -17,6 +21,13 @@ pub enum Phase {
     Briefing {
         /// Pilots who are ready.
         ready: Vec<Seat>,
+    },
+    /// Engine Out: each pilot sets one die aside for the round.
+    SetAside {
+        /// Who places first once both have.
+        active: Seat,
+        /// Pilots who did.
+        done: Vec<Seat>,
     },
     /// Pilots take turns placing dice.
     Placement {
@@ -50,12 +61,24 @@ pub enum Action {
         /// Net Focus adjustment.
         focus: i8,
     },
+    /// Trainee: put a die on your Training slot, then the next trainee token on `token_slot`.
+    Train {
+        /// The die for the Training slot.
+        die: DieId,
+        /// Where the token goes.
+        token_slot: SlotId,
+    },
     /// Spend a Retry token (the active pilot, before placing).
     SpendRetry,
     /// Reroll these dice (each pilot, after a Retry token; may be empty).
     SubmitReroll {
         /// The dice to reroll.
         dice: Vec<DieId>,
+    },
+    /// Engine Out: set this die aside for the round (each pilot).
+    SetAside {
+        /// The die.
+        die: DieId,
     },
 }
 
@@ -73,6 +96,14 @@ impl GlidePath {
         &self.phase
     }
 
+    /// The weather this round.
+    fn weather(&self, weather: Weather) -> bool {
+        self.core
+            .descent
+            .step()
+            .is_some_and(|s| s.weather.contains(&weather))
+    }
+
     fn ready(&mut self, seat: Seat, fx: &mut Fx<'_, '_>) -> Result<Flow, RuleError> {
         let Phase::Briefing { ready } = &mut self.phase else {
             return Err(RuleError::NotNow);
@@ -84,26 +115,24 @@ impl GlidePath {
         let all = ready.len() == Seat::ALL.len();
         fx.emit(Event::Ready { seat });
         if all {
-            self.start_round(fx)?;
+            self.start_round(fx);
         }
         Ok(Ok(()))
     }
 
     /// After the Briefing: collect Retry, route events, roll (rules §5.1).
-    fn start_round(&mut self, fx: &mut Fx<'_, '_>) -> Result<(), RuleError> {
+    fn start_round(&mut self, fx: &mut Fx<'_, '_>) {
+        let Some(step) = self.core.descent.step().cloned() else {
+            return;
+        };
         let core = &mut self.core;
-        let step = core
-            .descent
-            .step()
-            .ok_or(RuleError::Internal("no descent step"))?
-            .clone();
         if step.retry && core.retry_supply > 0 {
             core.retry_supply -= 1;
             core.retry += 1;
             fx.emit(Event::RetryCollected);
         }
-        let traffic_dice = core.route.here().map_or(0, |s| s.traffic_dice);
-        for _ in 0..traffic_dice {
+        let here = core.route.here().cloned();
+        for _ in 0..here.as_ref().map_or(0, |s| s.traffic_dice) {
             let roll = fx.roll();
             let target = (core.route.current + usize::from(roll - 1)).min(core.route.runway());
             let segment = match core.route.segments.get_mut(target) {
@@ -116,8 +145,43 @@ impl GlidePath {
             };
             fx.emit(Event::TrafficRolled { roll, segment });
         }
+        if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
+            core.reveal_fault(fx);
+        }
+        self.roll(fx);
+        fx.emit(Event::RoundStarted {
+            round: self.core.round,
+            first: step.first,
+        });
+        // Engine Out: each pilot sets a die aside (with Low Visibility it comes from the
+        // reserve, so there is nothing to choose).
+        if self.core.modules.engine_out && !self.weather(Weather::LowVisibility) {
+            self.phase = Phase::SetAside {
+                active: step.first,
+                done: Vec::new(),
+            };
+        } else {
+            self.start_placement(step.first, fx);
+        }
+    }
+
+    /// Each pilot rolls their dice (rules §5.1, §8.10).
+    fn roll(&mut self, fx: &mut Fx<'_, '_>) {
+        let low_visibility = self.weather(Weather::LowVisibility);
+        let core = &mut self.core;
+        let dice = core.tuning.dice_per_seat;
+        let in_hand = if low_visibility {
+            core.tuning.low_visibility_hand.min(dice)
+        } else {
+            dice
+        };
         for seat in Seat::ALL {
-            let dice: Vec<Die> = (0..core.tuning.dice_per_seat)
+            let mut reserve = dice - in_hand;
+            if low_visibility && core.modules.engine_out {
+                reserve = reserve.saturating_sub(1);
+            }
+            *core.reserve.get_mut(seat) = reserve;
+            let hand: Vec<Die> = (0..in_hand)
                 .map(|id| Die {
                     id: DieId(id),
                     value: fx.roll(),
@@ -127,20 +191,53 @@ impl GlidePath {
                 seat,
                 Event::DiceRolled {
                     seat,
-                    dice: dice.clone(),
+                    dice: hand.clone(),
                 },
             );
-            *core.hands.get_mut(seat) = dice;
+            *core.hands.get_mut(seat) = hand;
         }
-        fx.emit(Event::RoundStarted {
-            round: core.round,
-            first: step.first,
-        });
+    }
+
+    fn start_placement(&mut self, active: Seat, fx: &Fx<'_, '_>) {
+        self.core.placement_started = fx.ctx.now;
         self.phase = Phase::Placement {
-            active: step.first,
+            active,
             retried: false,
         };
-        Ok(())
+    }
+
+    fn set_aside(
+        &mut self,
+        seat: Seat,
+        die: DieId,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let Phase::SetAside { active, done } = &mut self.phase else {
+            return Err(RuleError::NotNow);
+        };
+        if done.contains(&seat) {
+            return Err(RuleError::AlreadyDone);
+        }
+        let hand = self.core.hands.get_mut(seat);
+        if !hand.iter().any(|d| d.id == die) {
+            return Err(RuleError::NoSuchDie(die));
+        }
+        hand.retain(|d| d.id != die);
+        done.push(seat);
+        let first = *active;
+        let all = done.len() == Seat::ALL.len();
+        fx.emit(Event::SetAside { seat });
+        if all {
+            self.start_placement(first, fx);
+        }
+        Ok(Ok(()))
+    }
+
+    fn active(&self, seat: Seat) -> Result<(), RuleError> {
+        match self.phase {
+            Phase::Placement { active, .. } if active == seat => Ok(()),
+            _ => Err(RuleError::NotNow),
+        }
     }
 
     fn place(
@@ -149,13 +246,73 @@ impl GlidePath {
         (die, slot, focus): (DieId, SlotId, i8),
         fx: &mut Fx<'_, '_>,
     ) -> Result<Flow, RuleError> {
-        if !matches!(self.phase, Phase::Placement { active, .. } if active == seat) {
-            return Err(RuleError::NotNow);
-        }
+        self.active(seat)?;
         if let Err(loss) = self.core.place(seat, die, slot, focus, fx)? {
             return Ok(Err(loss));
         }
+        self.after_placement(seat, fx);
         Ok(self.next_turn(seat, fx))
+    }
+
+    fn train(
+        &mut self,
+        seat: Seat,
+        (die, token_slot): (DieId, SlotId),
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        self.active(seat)?;
+        if let Err(loss) = self.core.train(seat, die, token_slot, fx)? {
+            return Ok(Err(loss));
+        }
+        self.after_placement(seat, fx);
+        Ok(self.next_turn(seat, fx))
+    }
+
+    /// Weather after a placement (rules §8.10): Turbulence rerolls the pilot's other dice;
+    /// Low Visibility brings a reserve die (and with Turbulence too, rerolls the hand).
+    fn after_placement(&mut self, seat: Seat, fx: &mut Fx<'_, '_>) {
+        let turbulence = self.weather(Weather::Turbulence);
+        let low_visibility = self.weather(Weather::LowVisibility);
+        let core = &mut self.core;
+        let mut rolled = Vec::new();
+        if low_visibility {
+            let reserve = core.reserve.get_mut(seat);
+            if *reserve == 0 {
+                return;
+            }
+            let id = DieId(core.tuning.dice_per_seat.saturating_sub(*reserve));
+            *reserve -= 1;
+            fx.emit(Event::ReserveDrawn { seat });
+            let hand = core.hands.get_mut(seat);
+            if turbulence {
+                for die in hand.iter_mut() {
+                    die.value = fx.roll();
+                    rolled.push(*die);
+                }
+            }
+            let die = Die {
+                id,
+                value: fx.roll(),
+            };
+            hand.push(die);
+            rolled.push(die);
+        } else if turbulence {
+            for die in core.hands.get_mut(seat).iter_mut() {
+                die.value = fx.roll();
+                rolled.push(*die);
+            }
+        }
+        if rolled.is_empty() {
+            return;
+        }
+        fx.others(
+            seat,
+            Event::RerollCount {
+                seat,
+                count: rolled.len(),
+            },
+        );
+        fx.private(seat, Event::Rerolled { seat, dice: rolled });
     }
 
     /// The partner's turn if they have dice, else the same pilot's, else the round ends.
@@ -252,34 +409,63 @@ impl GlidePath {
         if !core.panel.filled(StationKind::Attitude) || !core.panel.filled(StationKind::Thrust) {
             return Err(LossReason::ControlsNeglected);
         }
+        // Module steps: the Fuel penalty, then Engine Out's own advance (not in the final
+        // round, whose speed counts as 0).
+        if let Some(fuel) = &mut core.modules.fuel {
+            let starved = !fuel.leak && !fuel.fed;
+            fuel.fed = false;
+            if starved {
+                let penalty = core.tuning.fuel_penalty;
+                core.burn(penalty, fx)?;
+            }
+        }
         if core.descent.is_final() {
-            let failures = self.landing_failures();
-            let outcome = if failures.is_empty() {
-                Outcome::Landed
-            } else {
-                Outcome::RoughLanding(failures)
-            };
-            self.finish(outcome, fx);
+            if core.modules.engine_out {
+                core.final_speed = Some(0);
+            }
+            self.land(fx);
             return Ok(());
         }
+        if core.modules.engine_out {
+            core.advance(1, fx)?;
+        }
+        let silence = core
+            .route
+            .here()
+            .is_some_and(|s| s.has(RouteEvent::RadioSilence));
         fx.emit(Event::RoundEnded { round: core.round });
         core.descent.current += 1;
         core.panel.clear();
+        core.hands = crate::types::SeatMap::default();
         core.final_speed = None;
         if core.descent.is_final() && !core.route.at_runway() {
             return Err(LossReason::ShortLanding);
         }
         core.round = core.round.saturating_add(1);
+        let round = core.round;
         let altitude = core.descent.step().map_or(0, |s| s.altitude);
-        fx.emit(Event::BriefingStarted {
-            round: core.round,
-            altitude,
-        });
-        self.phase = Phase::Briefing { ready: Vec::new() };
+        if silence {
+            fx.emit(Event::BriefingSkipped { round, altitude });
+            self.start_round(fx);
+        } else {
+            fx.emit(Event::BriefingStarted { round, altitude });
+            self.phase = Phase::Briefing { ready: Vec::new() };
+        }
         Ok(())
     }
 
-    /// The landing conditions W1–W4 that fail.
+    /// The end of the final round: landed, or a rough landing (rules §5.4).
+    fn land(&mut self, fx: &mut Fx<'_, '_>) {
+        let failures = self.landing_failures();
+        let outcome = if failures.is_empty() {
+            Outcome::Landed
+        } else {
+            Outcome::RoughLanding(failures)
+        };
+        self.finish(outcome, fx);
+    }
+
+    /// The landing conditions W1–W5 that fail.
     fn landing_failures(&self) -> Vec<WinFailure> {
         let core = &self.core;
         let mut failures = Vec::new();
@@ -302,12 +488,38 @@ impl GlidePath {
                 brakes: core.brake_rating,
             });
         }
+        if let Some(trainee) = &core.modules.trainee
+            && !trainee.row.is_empty()
+        {
+            failures.push(WinFailure::TraineeTokensLeft {
+                count: trainee.row.len(),
+            });
+        }
+        if core.modules.icy.as_ref().is_some_and(|icy| !icy.done()) {
+            failures.push(WinFailure::IcyLadderIncomplete);
+        }
         failures
     }
 
     fn finish(&mut self, outcome: Outcome, fx: &mut Fx<'_, '_>) {
         fx.emit(Event::GameOver(outcome.clone()));
         self.phase = Phase::Finished(outcome);
+    }
+
+    /// Whether `action` would roll dice: weather rerolls, or the last die of a round followed
+    /// by Radio Silence (the next round starts at once).
+    fn rolls(&self, action: &Action) -> bool {
+        if !matches!(action, Action::PlaceDie { .. } | Action::Train { .. }) {
+            return false;
+        }
+        let core = &self.core;
+        let weather = core.descent.step().is_some_and(|s| !s.weather.is_empty());
+        let dice: usize = Seat::ALL.iter().map(|s| core.hands.get(*s).len()).sum();
+        let silence = core
+            .route
+            .here()
+            .is_some_and(|s| s.has(RouteEvent::RadioSilence));
+        weather || (dice <= 1 && silence)
     }
 }
 
@@ -325,7 +537,10 @@ impl Game for GlidePath {
     }
 
     fn new(config: &Scenario, ctx: &mut Ctx<'_>) -> Result<Setup<Self>, RuleError> {
-        let core = Core::new(config)?;
+        let mut core = Core::new(config)?;
+        if let Some(trainee) = &mut core.modules.trainee {
+            trainee.row.shuffle(ctx.rng);
+        }
         let mut fx = Fx::new(ctx);
         fx.emit(Event::BriefingStarted {
             round: core.round,
@@ -349,8 +564,10 @@ impl Game for GlidePath {
         };
         match &self.phase {
             Phase::Briefing { ready } => Status::Awaiting(waiting(ready)),
+            Phase::SetAside { done, .. } | Phase::Reroll { done, .. } => {
+                Status::Awaiting(waiting(done))
+            }
             Phase::Placement { active, .. } => Status::Awaiting(vec![*active]),
-            Phase::Reroll { done, .. } => Status::Awaiting(waiting(done)),
             Phase::Finished(outcome) => Status::Finished(outcome.clone()),
         }
     }
@@ -367,8 +584,10 @@ impl Game for GlidePath {
             Action::PlaceDie { die, slot, focus } => {
                 self.place(seat, (die, slot, focus), &mut fx)?
             }
+            Action::Train { die, token_slot } => self.train(seat, (die, token_slot), &mut fx)?,
             Action::SpendRetry => self.spend_retry(seat, &mut fx)?,
             Action::SubmitReroll { dice } => self.reroll(seat, &dice, &mut fx)?,
+            Action::SetAside { die } => self.set_aside(seat, die, &mut fx)?,
         };
         if let Err(reason) = flow {
             self.finish(Outcome::Lost(reason), &mut fx);
@@ -378,6 +597,26 @@ impl Game for GlidePath {
 
     fn view(&self, seat: Seat) -> CockpitView {
         CockpitView::new(self, seat)
+    }
+
+    /// The round timer, during placement (Timer, rules §8.8).
+    fn deadline(&self) -> Option<Duration> {
+        let limit = self.core.modules.timer?;
+        matches!(self.phase, Phase::Placement { .. } | Phase::Reroll { .. })
+            .then(|| self.core.placement_started.saturating_add(limit))
+    }
+
+    /// Time is up: unplaced dice are ignored and the round ends.
+    fn on_timeout(&mut self, ctx: &mut Ctx<'_>) -> Events<Self> {
+        let mut fx = Fx::new(ctx);
+        if self.deadline().is_some() {
+            fx.emit(Event::TimeUp);
+            self.core.hands = crate::types::SeatMap::default();
+            if let Err(reason) = self.end_round(&mut fx) {
+                self.finish(Outcome::Lost(reason), &mut fx);
+            }
+        }
+        fx.events
     }
 
     fn on_leave(&mut self, seat: Seat, ctx: &mut Ctx<'_>) -> Events<Self> {
@@ -391,10 +630,15 @@ impl Game for GlidePath {
 
     fn reversal(&self, _seat: Seat, action: &Action) -> Reversal {
         match action {
-            // Starts the round (rolls), or reveals new dice.
-            Action::Ready | Action::SubmitReroll { .. } => Reversal::Never,
+            // Starts the round (rolls), reveals new dice, or hides one.
+            Action::Ready | Action::SubmitReroll { .. } | Action::SetAside { .. } => {
+                Reversal::Never
+            }
+            _ if self.rolls(action) => Reversal::Never,
             // The partner saw the die, so both pilots must agree.
-            Action::PlaceDie { .. } | Action::SpendRetry => Reversal::WithConsent,
+            Action::PlaceDie { .. } | Action::Train { .. } | Action::SpendRetry => {
+                Reversal::WithConsent
+            }
         }
     }
 }
@@ -455,9 +699,9 @@ mod tests {
         let scenario = scenario(vec![segment(0), segment(0)], 3);
         let (mut engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(EngineError::Rules)?;
         assert_eq!(engine.status(), Status::Awaiting(vec![CPT, FO]));
-        engine.submit(FO, Action::Ready, std::time::Duration::ZERO)?;
+        engine.submit(FO, Action::Ready, Duration::ZERO)?;
         assert_eq!(engine.status(), Status::Awaiting(vec![CPT]));
-        let events = engine.submit(CPT, Action::Ready, std::time::Duration::ZERO)?;
+        let events = engine.submit(CPT, Action::Ready, Duration::ZERO)?;
         assert!(
             events
                 .iter()

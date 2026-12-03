@@ -50,6 +50,18 @@ pub enum RuleError {
     /// Focus would take the die below 1 or above 6.
     #[error("Focus cannot take a die below 1 or above 6")]
     FocusOutOfRange,
+    /// The slot's rung is already completed.
+    #[error("{0} is already completed")]
+    Completed(SlotId),
+    /// A die goes on the Training slot only together with a trainee token.
+    #[error("the Training slot is used to place a trainee token")]
+    TrainingNeedsToken,
+    /// The die cannot go on the Training slot.
+    #[error("the Training slot needs a die that differs from the next trainee token")]
+    CannotTrain,
+    /// The trainee token cannot go there.
+    #[error("a trainee token cannot go on {0}")]
+    TokenNotAllowed(SlotId),
     /// No Retry token to spend.
     #[error("there is no Retry token")]
     NoRetry,
@@ -111,6 +123,8 @@ pub enum LossReason {
     ControlsNeglected,
     /// The plane reached the ground before the runway.
     ShortLanding,
+    /// The fuel ran out.
+    OutOfFuel,
     /// A pilot left the game.
     CrewLeft,
 }
@@ -124,6 +138,7 @@ impl fmt::Display for LossReason {
             Self::OffCourse => "off course (tilt outside the heading window)",
             Self::ControlsNeglected => "Attitude or Thrust was left empty",
             Self::ShortLanding => "landed short of the runway",
+            Self::OutOfFuel => "out of fuel",
             Self::CrewLeft => "a pilot left the cockpit",
         })
     }
@@ -150,6 +165,13 @@ pub enum WinFailure {
         /// The brake rating.
         brakes: u8,
     },
+    /// Trainee tokens are left on the board.
+    TraineeTokensLeft {
+        /// How many.
+        count: usize,
+    },
+    /// Not every rung of the Icy Brake ladder is completed.
+    IcyLadderIncomplete,
 }
 
 impl fmt::Display for WinFailure {
@@ -162,6 +184,8 @@ impl fmt::Display for WinFailure {
             Self::TooFast { speed, brakes } => {
                 write!(f, "too fast (speed {speed}, brakes {brakes})")
             }
+            Self::TraineeTokensLeft { count } => write!(f, "{count} trainee tokens are left"),
+            Self::IcyLadderIncomplete => f.write_str("the Icy Brake ladder is not complete"),
         }
     }
 }

@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S06",
+  name: "Warning Lights",
+  route: "PNT",
+  profile: "Brisk",
+  modules: [SystemFaults],
+  abilities: 1,
+)

@@ -1,0 +1,7 @@
+ScenarioDef(
+  id: "S03",
+  name: "Fuel Watch",
+  route: "RVK",
+  profile: "Calm",
+  modules: [Fuel],
+)

@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S14",
+  name: "Glacier Checkride",
+  route: "GLC",
+  profile: "Fogbank",
+  modules: [Headwind, IcyRunway, Trainee],
+  abilities: 1,
+  extra_traffic: [(segment: 1, count: 1)],
+)

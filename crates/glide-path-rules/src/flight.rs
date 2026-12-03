@@ -4,6 +4,24 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::Seat;
 
+/// Something that happens while the plane is on a segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RouteEvent {
+    /// Reveal a fault at the start of the round (System Faults).
+    Fault,
+    /// At the end of the round: the next round has no Briefing.
+    RadioSilence,
+}
+
+/// Weather at an altitude step (rules §8.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Weather {
+    /// Each placement rerolls the pilot's other dice.
+    Turbulence,
+    /// Only some dice in hand; the rest come from a reserve.
+    LowVisibility,
+}
+
 /// One position on the approach route.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Segment {
@@ -13,6 +31,17 @@ pub struct Segment {
     pub traffic_dice: u8,
     /// The tilts the plane may leave this segment with, if restricted.
     pub heading: Option<Vec<i8>>,
+    /// What happens while the plane is here.
+    #[serde(default)]
+    pub events: Vec<RouteEvent>,
+}
+
+impl Segment {
+    /// Whether this segment has `event`.
+    #[must_use]
+    pub fn has(&self, event: RouteEvent) -> bool {
+        self.events.contains(&event)
+    }
 }
 
 /// The approach route: segments from the start to the runway (the last one).
@@ -63,6 +92,9 @@ pub struct AltitudeStep {
     pub first: Seat,
     /// A Retry token becomes available when this step is reached.
     pub retry: bool,
+    /// The weather during this round.
+    #[serde(default)]
+    pub weather: Vec<Weather>,
 }
 
 /// The descent profile: one step per round, the ground last.

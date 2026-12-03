@@ -1,0 +1,14 @@
+// KRS - Kestrel Sound. Segments from the start; the last is the runway.
+RouteDef(
+  id: "KRS",
+  name: "Kestrel Sound",
+  tier: Expert,
+  segments: [
+    (traffic_dice: 2),
+    (traffic: 1, heading: Some([-1, 0])),
+    (traffic: 1),
+    (traffic: 1, heading: Some([0, 1])),
+    (events: [RadioSilence]),
+    (traffic: 2),
+  ],
+)

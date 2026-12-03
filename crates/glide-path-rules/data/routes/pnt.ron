@@ -1,0 +1,16 @@
+// PNT - Port Nantes. Segments from the start; the last is the runway.
+RouteDef(
+  id: "PNT",
+  name: "Port Nantes",
+  tier: Challenging,
+  segments: [
+    (traffic_dice: 2),
+    (traffic: 1),
+    (traffic: 1, traffic_dice: 1),
+    (),
+    (traffic: 2, events: [Fault]),
+    (traffic: 1),
+    (traffic_dice: 1),
+    (traffic: 1),
+  ],
+)

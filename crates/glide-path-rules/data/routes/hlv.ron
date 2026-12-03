@@ -1,0 +1,15 @@
+// HLV - Highvale Pass. Segments from the start; the last is the runway.
+RouteDef(
+  id: "HLV",
+  name: "Highvale Pass",
+  tier: Challenging,
+  segments: [
+    (),
+    (traffic: 1, heading: Some([-2, -1, 0])),
+    (traffic: 1),
+    (heading: Some([-1, 0, 1])),
+    (traffic: 2),
+    (traffic: 1, heading: Some([0, 1, 2])),
+    (traffic: 1),
+  ],
+)

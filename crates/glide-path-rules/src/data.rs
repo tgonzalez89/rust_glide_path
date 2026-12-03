@@ -1,14 +1,14 @@
 //! Routes, descent profiles and scenarios as data (RON files embedded in the crate).
 //!
 //! Definitions are checked when the [`Catalogue`] is built, and resolved into a playable
-//! [`Scenario`] on demand. A scenario that needs rules not implemented yet fails to resolve
-//! with [`DataError::Unsupported`].
+//! [`Scenario`] on demand.
 
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::flight::{AltitudeStep, Descent, Route, Segment};
+use crate::flight::{AltitudeStep, Descent, Route, RouteEvent, Segment, Weather};
+use crate::modules::FaultId;
 use crate::tuning::Tuning;
 use crate::types::Seat;
 
@@ -29,15 +29,6 @@ impl fmt::Display for Tier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, f)
     }
-}
-
-/// Something that happens while the plane is on a segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RouteEvent {
-    /// Reveal a fault (System Faults).
-    Fault,
-    /// The next round has no Briefing.
-    RadioSilence,
 }
 
 /// A segment as written in a route file.
@@ -65,15 +56,6 @@ pub struct RouteDef {
     pub tier: Tier,
     /// Segments from the start; the last is the runway.
     pub segments: Vec<SegmentDef>,
-}
-
-/// Weather at an altitude step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Weather {
-    /// Dice are rerolled after each placement.
-    Turbulence,
-    /// Fewer dice in hand.
-    LowVisibility,
 }
 
 /// A descent step as written in a profile file.
@@ -158,6 +140,9 @@ pub struct ScenarioDef {
     /// Extra traffic at setup.
     #[serde(default)]
     pub extra_traffic: Vec<ExtraTraffic>,
+    /// The fault tokens in play (System Faults; empty: all six).
+    #[serde(default)]
+    pub faults: Vec<FaultId>,
 }
 
 /// A playable scenario: the game's configuration.
@@ -173,6 +158,15 @@ pub struct Scenario {
     pub route: Route,
     /// The descent profile.
     pub descent: Descent,
+    /// Active modules.
+    #[serde(default)]
+    pub modules: Vec<ModuleTag>,
+    /// Special abilities in play (dealt once abilities are implemented).
+    #[serde(default)]
+    pub abilities: u8,
+    /// The fault tokens in play (System Faults; empty: all six).
+    #[serde(default)]
+    pub faults: Vec<FaultId>,
     /// Balance values.
     pub tuning: Tuning,
 }
@@ -186,6 +180,8 @@ pub struct ScenarioInfo {
     pub name: String,
     /// Difficulty label.
     pub tier: Tier,
+    /// Active modules.
+    pub modules: Vec<ModuleTag>,
     /// Why it cannot be played yet, if it cannot.
     pub unsupported: Option<String>,
 }
@@ -239,6 +235,12 @@ pub enum DataError {
 const ROUTES: &[(&str, &str)] = &[
     ("routes/rvk.ron", include_str!("../data/routes/rvk.ron")),
     ("routes/mrb.ron", include_str!("../data/routes/mrb.ron")),
+    ("routes/hlv.ron", include_str!("../data/routes/hlv.ron")),
+    ("routes/pnt.ron", include_str!("../data/routes/pnt.ron")),
+    ("routes/krs.ron", include_str!("../data/routes/krs.ron")),
+    ("routes/odn.ron", include_str!("../data/routes/odn.ron")),
+    ("routes/slt.ron", include_str!("../data/routes/slt.ron")),
+    ("routes/glc.ron", include_str!("../data/routes/glc.ron")),
 ];
 const PROFILES: &[(&str, &str)] = &[
     (
@@ -249,6 +251,18 @@ const PROFILES: &[(&str, &str)] = &[
         "profiles/brisk.ron",
         include_str!("../data/profiles/brisk.ron"),
     ),
+    (
+        "profiles/squall.ron",
+        include_str!("../data/profiles/squall.ron"),
+    ),
+    (
+        "profiles/fogbank.ron",
+        include_str!("../data/profiles/fogbank.ron"),
+    ),
+    (
+        "profiles/tempest.ron",
+        include_str!("../data/profiles/tempest.ron"),
+    ),
 ];
 const SCENARIOS: &[(&str, &str)] = &[
     (
@@ -258,6 +272,54 @@ const SCENARIOS: &[(&str, &str)] = &[
     (
         "scenarios/s02.ron",
         include_str!("../data/scenarios/s02.ron"),
+    ),
+    (
+        "scenarios/s03.ron",
+        include_str!("../data/scenarios/s03.ron"),
+    ),
+    (
+        "scenarios/s04.ron",
+        include_str!("../data/scenarios/s04.ron"),
+    ),
+    (
+        "scenarios/s05.ron",
+        include_str!("../data/scenarios/s05.ron"),
+    ),
+    (
+        "scenarios/s06.ron",
+        include_str!("../data/scenarios/s06.ron"),
+    ),
+    (
+        "scenarios/s07.ron",
+        include_str!("../data/scenarios/s07.ron"),
+    ),
+    (
+        "scenarios/s08.ron",
+        include_str!("../data/scenarios/s08.ron"),
+    ),
+    (
+        "scenarios/s09.ron",
+        include_str!("../data/scenarios/s09.ron"),
+    ),
+    (
+        "scenarios/s10.ron",
+        include_str!("../data/scenarios/s10.ron"),
+    ),
+    (
+        "scenarios/s11.ron",
+        include_str!("../data/scenarios/s11.ron"),
+    ),
+    (
+        "scenarios/s12.ron",
+        include_str!("../data/scenarios/s12.ron"),
+    ),
+    (
+        "scenarios/s13.ron",
+        include_str!("../data/scenarios/s13.ron"),
+    ),
+    (
+        "scenarios/s14.ron",
+        include_str!("../data/scenarios/s14.ron"),
     ),
 ];
 
@@ -309,6 +371,7 @@ impl Catalogue {
                 id: def.id.clone(),
                 name: def.name.clone(),
                 tier: self.route(&def.route).map_or(Tier::Routine, |r| r.tier),
+                modules: def.modules.clone(),
                 unsupported: self.scenario(&def.id).err().map(|e| e.to_string()),
             })
             .collect()
@@ -336,22 +399,6 @@ impl Catalogue {
         let profile = self
             .profile(&def.profile)
             .ok_or_else(|| unknown("profile", &def.profile))?;
-        let unsupported = |what: String| DataError::Unsupported {
-            id: def.id.clone(),
-            what,
-        };
-        if let Some(module) = def.modules.first() {
-            return Err(unsupported(format!("the {module:?} module")));
-        }
-        if def.abilities > 0 {
-            return Err(unsupported("special abilities".to_owned()));
-        }
-        if let Some(event) = route.segments.iter().flat_map(|s| &s.events).next() {
-            return Err(unsupported(format!("the {event:?} route event")));
-        }
-        if let Some(weather) = profile.steps.iter().flat_map(|s| &s.weather).next() {
-            return Err(unsupported(format!("{weather:?} weather")));
-        }
         let mut segments: Vec<Segment> = route
             .segments
             .iter()
@@ -359,6 +406,7 @@ impl Catalogue {
                 traffic: s.traffic,
                 traffic_dice: s.traffic_dice,
                 heading: s.heading.clone(),
+                events: s.events.clone(),
             })
             .collect();
         for extra in &def.extra_traffic {
@@ -387,10 +435,14 @@ impl Catalogue {
                         altitude: s.altitude,
                         first: s.first,
                         retry: s.retry,
+                        weather: s.weather.clone(),
                     })
                     .collect(),
                 current: 0,
             },
+            modules: def.modules.clone(),
+            abilities: def.abilities,
+            faults: def.faults.clone(),
             tuning: self.tuning.clone(),
         })
     }
@@ -473,6 +525,28 @@ impl Catalogue {
         if scenario.abilities > 2 {
             return Err(invalid(&scenario.id, "at most two special abilities"));
         }
+        let has = |tag| scenario.modules.contains(&tag);
+        let clashes = [
+            (ModuleTag::Fuel, ModuleTag::FuelLeak),
+            (ModuleTag::Crosswind, ModuleTag::Headwind),
+            (ModuleTag::EngineOut, ModuleTag::FuelLeak),
+        ];
+        if let Some((a, b)) = clashes.into_iter().find(|(a, b)| has(*a) && has(*b)) {
+            return Err(invalid(
+                &scenario.id,
+                format!("{a:?} and {b:?} do not go together"),
+            ));
+        }
+        if !scenario.faults.is_empty() && !has(ModuleTag::SystemFaults) {
+            return Err(invalid(&scenario.id, "fault tokens without System Faults"));
+        }
+        let steps = self.profile(&scenario.profile).map_or(0, |p| p.steps.len());
+        if has(ModuleTag::LateClearance) && steps < 3 {
+            return Err(invalid(
+                &scenario.id,
+                "Late Clearance needs at least three steps",
+            ));
+        }
         Ok(())
     }
 }
@@ -546,6 +620,7 @@ mod tests {
             modules: Vec::new(),
             abilities: 0,
             extra_traffic: Vec::new(),
+            faults: Vec::new(),
         }
     }
 
@@ -563,6 +638,9 @@ mod tests {
             let scenario = catalogue.scenario(&info.id)?;
             assert!(scenario.route.segments.len() >= 2);
         }
+        let ids: Vec<String> = catalogue.scenarios().into_iter().map(|s| s.id).collect();
+        let expected: Vec<String> = (1..=14).map(|n| format!("S{n:02}")).collect();
+        assert_eq!(ids, expected);
         Ok(())
     }
 
@@ -622,17 +700,26 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_rules_are_reported() -> Result<(), DataError> {
+    fn clashing_modules_are_rejected() -> Result<(), DataError> {
+        let mut both = scenario("S", "R", "P");
+        both.modules = vec![ModuleTag::Fuel, ModuleTag::FuelLeak];
+        let clash = Catalogue::new(vec![route("R", plain())], vec![profile("P", 2)], vec![both]);
+        assert!(matches!(clash, Err(DataError::Invalid { .. })));
+
+        let mut stray = scenario("S", "R", "P");
+        stray.faults = vec![FaultId::F1];
+        let faults = Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", 2)],
+            vec![stray],
+        );
+        assert!(matches!(faults, Err(DataError::Invalid { .. })));
+
         let mut fuel = scenario("S", "R", "P");
         fuel.modules.push(ModuleTag::Fuel);
         let catalogue =
             Catalogue::new(vec![route("R", plain())], vec![profile("P", 2)], vec![fuel])?;
-        assert!(matches!(
-            catalogue.scenario("S"),
-            Err(DataError::Unsupported { .. })
-        ));
-        let infos = catalogue.scenarios();
-        assert!(infos.first().is_some_and(|info| info.unsupported.is_some()));
+        assert_eq!(catalogue.scenario("S")?.modules, vec![ModuleTag::Fuel]);
         assert!(matches!(
             catalogue.scenario("X"),
             Err(DataError::NoSuchScenario(_))

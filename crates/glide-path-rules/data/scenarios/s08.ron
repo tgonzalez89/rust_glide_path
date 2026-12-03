@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S08",
+  name: "Black Ice",
+  route: "PNT",
+  profile: "Brisk",
+  modules: [IcyRunway],
+  abilities: 1,
+)

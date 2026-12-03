@@ -1,0 +1,14 @@
+// Fogbank. Steps from the top; the last is the ground (the final round).
+ProfileDef(
+  id: "Fogbank",
+  name: "Fogbank",
+  steps: [
+    (altitude: 6000, first: Captain, retry: true),
+    (altitude: 5000, first: FirstOfficer),
+    (altitude: 4000, first: Captain, weather: [LowVisibility]),
+    (altitude: 3000, first: FirstOfficer, weather: [LowVisibility]),
+    (altitude: 2000, first: Captain, retry: true, weather: [LowVisibility]),
+    (altitude: 1000, first: FirstOfficer),
+    (altitude: 0, first: Captain, weather: [LowVisibility]),
+  ],
+)

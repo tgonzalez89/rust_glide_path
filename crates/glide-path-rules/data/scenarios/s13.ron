@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S13",
+  name: "Holding Over Saltmere",
+  route: "SLT",
+  profile: "Tempest",
+  modules: [Fuel, Timer, LateClearance],
+  abilities: 2,
+)

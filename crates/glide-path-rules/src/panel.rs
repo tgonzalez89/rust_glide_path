@@ -23,8 +23,11 @@ pub struct Slot {
     pub seat: SeatRule,
     /// The values it takes.
     pub values: ValueSet,
-    /// Slots of this station must be deployed in order.
-    pub ordered: bool,
+    /// A slot whose light must be on before this one can be used (Flaps, Brakes and Icy
+    /// Brakes go in order).
+    pub after: Option<SlotId>,
+    /// Once its light is on, the slot cannot be used again (a completed Icy Brake rung).
+    pub once: bool,
     /// Unusable (a blocker marker).
     pub blocked: bool,
     /// The die on it this round.
@@ -34,12 +37,14 @@ pub struct Slot {
 }
 
 impl Slot {
-    fn new(station: StationKind, index: u8, seat: SeatRule, values: ValueSet) -> Self {
+    pub(crate) fn new(station: StationKind, index: u8, seat: SeatRule, values: ValueSet) -> Self {
+        let ordered = matches!(station, StationKind::Flaps | StationKind::Brakes);
         Self {
             id: SlotId::new(station, index),
             seat,
             values,
-            ordered: matches!(station, StationKind::Flaps | StationKind::Brakes),
+            after: (ordered && index > 0).then(|| SlotId::new(station, index - 1)),
+            once: false,
             blocked: false,
             occupant: None,
             deployed: false,
@@ -143,23 +148,27 @@ impl Panel {
         if slot.occupant.is_some() {
             return Err(RuleError::Occupied(id));
         }
+        if slot.once && slot.deployed {
+            return Err(RuleError::Completed(id));
+        }
         if !slot.seat.allows(seat) {
             return Err(RuleError::NotYourSlot(id));
         }
         if !slot.values.contains(value) {
             return Err(RuleError::ValueNotAllowed { slot: id, value });
         }
-        if slot.ordered && id.index > 0 {
-            let before = SlotId::new(id.station, id.index - 1);
-            if !self.slot(before).is_some_and(|s| s.deployed) {
-                return Err(RuleError::OutOfOrder(id));
-            }
+        if let Some(before) = slot.after
+            && !self.slot(before).is_some_and(|s| s.deployed)
+        {
+            return Err(RuleError::OutOfOrder(id));
         }
         Ok(())
     }
 
-    /// Take every die off the panel (lights stay on).
+    /// Take every die off the panel (lights stay on); cleared fault tokens go away.
     pub(crate) fn clear(&mut self) {
+        self.slots
+            .retain(|s| !(s.id.station == StationKind::Fault && s.occupant.is_some()));
         for slot in &mut self.slots {
             slot.occupant = None;
         }

@@ -10,6 +10,9 @@ mod data;
 mod events;
 mod flight;
 mod game;
+#[cfg(test)]
+mod module_tests;
+mod modules;
 mod outcome;
 mod panel;
 mod state;
@@ -18,12 +21,13 @@ mod types;
 mod view;
 
 pub use data::{
-    Catalogue, DataError, ExtraTraffic, ModuleTag, ProfileDef, RouteDef, RouteEvent, Scenario,
-    ScenarioDef, ScenarioInfo, SegmentDef, StepDef, Tier, Weather,
+    Catalogue, DataError, ExtraTraffic, ModuleTag, ProfileDef, RouteDef, Scenario, ScenarioDef,
+    ScenarioInfo, SegmentDef, StepDef, Tier,
 };
 pub use events::Event;
-pub use flight::{AltitudeStep, Descent, Route, Segment};
+pub use flight::{AltitudeStep, Descent, Route, RouteEvent, Segment, Weather};
 pub use game::{Action, GlidePath, Phase};
+pub use modules::{FaultId, Faults, Fuel, Icy, Modules, Trainee, Wind};
 pub use outcome::{LossReason, Outcome, RuleError, WinFailure};
 pub use panel::{Panel, Placed, Slot, focused};
 pub use state::speed_to_advance;
