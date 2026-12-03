@@ -1,6 +1,6 @@
 //! The cockpit as text.
 
-use glide_path_rules::{CockpitView, Phase, SeatRule, Slot, StationKind};
+use glide_path_rules::{AbilityId, CockpitView, Phase, SeatRule, Slot, StationKind, Window};
 
 const STATIONS: [StationKind; 11] = [
     StationKind::Attitude,
@@ -165,6 +165,27 @@ fn modules(view: &CockpitView) -> Vec<String> {
     if m.engine_out {
         lines.push("Engines out: the plane advances 1 segment each round".to_owned());
     }
+    let a = &view.abilities;
+    if !a.in_play.is_empty() {
+        let abilities: Vec<String> = a
+            .in_play
+            .iter()
+            .map(|ability| {
+                let state = if matches!(ability, AbilityId::TowerLiaison | AbilityId::SpareThermos)
+                {
+                    "always on"
+                } else if a.armed.contains(ability) {
+                    "armed"
+                } else if a.available(*ability, view.me) {
+                    "ready"
+                } else {
+                    "used"
+                };
+                format!("{ability} ({state})")
+            })
+            .collect();
+        lines.push(format!("Abilities: {}", abilities.join(", ")));
+    }
     lines
 }
 
@@ -204,6 +225,21 @@ fn phase(view: &CockpitView) -> String {
             format!("Waiting for {} to set a die aside.", view.me.partner())
         }
         Phase::SetAside { .. } => "Engines out: set one die aside for this round.".to_owned(),
+        Phase::Window {
+            window: Window::CrossCheck { .. },
+            waiting,
+        } if waiting.contains(&view.me) => {
+            "Cross-Check: you may place a die on Comms now, or pass.".to_owned()
+        }
+        Phase::Window {
+            window: Window::CalmVoice { fault, .. },
+            waiting,
+        } if waiting.contains(&view.me) => {
+            format!("Calm Voice: cancel fault {fault:?}, or pass.")
+        }
+        Phase::Window { window, .. } => {
+            format!("Waiting for the other pilot ({}).", window.ability())
+        }
         Phase::Finished(outcome) => outcome.to_string(),
     }
 }

@@ -7,6 +7,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::abilities::AbilityId;
 use crate::flight::{AltitudeStep, Descent, Route, RouteEvent, Segment, Weather};
 use crate::modules::FaultId;
 use crate::tuning::Tuning;
@@ -161,9 +162,12 @@ pub struct Scenario {
     /// Active modules.
     #[serde(default)]
     pub modules: Vec<ModuleTag>,
-    /// Special abilities in play (dealt once abilities are implemented).
+    /// How many special abilities are in play.
     #[serde(default)]
     pub abilities: u8,
+    /// Abilities picked for this game (the rest of `abilities` is dealt at random).
+    #[serde(default)]
+    pub chosen: Vec<AbilityId>,
     /// The fault tokens in play (System Faults; empty: all six).
     #[serde(default)]
     pub faults: Vec<FaultId>,
@@ -182,6 +186,8 @@ pub struct ScenarioInfo {
     pub tier: Tier,
     /// Active modules.
     pub modules: Vec<ModuleTag>,
+    /// How many special abilities are in play.
+    pub abilities: u8,
     /// Why it cannot be played yet, if it cannot.
     pub unsupported: Option<String>,
 }
@@ -372,6 +378,7 @@ impl Catalogue {
                 name: def.name.clone(),
                 tier: self.route(&def.route).map_or(Tier::Routine, |r| r.tier),
                 modules: def.modules.clone(),
+                abilities: def.abilities,
                 unsupported: self.scenario(&def.id).err().map(|e| e.to_string()),
             })
             .collect()
@@ -442,6 +449,7 @@ impl Catalogue {
             },
             modules: def.modules.clone(),
             abilities: def.abilities,
+            chosen: Vec::new(),
             faults: def.faults.clone(),
             tuning: self.tuning.clone(),
         })

@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::abilities::AbilityId;
 use crate::modules::FaultId;
 use crate::outcome::Outcome;
 use crate::types::{Die, Seat, SlotId};
@@ -194,6 +195,47 @@ pub enum Event {
     },
     /// Placement time ran out; unplaced dice are ignored (Timer).
     TimeUp,
+    /// The special abilities in play.
+    AbilitiesDealt {
+        /// Which.
+        abilities: Vec<AbilityId>,
+    },
+    /// A pilot used an ability.
+    AbilityUsed {
+        /// Who.
+        seat: Seat,
+        /// Which.
+        ability: AbilityId,
+    },
+    /// An armed ability took effect (Steady Hands, Feathered Throttle).
+    AbilityApplied {
+        /// Which.
+        ability: AbilityId,
+    },
+    /// A pilot turned a die to its opposite face (only they see the value).
+    DieTurned {
+        /// Who.
+        seat: Seat,
+        /// The die, with its new value.
+        die: Die,
+    },
+    /// A pilot may react out of turn (Cross-Check, Calm Voice).
+    WindowOpened {
+        /// The ability that allows it.
+        ability: AbilityId,
+        /// Who may react.
+        seats: Vec<Seat>,
+    },
+    /// A pilot declined to react.
+    Passed {
+        /// Who.
+        seat: Seat,
+    },
+    /// A fault was cancelled as it was revealed (Calm Voice).
+    FaultCancelled {
+        /// Which.
+        fault: FaultId,
+    },
     /// A pilot left the game.
     Left {
         /// Who.
@@ -280,6 +322,27 @@ impl fmt::Display for Event {
             Self::SetAside { seat } => write!(f, "{seat} set a die aside"),
             Self::ReserveDrawn { seat } => write!(f, "{seat} took a die from the reserve"),
             Self::TimeUp => f.write_str("Time is up: unplaced dice are ignored"),
+            Self::AbilitiesDealt { abilities } if abilities.is_empty() => {
+                f.write_str("No special abilities")
+            }
+            Self::AbilitiesDealt { abilities } => {
+                let names: Vec<String> = abilities
+                    .iter()
+                    .map(|a| format!("{a} ({})", a.summary()))
+                    .collect();
+                write!(f, "Special abilities: {}", names.join("; "))
+            }
+            Self::AbilityUsed { seat, ability } => write!(f, "{seat} used {ability}"),
+            Self::AbilityApplied { ability } => write!(f, "{ability} takes effect"),
+            Self::DieTurned { seat, die } => {
+                write!(f, "{seat} turned a die to {}", die.value)
+            }
+            Self::WindowOpened { ability, seats } => {
+                let seats: Vec<String> = seats.iter().map(ToString::to_string).collect();
+                write!(f, "{ability}: {} may react", seats.join(" or "))
+            }
+            Self::Passed { seat } => write!(f, "{seat} passed"),
+            Self::FaultCancelled { fault } => write!(f, "Fault {fault:?} cancelled"),
             Self::Left { seat } => write!(f, "{seat} left the cockpit"),
             Self::GameOver(outcome) => write!(f, "{outcome}"),
         }

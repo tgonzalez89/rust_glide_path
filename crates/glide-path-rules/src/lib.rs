@@ -6,6 +6,9 @@
 //! ([`tabletop_core::choice::ActionTree`]). Scenarios come from data files through the
 //! [`Catalogue`].
 
+mod abilities;
+#[cfg(test)]
+mod ability_tests;
 mod data;
 mod events;
 mod flight;
@@ -20,13 +23,14 @@ mod tuning;
 mod types;
 mod view;
 
+pub use abilities::{Abilities, AbilityId, AbilityUse};
 pub use data::{
     Catalogue, DataError, ExtraTraffic, ModuleTag, ProfileDef, RouteDef, Scenario, ScenarioDef,
     ScenarioInfo, SegmentDef, StepDef, Tier,
 };
 pub use events::Event;
 pub use flight::{AltitudeStep, Descent, Route, RouteEvent, Segment, Weather};
-pub use game::{Action, GlidePath, Phase};
+pub use game::{Action, GlidePath, Phase, Window};
 pub use modules::{FaultId, Faults, Fuel, Icy, Modules, Trainee, Wind};
 pub use outcome::{LossReason, Outcome, RuleError, WinFailure};
 pub use panel::{Panel, Placed, Slot, focused};

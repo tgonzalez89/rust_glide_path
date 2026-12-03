@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use glide_path_ai::ais;
-use glide_path_rules::{Catalogue, Scenario, ScenarioInfo, Seat, SeatMap};
+use glide_path_rules::{AbilityId, Catalogue, Scenario, ScenarioInfo, Seat, SeatMap};
 use tabletop_menu::text::{default_name, parse_name, sentence};
 use tabletop_menu::{ItemKind, Menu, MenuItem, MenuSpec};
 use tabletop_net::address;
@@ -55,6 +55,10 @@ pub(crate) enum Field {
     FirstOfficer,
     /// The host's seat.
     HostSeat,
+    /// The first special ability (when the scenario has one).
+    FirstAbility,
+    /// The second special ability (when the scenario has two).
+    SecondAbility,
     /// Pause before computer moves.
     AiSpeed,
     /// What happens when the other pilot leaves.
@@ -120,6 +124,8 @@ pub(crate) struct Settings {
     pilots: SeatMap<usize>,
     /// The host's seat.
     host_seat: Seat,
+    /// Picked abilities: 0 is random, `n` is [`AbilityId::ALL`]`[n - 1]`.
+    abilities: [usize; 2],
     ai_speed: usize,
     /// Index into [`LeavePolicy::ALL`].
     leave: usize,
@@ -152,6 +158,7 @@ impl Default for Settings {
                 first_officer: 1,
             },
             host_seat: Seat::Captain,
+            abilities: [0; 2],
             ai_speed: 2,
             leave: 0,
             takebacks: true,
@@ -215,7 +222,20 @@ impl Settings {
             .scenarios
             .get(self.scenario)
             .ok_or("There is no playable scenario.")?;
-        catalogue.scenario(&info.id).map_err(|e| e.to_string())
+        let mut scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
+        scenario.chosen = self
+            .abilities
+            .iter()
+            .take(usize::from(scenario.abilities))
+            .filter_map(|pick| pick.checked_sub(1))
+            .filter_map(|index| AbilityId::ALL.get(index).copied())
+            .collect();
+        Ok(scenario)
+    }
+
+    /// How many abilities the selected scenario has.
+    fn ability_count(&self) -> u8 {
+        self.scenarios.get(self.scenario).map_or(0, |s| s.abilities)
     }
 
     /// Build the launch request for `kind`.
@@ -385,12 +405,37 @@ impl GpMenu {
                 labels,
                 s.pilots.first_officer,
             ),
+        ]
+        .into_iter()
+        .chain(self.ability_items())
+        .chain([
             MenuItem::new(
                 "Take off",
                 ItemKind::Action(MenuAction::Start(GameKind::Local)),
             ),
             MenuItem::new("Back", ItemKind::Back),
+        ])
+        .collect()
+    }
+
+    /// One choice per ability the scenario has: random, or a given one.
+    fn ability_items(&self) -> Vec<MenuItem<Self>> {
+        let options: Vec<String> = std::iter::once("Random".to_owned())
+            .chain(
+                AbilityId::ALL
+                    .iter()
+                    .map(|a| format!("{a}: {}", a.summary())),
+            )
+            .collect();
+        [
+            ("Ability", Field::FirstAbility),
+            ("Second ability", Field::SecondAbility),
         ]
+        .into_iter()
+        .zip(self.settings.abilities)
+        .take(usize::from(self.settings.ability_count()))
+        .map(|((label, field), selected)| Self::choice(label, field, options.clone(), selected))
+        .collect()
     }
 
     /// The hosting screen.
@@ -420,12 +465,17 @@ impl GpMenu {
                 vec!["Off".to_owned(), "If the other pilot agrees".to_owned()],
                 usize::from(s.takebacks),
             ),
+        ]
+        .into_iter()
+        .chain(self.ability_items())
+        .chain([
             MenuItem::new(
                 "Start hosting",
                 ItemKind::Action(MenuAction::Start(GameKind::Host)),
             ),
             MenuItem::new("Back", ItemKind::Back),
-        ]
+        ])
+        .collect()
     }
 
     /// The saved games, each to load (or delete).
@@ -535,6 +585,14 @@ impl MenuSpec for GpMenu {
             Field::Scenario if option < s.scenarios.len() => s.scenario = option,
             Field::Captain if option < pilots => s.pilots.captain = option,
             Field::FirstOfficer if option < pilots => s.pilots.first_officer = option,
+            Field::FirstAbility if option <= AbilityId::ALL.len() => {
+                let [_, second] = s.abilities;
+                s.abilities = [option, second];
+            }
+            Field::SecondAbility if option <= AbilityId::ALL.len() => {
+                let [first, _] = s.abilities;
+                s.abilities = [first, option];
+            }
             Field::HostSeat if option < 2 => {
                 s.host_seat = if option == 0 {
                     Seat::Captain
@@ -634,6 +692,23 @@ mod tests {
             return Err("expected a hosted game".to_owned());
         };
         assert_eq!(seat, Seat::FirstOfficer);
+        Ok(())
+    }
+
+    #[test]
+    fn picked_abilities_reach_the_scenario() -> Result<(), String> {
+        let mut menu = GpMenu::new_menu();
+        menu.handle(MenuInput::Activate(LOCAL));
+        // S01 has no abilities, so no ability item: Take off follows the pilots.
+        assert_eq!(menu.spec().items(Screen::Local).len(), 5);
+        menu.handle(MenuInput::Choose { item: 0, option: 3 }); // S04: one ability
+        assert_eq!(menu.spec().items(Screen::Local).len(), 6);
+        menu.handle(MenuInput::Choose { item: 3, option: 8 }); // Calm Voice
+        let Launch::Local { scenario, .. } = menu.spec().settings.launch(GameKind::Local)? else {
+            return Err("expected a local game".to_owned());
+        };
+        assert_eq!(scenario.id, "S04");
+        assert_eq!(scenario.chosen, vec![AbilityId::CalmVoice]);
         Ok(())
     }
 }

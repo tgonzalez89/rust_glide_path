@@ -6,9 +6,11 @@ use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 use tabletop_core::{Ctx, Events, Game, Reversal, Setup, Status};
 
+use crate::abilities::{Abilities, AbilityId, AbilityUse};
 use crate::data::Scenario;
 use crate::events::Event;
 use crate::flight::{RouteEvent, Weather};
+use crate::modules::FaultId;
 use crate::outcome::{LossReason, Outcome, RuleError, WinFailure};
 use crate::state::{Core, Flow, Fx};
 use crate::types::{Die, DieId, Seat, SlotId, StationKind};
@@ -36,6 +38,13 @@ pub enum Phase {
         /// The active pilot already spent a Retry token this turn.
         retried: bool,
     },
+    /// A pilot may react out of turn (an ability allows it).
+    Window {
+        /// What may be done.
+        window: Window,
+        /// Who may still react.
+        waiting: Vec<Seat>,
+    },
     /// After a Retry token: each pilot chooses dice to reroll.
     Reroll {
         /// Whose turn it is once both have rerolled.
@@ -45,6 +54,34 @@ pub enum Phase {
     },
     /// The game is over.
     Finished(Outcome),
+}
+
+/// A chance to react out of turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Window {
+    /// Cross-Check: after `by` placed on Gear or Flaps, the partner may place a die on Comms.
+    CrossCheck {
+        /// Whose turn it is.
+        by: Seat,
+    },
+    /// Calm Voice: either pilot may cancel the fault just revealed.
+    CalmVoice {
+        /// The fault.
+        fault: FaultId,
+        /// Who places first this round.
+        first: Seat,
+    },
+}
+
+impl Window {
+    /// The ability that opened it.
+    #[must_use]
+    pub const fn ability(self) -> AbilityId {
+        match self {
+            Self::CrossCheck { .. } => AbilityId::CrossCheck,
+            Self::CalmVoice { .. } => AbilityId::CalmVoice,
+        }
+    }
 }
 
 /// An input from a pilot.
@@ -57,6 +94,16 @@ pub enum Action {
         /// Which die.
         die: DieId,
         /// Where.
+        slot: SlotId,
+        /// Net Focus adjustment.
+        focus: i8,
+    },
+    /// Tower Liaison: place a die on Comms that clears traffic `value` segments ahead (one
+    /// further than usual).
+    PlaceFar {
+        /// Which die.
+        die: DieId,
+        /// The Comms slot.
         slot: SlotId,
         /// Net Focus adjustment.
         focus: i8,
@@ -80,6 +127,10 @@ pub enum Action {
         /// The die.
         die: DieId,
     },
+    /// Use a special ability.
+    UseAbility(AbilityUse),
+    /// Decline to react in a window.
+    Pass,
 }
 
 /// A game of Glide Path: the complete state.
@@ -145,24 +196,51 @@ impl GlidePath {
             };
             fx.emit(Event::TrafficRolled { roll, segment });
         }
-        if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
-            core.reveal_fault(fx);
-        }
+        let revealed = if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
+            core.reveal_fault(fx)
+        } else {
+            None
+        };
         self.roll(fx);
         fx.emit(Event::RoundStarted {
             round: self.core.round,
             first: step.first,
         });
-        // Engine Out: each pilot sets a die aside (with Low Visibility it comes from the
-        // reserve, so there is nothing to choose).
+        let calm = Seat::ALL
+            .into_iter()
+            .any(|seat| self.core.abilities.available(AbilityId::CalmVoice, seat));
+        match revealed {
+            Some(fault) if calm => self.open(
+                Window::CalmVoice {
+                    fault,
+                    first: step.first,
+                },
+                Seat::ALL.to_vec(),
+                fx,
+            ),
+            _ => self.after_roll(step.first, fx),
+        }
+    }
+
+    /// Once the dice are rolled: Engine Out's set-aside step (with Low Visibility the die
+    /// comes from the reserve, so there is nothing to choose), then placement.
+    fn after_roll(&mut self, first: Seat, fx: &Fx<'_, '_>) {
         if self.core.modules.engine_out && !self.weather(Weather::LowVisibility) {
             self.phase = Phase::SetAside {
-                active: step.first,
+                active: first,
                 done: Vec::new(),
             };
         } else {
-            self.start_placement(step.first, fx);
+            self.start_placement(first, fx);
         }
+    }
+
+    fn open(&mut self, window: Window, waiting: Vec<Seat>, fx: &mut Fx<'_, '_>) {
+        fx.emit(Event::WindowOpened {
+            ability: window.ability(),
+            seats: waiting.clone(),
+        });
+        self.phase = Phase::Window { window, waiting };
     }
 
     /// Each pilot rolls their dice (rules §5.1, §8.10).
@@ -243,15 +321,158 @@ impl GlidePath {
     fn place(
         &mut self,
         seat: Seat,
-        (die, slot, focus): (DieId, SlotId, i8),
+        placement: (DieId, SlotId, i8, bool),
         fx: &mut Fx<'_, '_>,
     ) -> Result<Flow, RuleError> {
+        let slot = placement.1;
+        if let Phase::Window {
+            window: Window::CrossCheck { by },
+            waiting,
+        } = &self.phase
+        {
+            if !waiting.contains(&seat) {
+                return Err(RuleError::NotNow);
+            }
+            if slot.station != StationKind::Comms {
+                return Err(RuleError::CommsOnly);
+            }
+            let by = *by;
+            if let Err(loss) = self.core.place(seat, placement, fx)? {
+                return Ok(Err(loss));
+            }
+            self.core.abilities.spend(AbilityId::CrossCheck, seat);
+            fx.emit(Event::AbilityUsed {
+                seat,
+                ability: AbilityId::CrossCheck,
+            });
+            self.after_placement(seat, fx);
+            return Ok(self.next_turn(by, fx));
+        }
         self.active(seat)?;
-        if let Err(loss) = self.core.place(seat, die, slot, focus, fx)? {
+        if let Err(loss) = self.core.place(seat, placement, fx)? {
             return Ok(Err(loss));
         }
         self.after_placement(seat, fx);
-        Ok(self.next_turn(seat, fx))
+        Ok(self.after_turn(seat, slot, fx))
+    }
+
+    /// After `seat`'s placement on `slot`: a Cross-Check window if Gear or Flaps got a die and
+    /// the partner can use Comms, else the next turn.
+    fn after_turn(&mut self, seat: Seat, slot: SlotId, fx: &mut Fx<'_, '_>) -> Flow {
+        let partner = seat.partner();
+        let cross_check = matches!(slot.station, StationKind::Gear | StationKind::Flaps)
+            && self
+                .core
+                .abilities
+                .available(AbilityId::CrossCheck, partner)
+            && self.core.can_use_comms(partner);
+        if cross_check {
+            self.open(Window::CrossCheck { by: seat }, vec![partner], fx);
+            return Ok(());
+        }
+        self.next_turn(seat, fx)
+    }
+
+    /// Decline a window.
+    fn pass(&mut self, seat: Seat, fx: &mut Fx<'_, '_>) -> Result<Flow, RuleError> {
+        let Phase::Window { window, waiting } = &mut self.phase else {
+            return Err(RuleError::NotNow);
+        };
+        if !waiting.contains(&seat) {
+            return Err(RuleError::NotNow);
+        }
+        waiting.retain(|s| *s != seat);
+        let done = waiting.is_empty();
+        let window = *window;
+        fx.emit(Event::Passed { seat });
+        if !done {
+            return Ok(Ok(()));
+        }
+        Ok(match window {
+            Window::CrossCheck { by } => self.next_turn(by, fx),
+            Window::CalmVoice { first, .. } => {
+                self.after_roll(first, fx);
+                Ok(())
+            }
+        })
+    }
+
+    /// Use a special ability (rules §7).
+    fn use_ability(
+        &mut self,
+        seat: Seat,
+        using: AbilityUse,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let ability = using.ability();
+        if !self.core.abilities.available(ability, seat) {
+            return Err(RuleError::NotAvailable(ability));
+        }
+        if let AbilityUse::CalmVoice = using {
+            let Phase::Window {
+                window: Window::CalmVoice { fault, first },
+                waiting,
+            } = &self.phase
+            else {
+                return Err(RuleError::NotNow);
+            };
+            if !waiting.contains(&seat) {
+                return Err(RuleError::NotNow);
+            }
+            let (fault, first) = (*fault, *first);
+            self.core.abilities.spend(ability, seat);
+            fx.emit(Event::AbilityUsed { seat, ability });
+            self.core.cancel_fault(fault, fx);
+            self.after_roll(first, fx);
+            return Ok(Ok(()));
+        }
+        self.active(seat)?;
+        let core = &mut self.core;
+        match using {
+            AbilityUse::SteadyHands if core.panel.pair(StationKind::Attitude).is_none() => {
+                core.abilities.armed.push(ability);
+            }
+            AbilityUse::FeatheredThrottle
+                if core.panel.pair(StationKind::Thrust).is_none()
+                    && !core.descent.is_final()
+                    && !core.modules.engine_out =>
+            {
+                core.abilities.armed.push(ability);
+            }
+            AbilityUse::SecondLook { die } => {
+                let target = core
+                    .hands
+                    .get_mut(seat)
+                    .iter_mut()
+                    .find(|d| d.id == die)
+                    .ok_or(RuleError::NoSuchDie(die))?;
+                target.value = fx.roll();
+                let rerolled = vec![*target];
+                fx.others(seat, Event::RerollCount { seat, count: 1 });
+                fx.private(
+                    seat,
+                    Event::Rerolled {
+                        seat,
+                        dice: rerolled,
+                    },
+                );
+            }
+            AbilityUse::MirrorImage { die } => {
+                let target = core
+                    .hands
+                    .get_mut(seat)
+                    .iter_mut()
+                    .find(|d| d.id == die)
+                    .ok_or(RuleError::NoSuchDie(die))?;
+                target.value = 7 - target.value;
+                let turned = *target;
+                fx.private(seat, Event::DieTurned { seat, die: turned });
+            }
+            _ => return Err(RuleError::NotNow),
+        }
+        core.abilities.spend(ability, seat);
+        fx.emit(Event::AbilityUsed { seat, ability });
+        Ok(Ok(()))
     }
 
     fn train(
@@ -265,7 +486,7 @@ impl GlidePath {
             return Ok(Err(loss));
         }
         self.after_placement(seat, fx);
-        Ok(self.next_turn(seat, fx))
+        Ok(self.after_turn(seat, token_slot, fx))
     }
 
     /// Weather after a placement (rules §8.10): Turbulence rerolls the pilot's other dice;
@@ -434,6 +655,7 @@ impl GlidePath {
             .here()
             .is_some_and(|s| s.has(RouteEvent::RadioSilence));
         fx.emit(Event::RoundEnded { round: core.round });
+        core.abilities.new_round();
         core.descent.current += 1;
         core.panel.clear();
         core.hands = crate::types::SeatMap::default();
@@ -509,7 +731,10 @@ impl GlidePath {
     /// Whether `action` would roll dice: weather rerolls, or the last die of a round followed
     /// by Radio Silence (the next round starts at once).
     fn rolls(&self, action: &Action) -> bool {
-        if !matches!(action, Action::PlaceDie { .. } | Action::Train { .. }) {
+        if !matches!(
+            action,
+            Action::PlaceDie { .. } | Action::PlaceFar { .. } | Action::Train { .. }
+        ) {
             return false;
         }
         let core = &self.core;
@@ -541,7 +766,16 @@ impl Game for GlidePath {
         if let Some(trainee) = &mut core.modules.trainee {
             trainee.row.shuffle(ctx.rng);
         }
+        core.abilities = Abilities::deal(config.abilities, &config.chosen, ctx.rng);
+        if core.abilities.has(AbilityId::SpareThermos) {
+            core.focus = 1;
+        }
         let mut fx = Fx::new(ctx);
+        if !core.abilities.in_play.is_empty() {
+            fx.emit(Event::AbilitiesDealt {
+                abilities: core.abilities.in_play.clone(),
+            });
+        }
         fx.emit(Event::BriefingStarted {
             round: core.round,
             altitude: core.descent.step().map_or(0, |s| s.altitude),
@@ -567,6 +801,7 @@ impl Game for GlidePath {
             Phase::SetAside { done, .. } | Phase::Reroll { done, .. } => {
                 Status::Awaiting(waiting(done))
             }
+            Phase::Window { waiting, .. } => Status::Awaiting(waiting.clone()),
             Phase::Placement { active, .. } => Status::Awaiting(vec![*active]),
             Phase::Finished(outcome) => Status::Finished(outcome.clone()),
         }
@@ -582,8 +817,13 @@ impl Game for GlidePath {
         let flow = match action {
             Action::Ready => self.ready(seat, &mut fx)?,
             Action::PlaceDie { die, slot, focus } => {
-                self.place(seat, (die, slot, focus), &mut fx)?
+                self.place(seat, (die, slot, focus, false), &mut fx)?
             }
+            Action::PlaceFar { die, slot, focus } => {
+                self.place(seat, (die, slot, focus, true), &mut fx)?
+            }
+            Action::UseAbility(using) => self.use_ability(seat, using, &mut fx)?,
+            Action::Pass => self.pass(seat, &mut fx)?,
             Action::Train { die, token_slot } => self.train(seat, (die, token_slot), &mut fx)?,
             Action::SpendRetry => self.spend_retry(seat, &mut fx)?,
             Action::SubmitReroll { dice } => self.reroll(seat, &dice, &mut fx)?,
@@ -602,8 +842,16 @@ impl Game for GlidePath {
     /// The round timer, during placement (Timer, rules §8.8).
     fn deadline(&self) -> Option<Duration> {
         let limit = self.core.modules.timer?;
-        matches!(self.phase, Phase::Placement { .. } | Phase::Reroll { .. })
-            .then(|| self.core.placement_started.saturating_add(limit))
+        matches!(
+            self.phase,
+            Phase::Placement { .. }
+                | Phase::Reroll { .. }
+                | Phase::Window {
+                    window: Window::CrossCheck { .. },
+                    ..
+                }
+        )
+        .then(|| self.core.placement_started.saturating_add(limit))
     }
 
     /// Time is up: unplaced dice are ignored and the round ends.
@@ -631,14 +879,18 @@ impl Game for GlidePath {
     fn reversal(&self, _seat: Seat, action: &Action) -> Reversal {
         match action {
             // Starts the round (rolls), reveals new dice, or hides one.
-            Action::Ready | Action::SubmitReroll { .. } | Action::SetAside { .. } => {
-                Reversal::Never
-            }
+            Action::Ready
+            | Action::SubmitReroll { .. }
+            | Action::SetAside { .. }
+            | Action::UseAbility(AbilityUse::SecondLook { .. }) => Reversal::Never,
             _ if self.rolls(action) => Reversal::Never,
-            // The partner saw the die, so both pilots must agree.
-            Action::PlaceDie { .. } | Action::Train { .. } | Action::SpendRetry => {
-                Reversal::WithConsent
-            }
+            // The partner saw it, so both pilots must agree.
+            Action::PlaceDie { .. }
+            | Action::PlaceFar { .. }
+            | Action::Train { .. }
+            | Action::SpendRetry
+            | Action::UseAbility(_)
+            | Action::Pass => Reversal::WithConsent,
         }
     }
 }

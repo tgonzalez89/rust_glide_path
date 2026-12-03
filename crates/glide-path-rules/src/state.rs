@@ -5,6 +5,7 @@ use std::time::Duration;
 use rand::RngExt;
 use tabletop_core::{Ctx, Events, Visible};
 
+use crate::abilities::{Abilities, AbilityId};
 use crate::data::Scenario;
 use crate::events::Event;
 use crate::flight::{Descent, Route};
@@ -78,6 +79,7 @@ pub(crate) struct Core {
     pub(crate) final_speed: Option<u8>,
     pub(crate) round: u16,
     pub(crate) modules: Modules,
+    pub(crate) abilities: Abilities,
     /// Game time when this round's placement began (Timer).
     pub(crate) placement_started: Duration,
     pub(crate) tuning: Tuning,
@@ -124,6 +126,7 @@ impl Core {
             final_speed: None,
             round: u16::try_from(start + 1).unwrap_or(1),
             modules,
+            abilities: Abilities::default(),
             placement_started: Duration::ZERO,
             tuning,
         })
@@ -150,17 +153,30 @@ impl Core {
         self.modules.check(seat, value, slot, source)
     }
 
+    /// The most Focus tokens the crew may hold.
+    pub(crate) fn focus_capacity(&self) -> u8 {
+        let thermos = u8::from(self.abilities.has(AbilityId::SpareThermos));
+        self.tuning.focus_capacity.saturating_add(thermos)
+    }
+
     /// The value `seat`'s die would have on `slot` after `focus`, if the placement is legal.
+    /// `far`: a Comms die reaching one segment further (Tower Liaison).
     pub(crate) fn check_place(
         &self,
         seat: Seat,
         die: DieId,
         slot: SlotId,
         focus: i8,
+        far: bool,
     ) -> Result<u8, RuleError> {
         let die = self.die(seat, die)?;
         if slot.station == StationKind::Training {
             return Err(RuleError::TrainingNeedsToken);
+        }
+        if far
+            && (slot.station != StationKind::Comms || !self.abilities.has(AbilityId::TowerLiaison))
+        {
+            return Err(RuleError::NotAvailable(AbilityId::TowerLiaison));
         }
         let value = focused(die.value, focus, self.focus)?;
         self.check_slot(seat, value, slot, Source::Die)?;
@@ -171,12 +187,10 @@ impl Core {
     pub(crate) fn place(
         &mut self,
         seat: Seat,
-        die: DieId,
-        slot: SlotId,
-        focus: i8,
+        (die, slot, focus, far): (DieId, SlotId, i8, bool),
         fx: &mut Fx<'_, '_>,
     ) -> Result<Flow, RuleError> {
-        let value = self.check_place(seat, die, slot, focus)?;
+        let value = self.check_place(seat, die, slot, focus, far)?;
         self.hands.get_mut(seat).retain(|d| d.id != die);
         self.focus = self.focus.saturating_sub(focus.unsigned_abs());
         self.occupy(seat, slot, value)?;
@@ -186,7 +200,7 @@ impl Core {
             value,
             focus,
         });
-        Ok(self.effect(slot, value, fx))
+        Ok(self.effect(slot, value, far, fx))
     }
 
     /// The die value and the token, if `seat` may put `die` on their Training slot and the
@@ -237,7 +251,7 @@ impl Core {
             slot: token_slot,
             value: token,
         });
-        Ok(self.effect(token_slot, token, fx))
+        Ok(self.effect(token_slot, token, false, fx))
     }
 
     fn occupy(&mut self, seat: Seat, slot: SlotId, value: u8) -> Result<(), RuleError> {
@@ -250,7 +264,7 @@ impl Core {
     }
 
     /// The effect of `value` placed on `slot` (rules §3.2, §8).
-    fn effect(&mut self, slot: SlotId, value: u8, fx: &mut Fx<'_, '_>) -> Flow {
+    fn effect(&mut self, slot: SlotId, value: u8, far: bool, fx: &mut Fx<'_, '_>) -> Flow {
         if self.modules.disabled(slot) {
             fx.emit(Event::Disabled { slot });
             return Ok(());
@@ -259,7 +273,7 @@ impl Core {
             StationKind::Attitude => self.attitude(fx),
             StationKind::Thrust => self.thrust(fx),
             StationKind::Comms => {
-                self.comms(value, fx);
+                self.comms(value.saturating_sub(u8::from(!far)), fx);
                 Ok(())
             }
             StationKind::Gear => {
@@ -290,7 +304,7 @@ impl Core {
                 Ok(())
             }
             StationKind::Focus => {
-                if self.focus < self.tuning.focus_capacity {
+                if self.focus < self.focus_capacity() {
                     self.focus += 1;
                     fx.emit(Event::FocusGained { total: self.focus });
                 }
@@ -336,11 +350,18 @@ impl Core {
         let Some((cpt, fo)) = self.panel.pair(StationKind::Attitude) else {
             return Ok(());
         };
+        let steady = self.abilities.disarm(AbilityId::SteadyHands);
+        if steady {
+            fx.emit(Event::AbilityApplied {
+                ability: AbilityId::SteadyHands,
+            });
+        }
         if cpt != fo {
             let from = self.tilt;
             // Toward the seat that played the higher die: Captain negative, First Officer
-            // positive.
-            let change = i16::from(fo) - i16::from(cpt);
+            // positive. Steady Hands takes 1 off the change.
+            let raw = i16::from(fo) - i16::from(cpt);
+            let change = raw.signum() * (raw.abs() - i16::from(steady)).max(0);
             self.tilt = clamp_i8(i16::from(from) + change);
             fx.emit(Event::TiltChanged {
                 from,
@@ -376,7 +397,16 @@ impl Core {
             self.final_speed = Some(speed);
             fx.emit(Event::FinalSpeed { speed });
         } else {
-            let advance = speed_to_advance(speed, self.low, self.high);
+            let mut advance = speed_to_advance(speed, self.low, self.high);
+            if self.abilities.disarm(AbilityId::FeatheredThrottle)
+                && cpt.abs_diff(fo) == 1
+                && advance > 0
+            {
+                advance -= 1;
+                fx.emit(Event::AbilityApplied {
+                    ability: AbilityId::FeatheredThrottle,
+                });
+            }
             fx.emit(Event::SpeedResolved { speed, advance });
             self.advance(advance, fx)?;
         }
@@ -428,12 +458,10 @@ impl Core {
     }
 
     /// Reveal a random hidden fault: its token becomes a slot (rules §8.9).
-    pub(crate) fn reveal_fault(&mut self, fx: &mut Fx<'_, '_>) {
-        let Some(faults) = &mut self.modules.faults else {
-            return;
-        };
+    pub(crate) fn reveal_fault(&mut self, fx: &mut Fx<'_, '_>) -> Option<FaultId> {
+        let faults = self.modules.faults.as_mut()?;
         if faults.hidden.is_empty() {
-            return;
+            return None;
         }
         let index = fx.ctx.rng.random_range(0..faults.hidden.len());
         let fault = faults.hidden.remove(index);
@@ -447,6 +475,29 @@ impl Core {
             ValueSet::of(&[value]),
         ));
         fx.emit(Event::FaultRevealed { fault });
+        Some(fault)
+    }
+
+    /// Cancel `fault` as it is revealed (Calm Voice): it and its token go.
+    pub(crate) fn cancel_fault(&mut self, fault: FaultId, fx: &mut Fx<'_, '_>) {
+        if let Some(faults) = &mut self.modules.faults {
+            faults.active.retain(|f| *f != fault);
+        }
+        self.panel.slots.retain(|s| s.id != fault.slot());
+        fx.emit(Event::FaultCancelled { fault });
+    }
+
+    /// Whether `seat` could put any die on Comms now (for Cross-Check).
+    pub(crate) fn can_use_comms(&self, seat: Seat) -> bool {
+        let tokens = i8::try_from(self.focus).unwrap_or(i8::MAX);
+        self.hands.get(seat).iter().any(|die| {
+            self.panel.station(StationKind::Comms).any(|slot| {
+                (-tokens..=tokens).any(|focus| {
+                    self.check_place(seat, die.id, slot.id, focus, false)
+                        .is_ok()
+                })
+            })
+        })
     }
 
     /// Fly `steps` segments, checking each segment as it is left (rules §5.2).
@@ -476,9 +527,9 @@ impl Core {
         Ok(())
     }
 
-    /// Comms: clear one traffic token `value - 1` segments ahead.
-    fn comms(&mut self, value: u8, fx: &mut Fx<'_, '_>) {
-        let target = self.route.current + usize::from(value.saturating_sub(1));
+    /// Comms: clear one traffic token `ahead` segments ahead.
+    fn comms(&mut self, ahead: u8, fx: &mut Fx<'_, '_>) {
+        let target = self.route.current + usize::from(ahead);
         if let Some(segment) = self.route.segments.get_mut(target)
             && segment.traffic > 0
         {
@@ -555,6 +606,7 @@ pub(crate) mod testing {
             },
             modules: Vec::new(),
             abilities: 0,
+            chosen: Vec::new(),
             faults: Vec::new(),
             tuning: Tuning::default(),
         }
@@ -614,7 +666,7 @@ mod tests {
         let mut rng = rng();
         let mut ctx = ctx(&mut rng);
         let mut fx = Fx::new(&mut ctx);
-        core.place(seat, DieId(die), slot, 0, &mut fx)
+        core.place(seat, (DieId(die), slot, 0, false), &mut fx)
     }
 
     #[test]
@@ -774,11 +826,15 @@ mod tests {
         let mut rng = rng();
         let mut ctx = ctx(&mut rng);
         let mut fx = Fx::new(&mut ctx);
-        assert_eq!(core.check_place(FO, DieId(3), id(Comms, 1), 2), Ok(6));
-        core.place(FO, DieId(3), id(Comms, 1), -2, &mut fx)?.ok();
+        assert_eq!(
+            core.check_place(FO, DieId(3), id(Comms, 1), 2, false),
+            Ok(6)
+        );
+        core.place(FO, (DieId(3), id(Comms, 1), -2, false), &mut fx)?
+            .ok();
         assert_eq!(core.focus, 1);
         assert_eq!(
-            core.check_place(FO, DieId(3), id(Comms, 2), 0),
+            core.check_place(FO, DieId(3), id(Comms, 2), 0, false),
             Err(RuleError::NoSuchDie(DieId(3)))
         );
         Ok(())

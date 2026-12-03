@@ -4,6 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use crate::abilities::AbilityId;
 use crate::types::{DieId, SlotId};
 
 /// Why an action was rejected.
@@ -62,6 +63,12 @@ pub enum RuleError {
     /// The trainee token cannot go there.
     #[error("a trainee token cannot go on {0}")]
     TokenNotAllowed(SlotId),
+    /// The ability is not in play or is used up.
+    #[error("{0} is not available")]
+    NotAvailable(AbilityId),
+    /// Cross-Check only allows a die on Comms.
+    #[error("Cross-Check only allows a die on Comms")]
+    CommsOnly,
     /// No Retry token to spend.
     #[error("there is no Retry token")]
     NoRetry,
