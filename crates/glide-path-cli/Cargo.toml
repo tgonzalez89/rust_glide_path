@@ -17,7 +17,15 @@ name = "glide-path"
 path = "src/main.rs"
 
 [dependencies]
+glide-path-ai.workspace = true
+glide-path-rules.workspace = true
 tabletop-core.workspace = true
+tabletop-menu.workspace = true
+tabletop-net.workspace = true
+tabletop-save.workspace = true
+tabletop-session.workspace = true
+tabletop-table.workspace = true
+rand.workspace = true
 
 [lints]
 workspace = true

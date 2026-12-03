@@ -1,0 +1,7 @@
+// S01 - the tutorial.
+ScenarioDef(
+  id: "S01",
+  name: "First Flight",
+  route: "RVK",
+  profile: "Calm",
+)

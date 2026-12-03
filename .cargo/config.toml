@@ -6,3 +6,9 @@ test-all = "test --locked --workspace --all-features"
 # immediately. Remove this section to build against the git repository instead.
 [patch."https://github.com/tgonzalez89/rust_tabletop"]
 tabletop-core = { path = "../rust_tabletop/crates/tabletop-core" }
+tabletop-testkit = { path = "../rust_tabletop/crates/tabletop-testkit" }
+tabletop-menu = { path = "../rust_tabletop/crates/tabletop-menu" }
+tabletop-net = { path = "../rust_tabletop/crates/tabletop-net" }
+tabletop-save = { path = "../rust_tabletop/crates/tabletop-save" }
+tabletop-session = { path = "../rust_tabletop/crates/tabletop-session" }
+tabletop-table = { path = "../rust_tabletop/crates/tabletop-table" }

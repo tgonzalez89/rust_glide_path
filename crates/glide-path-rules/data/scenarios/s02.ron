@@ -1,0 +1,6 @@
+ScenarioDef(
+  id: "S02",
+  name: "Coastal Approach",
+  route: "MRB",
+  profile: "Calm",
+)

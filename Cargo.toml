@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/glide-path-cli"]
+members = ["crates/glide-path-rules", "crates/glide-path-ai", "crates/glide-path-cli"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,6 +18,20 @@ publish = false
 # rust_tabletop checkout next to this one. Add the other tabletop-* crates here (and there) as
 # they are needed.
 tabletop-core = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-menu = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-net = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-save = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-session = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-table = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+tabletop-testkit = { git = "https://github.com/tgonzalez89/rust_tabletop" }
+
+glide-path-ai = { path = "crates/glide-path-ai" }
+glide-path-rules = { path = "crates/glide-path-rules" }
+
+rand = "0.10"
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

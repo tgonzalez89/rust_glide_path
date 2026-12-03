@@ -1,0 +1,209 @@
+//! What happened, for front ends and logs.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::outcome::Outcome;
+use crate::types::{Die, Seat, SlotId};
+
+/// Something that happened in the game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Event {
+    /// A Briefing began: the crew may talk, then both confirm they are ready.
+    BriefingStarted {
+        /// Round number (from 1).
+        round: u16,
+        /// Altitude of this round's step.
+        altitude: u16,
+    },
+    /// A pilot is ready.
+    Ready {
+        /// Who.
+        seat: Seat,
+    },
+    /// A Retry token became available.
+    RetryCollected,
+    /// The Traffic die was rolled.
+    TrafficRolled {
+        /// The roll.
+        roll: u8,
+        /// Where a token was added (`None` if the supply was empty).
+        segment: Option<usize>,
+    },
+    /// A pilot rolled their dice (only they see this).
+    DiceRolled {
+        /// Who.
+        seat: Seat,
+        /// The dice.
+        dice: Vec<Die>,
+    },
+    /// Placement began.
+    RoundStarted {
+        /// Round number.
+        round: u16,
+        /// Who places first.
+        first: Seat,
+    },
+    /// A Retry token was spent: both pilots may reroll.
+    RetrySpent {
+        /// Who spent it.
+        seat: Seat,
+    },
+    /// A pilot rerolled dice (only they see the values).
+    Rerolled {
+        /// Who.
+        seat: Seat,
+        /// The rerolled dice, with their new values.
+        dice: Vec<Die>,
+    },
+    /// A pilot rerolled this many dice (what the partner sees).
+    RerollCount {
+        /// Who.
+        seat: Seat,
+        /// How many.
+        count: usize,
+    },
+    /// A die was placed.
+    DiePlaced {
+        /// Whose.
+        seat: Seat,
+        /// Where.
+        slot: SlotId,
+        /// Its value (after Focus).
+        value: u8,
+        /// The Focus adjustment spent.
+        focus: i8,
+    },
+    /// Attitude resolved.
+    TiltChanged {
+        /// Before.
+        from: i8,
+        /// After.
+        to: i8,
+    },
+    /// Thrust resolved.
+    SpeedResolved {
+        /// The speed.
+        speed: u8,
+        /// Segments to advance.
+        advance: u8,
+    },
+    /// Thrust resolved in the final round.
+    FinalSpeed {
+        /// The speed.
+        speed: u8,
+    },
+    /// The plane moved one segment.
+    Advanced {
+        /// From this segment.
+        from: usize,
+        /// To this one.
+        to: usize,
+    },
+    /// Comms cleared a traffic token.
+    TrafficCleared {
+        /// Where.
+        segment: usize,
+    },
+    /// A light came on (gear, flaps, brakes).
+    Deployed {
+        /// Which slot.
+        slot: SlotId,
+    },
+    /// The drag thresholds changed.
+    DragChanged {
+        /// Low threshold.
+        low: u8,
+        /// High threshold.
+        high: u8,
+    },
+    /// The brake rating changed.
+    BrakesChanged {
+        /// The new rating.
+        rating: u8,
+    },
+    /// A Focus token was gained.
+    FocusGained {
+        /// Tokens now.
+        total: u8,
+    },
+    /// The round ended and the plane descended.
+    RoundEnded {
+        /// The round that ended.
+        round: u16,
+    },
+    /// A pilot left the game.
+    Left {
+        /// Who.
+        seat: Seat,
+    },
+    /// The game is over.
+    GameOver(Outcome),
+}
+
+impl fmt::Display for Event {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::BriefingStarted { round, altitude } => {
+                write!(f, "Round {round} at {altitude} ft: Briefing")
+            }
+            Self::Ready { seat } => write!(f, "{seat} is ready"),
+            Self::RetryCollected => f.write_str("A Retry token is available"),
+            Self::TrafficRolled {
+                roll,
+                segment: Some(segment),
+            } => {
+                write!(f, "Traffic die: {roll}, traffic added at segment {segment}")
+            }
+            Self::TrafficRolled {
+                roll,
+                segment: None,
+            } => {
+                write!(f, "Traffic die: {roll}, but no traffic tokens are left")
+            }
+            Self::DiceRolled { seat, dice } => write!(f, "{seat} rolled {}", faces(dice)),
+            Self::RoundStarted { round, first } => {
+                write!(f, "Round {round}: {first} places first")
+            }
+            Self::RetrySpent { seat } => write!(f, "{seat} spent a Retry token"),
+            Self::Rerolled { seat, dice } => write!(f, "{seat} rerolled: {}", faces(dice)),
+            Self::RerollCount { seat, count } => write!(f, "{seat} rerolled {count} dice"),
+            Self::DiePlaced {
+                seat,
+                slot,
+                value,
+                focus: 0,
+            } => {
+                write!(f, "{seat} placed a {value} on {slot}")
+            }
+            Self::DiePlaced {
+                seat,
+                slot,
+                value,
+                focus,
+            } => {
+                write!(f, "{seat} placed a {value} on {slot} (Focus {focus:+})")
+            }
+            Self::TiltChanged { from, to } => write!(f, "Tilt {from} → {to}"),
+            Self::SpeedResolved { speed, advance } => {
+                write!(f, "Speed {speed}: advance {advance}")
+            }
+            Self::FinalSpeed { speed } => write!(f, "Final speed {speed}"),
+            Self::Advanced { from, to } => write!(f, "Flew from segment {from} to {to}"),
+            Self::TrafficCleared { segment } => write!(f, "Traffic cleared at segment {segment}"),
+            Self::Deployed { slot } => write!(f, "{slot} deployed"),
+            Self::DragChanged { low, high } => write!(f, "Drag thresholds {low}–{high}"),
+            Self::BrakesChanged { rating } => write!(f, "Brake rating {rating}"),
+            Self::FocusGained { total } => write!(f, "Focus tokens: {total}"),
+            Self::RoundEnded { round } => write!(f, "Round {round} ended; descending"),
+            Self::Left { seat } => write!(f, "{seat} left the cockpit"),
+            Self::GameOver(outcome) => write!(f, "{outcome}"),
+        }
+    }
+}
+
+fn faces(dice: &[Die]) -> String {
+    let faces: Vec<String> = dice.iter().map(|d| d.value.to_string()).collect();
+    faces.join(", ")
+}
