@@ -1,19 +1,47 @@
-# rust_glide_path
+# Glide Path
 
-Glide Path, a cooperative dice-placement landing game for two players, built on the
-[rust_tabletop](https://github.com/tgonzalez89/rust_tabletop) engine.
+A cooperative dice-placement game for two pilots: land the plane together. Each round you roll
+dice in secret and take turns placing them on the cockpit panel: keep the plane level, manage
+speed, clear traffic and get the gear, flaps and brakes ready before you reach the runway.
 
-Work in progress.
+Built on the [rust_tabletop](https://github.com/tgonzalez89/rust_tabletop) engine.
+
+## Play
+
+```sh
+cargo run --release -p glide-path-cli
+```
+
+- 14 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
+  Crosswind, Icy Runway, System Faults, Engine Out and a Timer.
+- Fly at one computer (hot-seat or with a computer pilot), or host and join games over the
+  network.
+- Save and continue games; computer pilots can take over a seat.
+
+The rules are in [docs/rules.md](docs/rules.md) and the design in
+[docs/architecture.md](docs/architecture.md).
 
 ## Development
 
-The engine is developed alongside the game: [.cargo/config.toml](.cargo/config.toml) points the
-`tabletop-*` dependencies at a `rust_tabletop` checkout next to this one (`../rust_tabletop`).
-Remove its `[patch]` section to build against the git repository instead.
+[.cargo/config.toml](.cargo/config.toml) points the `tabletop-*` dependencies at a
+`rust_tabletop` checkout next to this one (`../rust_tabletop`). Remove its `[patch]` section to
+build against the git repository instead.
 
 ```sh
-cargo build
 cargo test-all
 cargo lint
 cargo fmt --all
 ```
+
+Tools for the computer pilot:
+
+```sh
+# How often the computer crew lands, per scenario
+cargo run --release -p glide-path-ai --example survey -- [games] [scenario...]
+# Tune the computer pilot's weights for a group of scenarios
+cargo run --release -p glide-path-ai --example tune -- <icy|fuel|default> [games] [passes]
+```
+
+## License
+
+MIT, see [LICENSE](LICENSE).

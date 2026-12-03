@@ -182,7 +182,7 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
         ("S02", "Lost: Attitude or Thrust was left empty (round 1)"),
         ("S03", "Lost: out of fuel (round 6)"),
         ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S05", "Lost: landed short of the runway (round 6)"),
+        ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
         ("S06", "Lost: landed short of the runway (round 6)"),
         ("S07", "Lost: Attitude or Thrust was left empty (round 3)"),
         ("S08", "Lost: landed short of the runway (round 6)"),

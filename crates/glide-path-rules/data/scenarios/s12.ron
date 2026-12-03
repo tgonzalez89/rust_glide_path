@@ -2,7 +2,7 @@ ScenarioDef(
   id: "S12",
   name: "Jammed Wheels",
   route: "ODN",
-  profile: "Brisk",
+  profile: "Calm",
   modules: [StuckGear, SystemFaults],
   abilities: 1,
   faults: [F1, F4, F6],

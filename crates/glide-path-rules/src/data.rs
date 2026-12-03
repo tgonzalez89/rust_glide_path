@@ -662,6 +662,44 @@ mod tests {
     }
 
     #[test]
+    fn every_module_is_in_a_bundled_scenario() -> Result<(), DataError> {
+        let scenarios = Catalogue::bundled()?.scenarios();
+        let used = |tag: ModuleTag| scenarios.iter().any(|s| s.modules.contains(&tag));
+        // The match makes a new module fail to compile here until it is listed.
+        let all = [
+            ModuleTag::Fuel,
+            ModuleTag::FuelLeak,
+            ModuleTag::Trainee,
+            ModuleTag::Crosswind,
+            ModuleTag::Headwind,
+            ModuleTag::IcyRunway,
+            ModuleTag::SystemFaults,
+            ModuleTag::Timer,
+            ModuleTag::StuckGear,
+            ModuleTag::EngineOut,
+            ModuleTag::LateClearance,
+        ];
+        for tag in all {
+            match tag {
+                ModuleTag::Fuel
+                | ModuleTag::FuelLeak
+                | ModuleTag::Trainee
+                | ModuleTag::Crosswind
+                | ModuleTag::Headwind
+                | ModuleTag::IcyRunway
+                | ModuleTag::SystemFaults
+                | ModuleTag::Timer
+                | ModuleTag::StuckGear
+                | ModuleTag::EngineOut
+                | ModuleTag::LateClearance => assert!(used(tag), "no scenario uses {tag:?}"),
+            }
+        }
+        // Abilities are dealt at random, so any scenario with two exercises them all over time.
+        assert!(scenarios.iter().any(|s| s.abilities == 2));
+        Ok(())
+    }
+
+    #[test]
     fn broken_definitions_are_rejected() {
         let short = Catalogue::new(
             vec![route("R", vec![SegmentDef::default()])],

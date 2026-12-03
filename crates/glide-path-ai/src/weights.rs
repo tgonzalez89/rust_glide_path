@@ -122,7 +122,7 @@ impl Weights {
         heading_miss: 150,
     };
 
-    /// For a long haul on a fuel budget: Fuel, Fuel Leak, Late Clearance (tuned on S03, S07,
+    /// For a tight budget of fuel or rounds: Fuel, Fuel Leak, Late Clearance (tuned on S03, S07,
     /// S09, S13).
     pub const FUEL: Self = Self {
         controls_first: 30,

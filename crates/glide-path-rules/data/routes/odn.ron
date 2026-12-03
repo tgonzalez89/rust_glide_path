@@ -6,7 +6,7 @@ RouteDef(
   segments: [
     (),
     (traffic: 1, heading: Some([-2, -1])),
-    (),
+    (events: [Fault]),
     (traffic: 1, traffic_dice: 1),
     (heading: Some([-1, 0, 1])),
     (traffic: 2),
