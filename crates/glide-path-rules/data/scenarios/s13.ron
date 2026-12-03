@@ -3,6 +3,6 @@ ScenarioDef(
   name: "Holding Over Saltmere",
   route: "SLT",
   profile: "Tempest",
-  modules: [Fuel, Timer, LateClearance],
+  modules: [Fuel, Timer],
   abilities: 2,
 )

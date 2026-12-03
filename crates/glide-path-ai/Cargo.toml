@@ -14,11 +14,9 @@ publish.workspace = true
 
 [dependencies]
 glide-path-rules.workspace = true
+tabletop-core.workspace = true
 tabletop-session.workspace = true
 rand.workspace = true
-
-[dev-dependencies]
-tabletop-core.workspace = true
 
 [lints]
 workspace = true

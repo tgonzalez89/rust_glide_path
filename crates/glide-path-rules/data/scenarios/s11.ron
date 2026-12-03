@@ -1,7 +1,7 @@
 ScenarioDef(
   id: "S11",
   name: "Dead Stick",
-  route: "KRS",
+  route: "HLV",
   profile: "Squall",
   modules: [EngineOut, IcyRunway],
   abilities: 2,

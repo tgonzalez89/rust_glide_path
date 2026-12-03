@@ -188,12 +188,9 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
         ("S08", "Lost: landed short of the runway (round 6)"),
         ("S09", "Lost: Attitude or Thrust was left empty (round 3)"),
         ("S10", "Lost: landed short of the runway (round 6)"),
-        (
-            "S11",
-            "Lost: off course (tilt outside the heading window) (round 2)",
-        ),
+        ("S11", "Lost: collision with traffic (round 5)"),
         ("S12", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S13", "Lost: Attitude or Thrust was left empty (round 4)"),
+        ("S13", "Lost: collision with traffic (round 3)"),
         ("S14", "Lost: Attitude or Thrust was left empty (round 2)"),
     ];
     let mut actual = Vec::new();

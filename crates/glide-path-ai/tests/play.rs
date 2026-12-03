@@ -38,6 +38,6 @@ fn every_ai_finishes_every_scenario() -> Result<(), String> {
             }
         }
     }
-    assert_eq!(default_ai().id, "random");
+    assert_eq!(default_ai().id, "steady");
     Ok(())
 }

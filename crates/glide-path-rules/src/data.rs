@@ -555,6 +555,15 @@ impl Catalogue {
                 "Late Clearance needs at least three steps",
             ));
         }
+        // Engine Out moves the plane one segment each round but the final: the runway must be
+        // exactly that far away.
+        let rounds = steps.saturating_sub(1 + usize::from(has(ModuleTag::LateClearance)));
+        if has(ModuleTag::EngineOut) && route.segments.len() != rounds + 1 {
+            return Err(invalid(
+                &scenario.id,
+                "Engine Out needs a route as long as the rounds before the final one",
+            ));
+        }
         Ok(())
     }
 }
@@ -733,6 +742,22 @@ mod tests {
             Err(DataError::NoSuchScenario(_))
         ));
         Ok(())
+    }
+
+    #[test]
+    fn engine_out_needs_a_route_as_long_as_its_rounds() {
+        let glide = |steps| {
+            let mut dead_stick = scenario("S", "R", "P");
+            dead_stick.modules = vec![ModuleTag::EngineOut];
+            Catalogue::new(
+                vec![route("R", plain())],
+                vec![profile("P", steps)],
+                vec![dead_stick],
+            )
+        };
+        // Two segments: one round before the final one moves the plane onto the runway.
+        assert!(glide(2).is_ok());
+        assert!(matches!(glide(3), Err(DataError::Invalid { .. })));
     }
 
     #[test]

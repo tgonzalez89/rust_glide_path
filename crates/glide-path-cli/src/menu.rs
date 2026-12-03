@@ -155,7 +155,11 @@ impl Default for Settings {
             scenario: 0,
             pilots: SeatMap {
                 captain: 0,
-                first_officer: 1,
+                // The default computer pilot (options: a person, then each computer pilot).
+                first_officer: 1 + ais()
+                    .iter()
+                    .position(|ai| ai.id == glide_path_ai::default_ai().id)
+                    .unwrap_or(0),
             },
             host_seat: Seat::Captain,
             abilities: [0; 2],
@@ -675,10 +679,7 @@ mod tests {
             return Err("expected a local game".to_owned());
         };
         assert_eq!(scenario.id, "S02");
-        assert_eq!(
-            pilots.captain,
-            Pilot::Computer(glide_path_ai::default_ai().id)
-        );
+        assert_eq!(pilots.captain, Pilot::Computer("random"));
         assert_eq!(pilots.first_officer, Pilot::Human);
         Ok(())
     }
