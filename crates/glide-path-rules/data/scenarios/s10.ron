@@ -4,5 +4,5 @@ ScenarioDef(
   route: "ODN",
   profile: "Fogbank",
   modules: [Trainee, Crosswind],
-  abilities: 1,
+  abilities: 0,
 )

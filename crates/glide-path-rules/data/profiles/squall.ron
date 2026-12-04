@@ -1,14 +1,52 @@
 // Squall. Steps from the top; the last is the ground (the final round).
+
 ProfileDef(
-  id: "Squall",
-  name: "Squall",
-  steps: [
-    (altitude: 6000, first: Captain, retry: true),
-    (altitude: 5000, first: FirstOfficer, weather: [Turbulence]),
-    (altitude: 4000, first: Captain, weather: [Turbulence]),
-    (altitude: 3000, first: FirstOfficer),
-    (altitude: 2000, first: Captain, weather: [LowVisibility]),
-    (altitude: 1000, first: FirstOfficer, weather: [LowVisibility]),
-    (altitude: 0, first: Captain),
-  ],
+    id: "Squall",
+    name: "Squall",
+    steps: [
+        (
+            altitude: 6000,
+            first: Captain,
+            retry: true,
+        ),
+        (
+            altitude: 5000,
+            first: FirstOfficer,
+            weather: [
+                Turbulence,
+            ],
+        ),
+        (
+            altitude: 4000,
+            first: Captain,
+            weather: [
+                Turbulence,
+            ],
+        ),
+        (
+            altitude: 3000,
+            first: FirstOfficer,
+            weather: [
+                LowVisibility,
+            ],
+        ),
+        (
+            altitude: 2000,
+            first: Captain,
+            weather: [
+                LowVisibility,
+            ],
+        ),
+        (
+            altitude: 1000,
+            first: FirstOfficer,
+            weather: [
+                LowVisibility,
+            ],
+        ),
+        (
+            altitude: 0,
+            first: Captain,
+        ),
+    ],
 )

@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::outcome::LossReason;
 use crate::types::Seat;
 
 /// Something that happens while the plane is on a segment.
@@ -80,6 +81,39 @@ impl Route {
     #[must_use]
     pub fn traffic(&self) -> u32 {
         self.segments.iter().map(|s| u32::from(s.traffic)).sum()
+    }
+
+    /// Whether the plane may leave segment `index` with this tilt (rules §5.2): inside its
+    /// heading window, not the runway, no traffic.
+    ///
+    /// # Errors
+    ///
+    /// The loss that leaving would cause.
+    pub fn check_leave(&self, index: usize, tilt: i8) -> Result<(), LossReason> {
+        let leaving = self.segments.get(index).ok_or(LossReason::Overshoot)?;
+        if leaving
+            .heading
+            .as_ref()
+            .is_some_and(|heading| !heading.contains(&tilt))
+        {
+            return Err(LossReason::OffCourse);
+        }
+        if index >= self.runway() {
+            return Err(LossReason::Overshoot);
+        }
+        if leaving.traffic > 0 {
+            return Err(LossReason::Collision);
+        }
+        Ok(())
+    }
+
+    /// Whether the plane may fly `steps` segments from here with this tilt.
+    ///
+    /// # Errors
+    ///
+    /// The loss that the first bad step would cause.
+    pub fn check_advance(&self, steps: u8, tilt: i8) -> Result<(), LossReason> {
+        (0..usize::from(steps)).try_for_each(|step| self.check_leave(self.current + step, tilt))
     }
 }
 

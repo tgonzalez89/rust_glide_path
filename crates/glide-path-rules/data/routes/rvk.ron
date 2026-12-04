@@ -7,9 +7,9 @@ RouteDef(
     (),
     (),
     (traffic: 1),
+    (),
     (traffic: 1),
-    (traffic: 2),
-    (traffic: 1),
+    (),
     (traffic: 2),
   ],
 )

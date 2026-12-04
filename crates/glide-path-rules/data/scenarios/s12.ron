@@ -2,8 +2,9 @@ ScenarioDef(
   id: "S12",
   name: "Jammed Wheels",
   route: "ODN",
-  profile: "Calm",
+  profile: "Turbulent",
   modules: [StuckGear, SystemFaults],
   abilities: 1,
+  extra_traffic: [(segment: 3, count: 1)],
   faults: [F1, F4, F6],
 )

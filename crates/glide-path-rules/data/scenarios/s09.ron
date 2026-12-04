@@ -2,7 +2,7 @@ ScenarioDef(
   id: "S09",
   name: "Leaking Tank",
   route: "KRS",
-  profile: "Brisk",
+  profile: "Squall",
   modules: [FuelLeak, Timer],
-  abilities: 2,
+  abilities: 1,
 )

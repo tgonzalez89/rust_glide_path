@@ -63,7 +63,7 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
                 && crew.hot_seat()
                 && shown_to != Some(seat)
             {
-                if !pass_to(seat, keyboard)? {
+                if !pass_to(table, seat, model.is_paused(), keyboard)? {
                     return Ok(None);
                 }
                 shown_to = Some(seat);
@@ -140,13 +140,23 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
     }
 }
 
-/// Hot-seat: ask to hand the keyboard to `seat` before showing their dice. `false` if input
-/// ended.
-fn pass_to(seat: Seat, keyboard: &Keyboard) -> std::io::Result<bool> {
+/// Hot-seat: clear the screen (the last pilot's dice are on it), then ask to hand the keyboard
+/// to `seat` before showing their dice. The game is paused meanwhile, so the hand-over takes
+/// none of the round's time. `false` if input ended.
+fn pass_to(table: &Table, seat: Seat, paused: bool, keyboard: &Keyboard) -> std::io::Result<bool> {
+    // Clear the screen and the scrollback, and move to the top.
+    print!("\x1B[2J\x1B[3J\x1B[H");
+    if !paused {
+        table.set_paused(true);
+    }
     prompt(&format!(
         "\n--- Pass to {seat}. Press Enter when only {seat} is looking. ---"
     ))?;
-    Ok(keyboard.line().is_some())
+    let went_on = keyboard.line().is_some();
+    if !paused {
+        table.set_paused(false);
+    }
+    Ok(went_on)
 }
 
 /// Send `action` for the seat `acting`.
@@ -317,14 +327,13 @@ fn narrate(
     Some(text)
 }
 
-/// Whether to narrate `event`: dice values only show on the cockpit in hot-seat games (the
-/// other pilot may be looking), and the game's end is announced separately.
+/// Whether to narrate `event`: a pilot's unplaced dice only show on their cockpit in hot-seat
+/// games (the other pilot may be looking), and the game's end is announced separately.
 fn shown(event: &Event, crew: &Crew) -> bool {
-    match event {
-        Event::DiceRolled { .. } | Event::Rerolled { .. } => !crew.hot_seat(),
-        Event::GameOver(_) => false,
-        _ => true,
+    if crew.hot_seat() && event.reveals_hand().is_some() {
+        return false;
     }
+    !matches!(event, Event::GameOver(_))
 }
 
 fn show(view: &CockpitView, choices: &[Choice<Step, Action>], path: &[Step]) {
@@ -342,5 +351,93 @@ fn show(view: &CockpitView, choices: &[Choice<Step, Action>], path: &[Step]) {
     }
     if !path.is_empty() {
         println!("  b) back");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glide_path_rules::{Die, DieId};
+
+    use super::*;
+    use crate::setup::tests::{brief, settle, two_people};
+
+    const CPT: Seat = Seat::Captain;
+    const FO: Seat = Seat::FirstOfficer;
+
+    #[test]
+    fn hot_seat_never_narrates_a_hand() {
+        let die = Die {
+            id: DieId(0),
+            value: 5,
+        };
+        let hidden = [
+            Event::DiceRolled {
+                seat: Seat::Captain,
+                dice: vec![die],
+            },
+            Event::Rerolled {
+                seat: Seat::Captain,
+                dice: vec![die],
+            },
+            Event::DieTurned {
+                seat: Seat::Captain,
+                die,
+            },
+        ];
+        let both = Crew {
+            seats: Seat::ALL.to_vec(),
+            narrator: Some(Seat::Captain),
+        };
+        let one = Crew {
+            seats: vec![Seat::Captain],
+            narrator: Some(Seat::Captain),
+        };
+        for event in &hidden {
+            assert!(!shown(event, &both), "{event}");
+            assert!(shown(event, &one), "{event}");
+        }
+        assert!(shown(&Event::RetryCollected, &both));
+    }
+
+    #[test]
+    fn the_seat_with_choices_acts_next() -> Result<(), String> {
+        let both = [CPT, FO];
+        let table = two_people(7)?;
+        let mut model = Model::default();
+        settle(&table, &mut model, |m| next_actor(m, &both, None).is_some())?;
+        // The Briefing: either pilot may act, and the one acting keeps the keyboard.
+        assert_eq!(next_actor(&model, &both, None), Some(CPT));
+        assert_eq!(next_actor(&model, &both, Some(FO)), Some(FO));
+        let captain = table
+            .controlled()
+            .iter()
+            .find(|h| h.seat() == CPT)
+            .ok_or("no Captain")?;
+        captain.submit(Action::Ready).map_err(|e| e.to_string())?;
+        // Once the Captain is ready, only the First Officer has anything to do.
+        settle(&table, &mut model, |m| {
+            next_actor(m, &both, Some(CPT)) == Some(FO)
+        })?;
+        let _ = table.leave();
+        Ok(())
+    }
+
+    #[test]
+    fn typed_commands_are_recognised() -> Result<(), String> {
+        let table = two_people(8)?;
+        brief(&table)?;
+        let mut model = Model::default();
+        settle(&table, &mut model, |m| m.view_of(CPT).is_some())?;
+        let keyboard = Keyboard::spawn();
+        let mut run =
+            |line: &str| command(&table, line, &mut model, &keyboard).map_err(|e| e.to_string());
+        // Choices are not commands.
+        assert!(run("3")?.is_none());
+        assert!(run("b")?.is_none());
+        for line in ["u", "R", "n", "p", "p"] {
+            assert!(matches!(run(line)?, Some(Command::Handled)), "{line}");
+        }
+        assert!(matches!(run("Q")?, Some(Command::Leave(_))));
+        Ok(())
     }
 }

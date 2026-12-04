@@ -415,9 +415,10 @@ Listed from step 0 (top) to ground. `C` = Captain first, `F` = FO first, `R` = R
 |---|---|---|---|---|---|---|---|
 | **Calm** | C R | F | C | F R | C | F | C |
 | **Brisk** | C R | F | C | F | C | F | C |
-| **Squall** | C R | F T | C T | F | C V | F V | C |
-| **Fogbank** | C R | F | C V | F V | C V R | F | C V |
-| **Tempest** | C R | F T | C T V | F T | C V | F T V | C |
+| **Squall** | C R | F T | C T | F V | C V | F V | C |
+| **Fogbank** | C R | F | C V | F V | C V R | F V | C |
+| **Tempest** | C R | F T | C T | F T V | C T V | F | C V |
+| **Turbulent** | C R | F T | C T | F T | C T R | F | C |
 
 ### 9.3 Routes (original sample set)
 
@@ -425,17 +426,23 @@ Segments are listed **from start (index 0) to runway**. Notation per segment:
 `traffic` / `+Nd` traffic dice / `H[...]` heading window (allowed tilts) / `!F` fault / `!S` radio silence.
 Unlisted fields are zero/none.
 
+**YUL — Yulmere Field (Routine, 7 segments)**
+`0` · `0` · `1` · `2` · `1` · `3` · `2 (runway)`
+
 **RVK — Ravenkirk Field (Routine, 7 segments)**
-`0` · `0` · `1` · `1` · `2` · `1` · `2 (runway)`
+`0` · `0` · `1` · `0` · `1` · `0` · `2 (runway)`
 
 **MRB — Marbella Coast (Routine, 8 segments)**
 `+1d` · `1` · `0` · `2` · `1 +1d` · `0` · `2` · `1 (runway)`
 
 **HLV — Highvale Pass (Challenging, 7 segments)**
-`0` · `1 H[-2..0]` · `1` · `0 H[-1..1]` · `2` · `1 H[0..2]` · `1 (runway)`
+`0` · `1 H[-2..0]` · `0` · `0 H[-1..1]` · `2` · `1 H[0..2]` · `1 (runway)`
 
 **PNT — Port Nantes (Challenging, 8 segments)**
 `+2d` · `1` · `1 +1d` · `0` · `2 !F` · `1` · `0 +1d` · `1 (runway)`
+
+**TVL — Tarnvale Field (Challenging, 7 segments)**
+`0` · `1` · `0` · `1` · `0` · `1` · `1 (runway)`
 
 **KRS — Kestrel Sound (Expert, 6 segments)**
 `+2d` · `1 H[-1..0]` · `1` · `1 H[0..1]` · `0 !S` · `2 (runway)`
@@ -444,7 +451,7 @@ Unlisted fields are zero/none.
 `0` · `1 H[-2..-1]` · `0 !F` · `1 +1d` · `0 H[-1..1]` · `2` · `0 H[1..2]` · `1` · `1 (runway)`
 
 **SLT — Saltmere International (Legendary, 7 segments)**
-`+1d` · `1` · `1 H[-1..1]` · `0` · `1 H[0]` · `1` · `2 (runway)`
+`+1d` · `1` · `0 H[-1..1]` · `0` · `1 H[0]` · `1` · `2 (runway)`
 
 **GLC — Glacier Strip (Legendary, 7 segments)**
 `+2d` · `0 H[-1..0]` · `1` · `0 H[0..1] !S` · `1 +1d` · `0 H[0]` · `1 (runway)`
@@ -453,22 +460,24 @@ Unlisted fields are zero/none.
 
 | ID | Name | Route | Profile | Modules / rules | Abilities | Extra setup |
 |---|---|---|---|---|---|---|
-| S01 | First Flight | RVK | Calm | — | 0 | Tutorial. |
-| S02 | Coastal Approach | MRB | Calm | — | 0 | |
-| S03 | Fuel Watch | RVK | Calm | Fuel | 0 | |
+| S00 | First Flight | YUL | Calm | — | 0 | Tutorial: traffic only. |
+| S01 | Rough Air | RVK | Turbulent | — | 0 | |
+| S02 | Coastal Approach | MRB | Calm | — | 1 | |
+| S03 | Fuel Watch | RVK | Calm | Fuel | 2 | |
 | S04 | Training Flight | MRB | Calm | Trainee | 1 | |
 | S05 | Mountain Gusts | HLV | Brisk | Crosswind, Late Clearance | 1 | |
-| S06 | Warning Lights | PNT | Brisk | System Faults | 1 | |
-| S07 | Squall Line | HLV | Squall | Fuel | 2 | |
-| S08 | Black Ice | PNT | Brisk | Icy Runway | 1 | |
-| S09 | Leaking Tank | KRS | Brisk | Fuel Leak, Timer | 2 | |
-| S10 | Ridge Instructor | ODN | Fogbank | Trainee, Crosswind | 1 | |
-| S11 | Dead Stick | HLV | Squall | Engine Out, Icy Runway | 2 | |
-| S12 | Jammed Wheels | ODN | Calm | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | |
+| S06 | Warning Lights | PNT | Brisk | System Faults | 2 | |
+| S07 | Squall Line | HLV | Calm | Fuel | 2 | |
+| S08 | Black Ice | TVL | Calm | Icy Runway | 2 | |
+| S09 | Leaking Tank | KRS | Squall | Fuel Leak, Timer | 1 | |
+| S10 | Ridge Instructor | ODN | Fogbank | Trainee, Crosswind | 0 | |
+| S11 | Dead Stick | HLV | Calm | Engine Out, Icy Runway | 2 | |
+| S12 | Jammed Wheels | ODN | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
 | S13 | Holding Over Saltmere | SLT | Tempest | Fuel, Timer | 2 | |
-| S14 | Glacier Checkride | GLC | Fogbank | Headwind, Icy Runway, Trainee | 1 | +1 traffic on segment 1. |
+| S14 | Glacier Checkride | GLC | Calm | Headwind, Icy Runway, Trainee | 2 | |
 
-Every module is used by at least one scenario (a data test checks this). Abilities are dealt
+Every module, route and profile is used by at least one scenario, and so are extra traffic and
+a fault selection (data tests check this). Abilities are dealt
 at random, so every ability turns up over time in the scenarios that have them.
 
 ---
@@ -494,7 +503,8 @@ returns an error and changes nothing.
 ### 10.4 Rule clarifications
 1. Heading windows check the segment being **left** (and any segment passed through).
 2. Comms beyond the runway has no effect.
-3. A player with no dice left skips their turn; the partner continues.
+3. A player with no die that fits any slot (or no dice left) skips their turn; the partner
+   continues. If neither can place, the leftover dice are ignored and the round ends.
 4. Retry is spent by the active player before placing; both players then reroll once.
 5. Trainee tokens can fill mandatory slots.
 6. Traffic dice use a standard d6.
@@ -510,3 +520,10 @@ returns an error and changes nothing.
 13. Fault F2 also disables the Icy Brake ladder.
 14. The Fuel penalty also applies at the end of the final round.
 15. The Timer covers the whole placement phase, including a Reroll and a Cross-Check window.
+    It does not run during the Briefing, Engine Out's set-aside step or a Calm Voice window.
+16. A die placed on a station a fault disables never counts, even after the fault is cleared
+    that round: an Icy rung with one such die is not completed when the partner adds theirs.
+17. When a revealed fault has no tokens left to draw, nothing is revealed and no Calm Voice
+    window opens.
+18. Under Low Visibility with Engine Out, the die that would be set aside is the reserve's last,
+    so there is no set-aside step.

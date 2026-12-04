@@ -2,27 +2,21 @@
 
 use std::time::Duration;
 
-use tabletop_core::{Ctx, Engine, EngineError, Events, Game, GameRng, Status};
+use tabletop_core::{Ctx, Engine, EngineError, Game, Status};
 
 use crate::data::{ModuleTag, Scenario};
 use crate::events::Event;
 use crate::flight::{RouteEvent, Segment, Weather};
-use crate::game::{Action, GlidePath, Phase};
+use crate::game::{Action, GlidePath, Phase, Window};
 use crate::modules::{FaultId, Trainee};
 use crate::outcome::{LossReason, Outcome, RuleError, WinFailure};
+use crate::panel::{Placed, Slot};
 use crate::state::Core;
-use crate::state::testing::{hand, rng, scenario, segment};
+use crate::testing::{CPT, FO, act, hand, has, placing, put, rng, scenario, segment, slot};
 use crate::types::StationKind::{
-    Attitude, Comms, Fault, Focus, Fuel, Gear, IcyRung, Thrust, Training,
+    Attitude, Comms, Flaps, Focus, Fuel, Gear, IcyRung, Thrust, Training,
 };
-use crate::types::{DieId, Seat, SlotId, StationKind};
-
-const CPT: Seat = Seat::Captain;
-const FO: Seat = Seat::FirstOfficer;
-
-fn slot(station: StationKind, index: u8) -> SlotId {
-    SlotId::new(station, index)
-}
+use crate::types::{DieId, Seat, SeatRule, ValueSet};
 
 fn with(mut scenario: Scenario, modules: &[ModuleTag]) -> Scenario {
     scenario.modules = modules.to_vec();
@@ -30,56 +24,64 @@ fn with(mut scenario: Scenario, modules: &[ModuleTag]) -> Scenario {
 }
 
 /// A game of `scenario` in Placement (Captain first) with chosen hands.
-fn placing(scenario: &Scenario, cpt: &[u8], fo: &[u8]) -> Result<GlidePath, RuleError> {
-    let mut game = GlidePath {
-        core: Core::new(scenario)?,
-        phase: Phase::Placement {
-            active: CPT,
-            retried: false,
-        },
-    };
-    hand(&mut game.core, CPT, cpt);
-    hand(&mut game.core, FO, fo);
-    Ok(game)
-}
-
-fn act_at(
-    game: &mut GlidePath,
-    seat: Seat,
-    action: Action,
-    now: Duration,
-) -> Result<Events<GlidePath>, RuleError> {
-    let mut rng: GameRng = rng();
-    game.apply(seat, action, &mut Ctx { rng: &mut rng, now })
-}
-
-fn act(game: &mut GlidePath, seat: Seat, action: Action) -> Result<Events<GlidePath>, RuleError> {
-    act_at(game, seat, action, Duration::ZERO)
-}
-
-fn put(
-    game: &mut GlidePath,
-    seat: Seat,
-    die: u8,
-    at: SlotId,
-) -> Result<Events<GlidePath>, RuleError> {
-    act(
-        game,
-        seat,
-        Action::PlaceDie {
-            die: DieId(die),
-            slot: at,
-            focus: 0,
-        },
-    )
-}
-
-fn has(events: &Events<GlidePath>, wanted: &Event) -> bool {
-    events.iter().any(|e| e.event == *wanted)
+fn flying(scenario: &Scenario, cpt: &[u8], fo: &[u8]) -> Result<GlidePath, RuleError> {
+    Ok(placing(Core::new(scenario)?, cpt, fo))
 }
 
 fn plain(segments: usize, steps: usize) -> Scenario {
     scenario((0..segments).map(|_| segment(0)).collect(), steps)
+}
+
+/// Fault `fault` revealed and active.
+fn activate(game: &mut GlidePath, fault: FaultId) {
+    if let Some(faults) = &mut game.core.modules.faults {
+        faults.hidden.retain(|f| *f != fault);
+        faults.active.push(fault);
+    }
+    let (seat, value) = fault.cleared_by();
+    let id = fault.slot();
+    game.core.panel.slots.push(Slot::new(
+        id.station,
+        id.index,
+        SeatRule::Only(seat),
+        ValueSet::of(&[value]),
+    ));
+}
+
+/// A game of `scenario` in its final round, on the runway, with chosen hands.
+fn landing(scenario: &Scenario, cpt: &[u8], fo: &[u8]) -> Result<GlidePath, RuleError> {
+    let mut game = flying(scenario, cpt, fo)?;
+    game.core.route.current = game.core.route.runway();
+    game.core.descent.current = game.core.descent.ground();
+    Ok(game)
+}
+
+/// Each pilot's dice #0 on Attitude, then #1 on Thrust, Captain first.
+fn controls(game: &mut GlidePath) -> Result<(), RuleError> {
+    for (seat, die, at) in [
+        (CPT, 0, slot(Attitude, 0)),
+        (FO, 0, slot(Attitude, 1)),
+        (CPT, 1, slot(Thrust, 0)),
+        (FO, 1, slot(Thrust, 1)),
+    ] {
+        put(game, seat, die, at)?;
+    }
+    Ok(())
+}
+
+/// Gear down and flaps out, as if done in earlier rounds.
+fn configured(game: &mut GlidePath) {
+    for target in &mut game.core.panel.slots {
+        if matches!(target.id.station, Gear | Flaps) {
+            target.deployed = true;
+        }
+    }
+}
+
+fn set_fuel(game: &mut GlidePath, level: i16) {
+    if let Some(fuel) = &mut game.core.modules.fuel {
+        fuel.level = level;
+    }
 }
 
 fn fuel(game: &GlidePath) -> i16 {
@@ -89,7 +91,7 @@ fn fuel(game: &GlidePath) -> i16 {
 #[test]
 fn fuel_burns_on_its_slot_and_without_it() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::Fuel]);
-    let mut game = placing(&scenario, &[3, 2], &[3, 1])?;
+    let mut game = flying(&scenario, &[3, 2], &[3, 1])?;
     put(&mut game, CPT, 1, slot(Fuel, 0))?;
     assert_eq!(fuel(&game), 18);
     put(&mut game, FO, 0, slot(Attitude, 1))?;
@@ -101,7 +103,7 @@ fn fuel_burns_on_its_slot_and_without_it() -> Result<(), RuleError> {
         Phase::Finished(Outcome::Lost(LossReason::ControlsNeglected))
     );
 
-    let mut starved = placing(&scenario, &[3, 1], &[3, 1])?;
+    let mut starved = flying(&scenario, &[3, 1], &[3, 1])?;
     for (seat, die, at) in [
         (CPT, 0, slot(Attitude, 0)),
         (FO, 0, slot(Attitude, 1)),
@@ -135,7 +137,7 @@ fn fuel_burns_on_its_slot_and_without_it() -> Result<(), RuleError> {
 #[test]
 fn a_fuel_leak_burns_with_uneven_thrust() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::FuelLeak]);
-    let mut game = placing(&scenario, &[3, 2], &[3, 5])?;
+    let mut game = flying(&scenario, &[3, 2], &[3, 5])?;
     assert_eq!(
         put(&mut game, CPT, 1, slot(Fuel, 0)).err(),
         Some(RuleError::Blocked(slot(Fuel, 0)))
@@ -153,7 +155,7 @@ fn a_fuel_leak_burns_with_uneven_thrust() -> Result<(), RuleError> {
 #[test]
 fn trainees_place_tokens_from_their_end() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::Trainee]);
-    let mut game = placing(&scenario, &[1, 4], &[3])?;
+    let mut game = flying(&scenario, &[1, 4], &[3])?;
     if let Some(trainee) = &mut game.core.modules.trainee {
         trainee.row = vec![1, 2, 3, 4, 5, 6];
     }
@@ -206,7 +208,7 @@ fn trainees_place_tokens_from_their_end() -> Result<(), RuleError> {
 #[test]
 fn trainee_tokens_left_spoil_the_landing() -> Result<(), RuleError> {
     let scenario = with(plain(2, 2), &[ModuleTag::Trainee]);
-    let mut game = placing(&scenario, &[1, 1], &[1, 1])?;
+    let mut game = flying(&scenario, &[1, 1], &[1, 1])?;
     game.core.route.current = 1;
     game.core.descent.current = 1;
     for (seat, die, at) in [
@@ -227,7 +229,7 @@ fn trainee_tokens_left_spoil_the_landing() -> Result<(), RuleError> {
 #[test]
 fn the_wind_turns_with_the_tilt_and_changes_speed() -> Result<(), RuleError> {
     let scenario = with(plain(4, 3), &[ModuleTag::Crosswind]);
-    let mut game = placing(&scenario, &[3, 3], &[4, 3])?;
+    let mut game = flying(&scenario, &[3, 3], &[4, 3])?;
     put(&mut game, CPT, 0, slot(Attitude, 0))?;
     let events = put(&mut game, FO, 0, slot(Attitude, 1))?;
     // Tilt +1: the dial moves one position, to +1 speed.
@@ -249,7 +251,7 @@ fn the_wind_turns_with_the_tilt_and_changes_speed() -> Result<(), RuleError> {
     ));
 
     let headwind = with(plain(4, 3), &[ModuleTag::Headwind]);
-    let mut game = placing(&headwind, &[3, 3], &[4, 3])?;
+    let mut game = flying(&headwind, &[3, 3], &[4, 3])?;
     put(&mut game, CPT, 0, slot(Attitude, 0))?;
     put(&mut game, FO, 0, slot(Attitude, 1))?;
     put(&mut game, CPT, 1, slot(Thrust, 0))?;
@@ -267,7 +269,7 @@ fn the_wind_turns_with_the_tilt_and_changes_speed() -> Result<(), RuleError> {
 #[test]
 fn icy_rungs_need_both_dice_in_order() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::IcyRunway]);
-    let mut game = placing(&scenario, &[3, 2, 2, 6], &[2, 2, 3, 6])?;
+    let mut game = flying(&scenario, &[3, 2, 2, 6], &[2, 2, 3, 6])?;
     assert_eq!(
         put(&mut game, CPT, 0, slot(IcyRung, 2)).err(),
         Some(RuleError::OutOfOrder(slot(IcyRung, 2)))
@@ -293,7 +295,7 @@ fn icy_rungs_need_both_dice_in_order() -> Result<(), RuleError> {
 #[test]
 fn an_incomplete_ladder_spoils_the_landing_and_stuck_gear_is_exempt() -> Result<(), RuleError> {
     let scenario = with(plain(2, 2), &[ModuleTag::IcyRunway, ModuleTag::StuckGear]);
-    let mut game = placing(&scenario, &[1, 1], &[1, 1])?;
+    let mut game = flying(&scenario, &[1, 1], &[1, 1])?;
     game.core.route.current = 1;
     game.core.descent.current = 1;
     for (seat, die, at) in [
@@ -330,7 +332,7 @@ fn engines_out_set_dice_aside_and_drift_forward() -> Result<(), EngineError<Rule
 
     // Thrust is blocked and not needed; the plane advances by itself at the round's end.
     let scenario = with(plain(3, 3), &[ModuleTag::EngineOut]);
-    let mut game = placing(&scenario, &[3, 1], &[3, 1]).map_err(EngineError::Rules)?;
+    let mut game = flying(&scenario, &[3, 1], &[3, 1]).map_err(EngineError::Rules)?;
     assert_eq!(
         put(&mut game, CPT, 1, slot(Thrust, 0)).err(),
         Some(RuleError::Blocked(slot(Thrust, 0)))
@@ -351,7 +353,7 @@ fn engines_out_set_dice_aside_and_drift_forward() -> Result<(), EngineError<Rule
 #[test]
 fn engines_out_land_with_no_speed() -> Result<(), RuleError> {
     let scenario = with(plain(2, 2), &[ModuleTag::EngineOut]);
-    let mut game = placing(&scenario, &[3, 1], &[3, 1])?;
+    let mut game = flying(&scenario, &[3, 1], &[3, 1])?;
     game.core.route.current = 1;
     game.core.descent.current = 1;
     for (seat, die, at) in [
@@ -379,7 +381,7 @@ fn engines_out_land_with_no_speed() -> Result<(), RuleError> {
 fn the_timer_ends_placement() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::Timer]);
     // The Captain still holds a die when time runs out.
-    let mut game = placing(&scenario, &[3, 3, 1], &[3, 3])?;
+    let mut game = flying(&scenario, &[3, 3, 1], &[3, 3])?;
     game.core.placement_started = Duration::from_secs(5);
     assert_eq!(game.deadline(), Some(Duration::from_secs(65)));
     put(&mut game, CPT, 0, slot(Attitude, 0))?;
@@ -396,7 +398,7 @@ fn the_timer_ends_placement() -> Result<(), RuleError> {
     assert!(matches!(game.phase, Phase::Briefing { .. }));
     assert_eq!(game.deadline(), None);
 
-    let mut late = placing(&scenario, &[3, 3], &[3, 3])?;
+    let mut late = flying(&scenario, &[3, 3], &[3, 3])?;
     put(&mut late, CPT, 0, slot(Attitude, 0))?;
     let mut clock = rng();
     late.on_timeout(&mut Ctx {
@@ -431,7 +433,7 @@ fn faults_disable_a_station_until_cleared() -> Result<(), RuleError> {
     );
     assert!(engine.state().core.panel.slot(FaultId::F3.slot()).is_some());
 
-    let mut game = placing(&scenario, &[1, 3], &[4, 2])?;
+    let mut game = flying(&scenario, &[1, 3], &[4, 2])?;
     game.core = engine.state().core.clone();
     hand(&mut game.core, CPT, &[1, 3]);
     hand(&mut game.core, FO, &[4, 2]);
@@ -444,7 +446,7 @@ fn faults_disable_a_station_until_cleared() -> Result<(), RuleError> {
     ));
     assert_eq!(game.core.low, 5);
     // An FO 4 clears F3; the die stays on the token for the round.
-    let events = put(&mut game, FO, 0, slot(Fault, FaultId::F3 as u8))?;
+    let events = put(&mut game, FO, 0, FaultId::F3.slot())?;
     assert!(has(&events, &Event::FaultCleared { fault: FaultId::F3 }));
     put(&mut game, CPT, 1, slot(Gear, 1))?;
     assert_eq!(game.core.low, 6);
@@ -483,7 +485,7 @@ fn turbulence_rerolls_and_low_visibility_draws_from_the_reserve()
     if let Some(step) = bumpy.descent.steps.first_mut() {
         step.weather = vec![Weather::Turbulence];
     }
-    let mut game = placing(&bumpy, &[3, 3, 3], &[3]).map_err(EngineError::Rules)?;
+    let mut game = flying(&bumpy, &[3, 3, 3], &[3]).map_err(EngineError::Rules)?;
     let events = put(&mut game, CPT, 0, slot(Comms, 0)).map_err(EngineError::Rules)?;
     assert!(events.iter().any(|e| matches!(
         &e.event,
@@ -507,7 +509,7 @@ fn late_clearance_starts_lower_and_radio_silence_skips_the_briefing() -> Result<
     if let Some(first) = quiet.first_mut() {
         first.events.push(RouteEvent::RadioSilence);
     }
-    let mut game = placing(&scenario(quiet, 3), &[3, 2, 1], &[3, 1])?;
+    let mut game = flying(&scenario(quiet, 3), &[3, 2, 1], &[3, 1])?;
     for (seat, die, at) in [
         (CPT, 0, slot(Attitude, 0)),
         (FO, 0, slot(Attitude, 1)),
@@ -532,5 +534,350 @@ fn late_clearance_starts_lower_and_radio_silence_skips_the_briefing() -> Result<
     );
     assert!(matches!(game.phase, Phase::Placement { .. }));
     assert_eq!(game.core.hands.get(CPT).len(), 4);
+    Ok(())
+}
+
+#[test]
+fn a_die_on_a_disabled_rung_never_counts() -> Result<(), RuleError> {
+    let mut scenario = with(
+        plain(3, 3),
+        &[ModuleTag::IcyRunway, ModuleTag::SystemFaults],
+    );
+    scenario.faults = vec![FaultId::F2];
+    // Both dice while F2 is active: nothing happens.
+    let mut game = flying(&scenario, &[2], &[2])?;
+    activate(&mut game, FaultId::F2);
+    put(&mut game, CPT, 0, slot(IcyRung, 0))?;
+    let events = put(&mut game, FO, 0, slot(IcyRung, 1))?;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, Event::RungCompleted { .. }))
+    );
+    assert_eq!(game.core.modules.icy.as_ref().map(|i| i.completed), Some(0));
+
+    // One die while F2 is active, F2 cleared, then the partner's matching die: the dead die
+    // still doesn't count.
+    let mut game = flying(&scenario, &[2, 5], &[2, 2])?;
+    activate(&mut game, FaultId::F2);
+    put(&mut game, CPT, 0, slot(IcyRung, 0))?;
+    put(&mut game, FO, 1, slot(Comms, 1))?;
+    let events = put(&mut game, CPT, 1, FaultId::F2.slot())?;
+    assert!(has(&events, &Event::FaultCleared { fault: FaultId::F2 }));
+    let events = put(&mut game, FO, 0, slot(IcyRung, 1))?;
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.event, Event::RungCompleted { .. }))
+    );
+    assert_eq!(game.core.modules.icy.as_ref().map(|i| i.completed), Some(0));
+    assert_eq!(game.core.brake_rating, 0);
+    Ok(())
+}
+
+#[test]
+fn a_pilot_whose_dice_fit_nowhere_is_skipped() -> Result<(), RuleError> {
+    // Stuck Gear: once Attitude, Thrust, Comms and Focus are taken, a Captain's 3 fits nowhere
+    // (the brakes start at 2).
+    let scenario = with(plain(3, 3), &[ModuleTag::StuckGear]);
+    let mut game = flying(&scenario, &[3], &[4, 4])?;
+    game.phase = Phase::Placement {
+        active: FO,
+        retried: false,
+    };
+    for at in [
+        slot(Attitude, 0),
+        slot(Thrust, 0),
+        slot(Comms, 0),
+        slot(Focus, 0),
+        slot(Focus, 1),
+        slot(Focus, 2),
+    ] {
+        if let Some(target) = game.core.panel.slot_mut(at) {
+            target.occupant = Some(Placed::new(CPT, 4));
+        }
+    }
+    put(&mut game, FO, 0, slot(Attitude, 1))?;
+    // The Captain can't place, so the First Officer goes again.
+    assert!(matches!(game.phase, Phase::Placement { active: FO, .. }));
+    let events = put(&mut game, FO, 1, slot(Thrust, 1))?;
+    // Nobody can place: the Captain's die is ignored and the round ends normally.
+    assert!(has(&events, &Event::NoPlacement));
+    assert!(matches!(game.phase, Phase::Briefing { .. }));
+    assert_eq!(game.core.route.current, 1);
+    Ok(())
+}
+
+#[test]
+fn a_last_die_flying_into_radio_silence_cannot_be_taken_back() -> Result<(), RuleError> {
+    let mut quiet: Vec<Segment> = vec![segment(0), segment(0), segment(0)];
+    if let Some(second) = quiet.get_mut(1) {
+        second.events.push(RouteEvent::RadioSilence);
+    }
+    let mut game = flying(&scenario(quiet, 3), &[3, 4], &[3, 4])?;
+    for (seat, die, at) in [
+        (CPT, 0, slot(Attitude, 0)),
+        (FO, 0, slot(Attitude, 1)),
+        (CPT, 1, slot(Thrust, 0)),
+    ] {
+        put(&mut game, seat, die, at)?;
+    }
+    // Speed 8 moves the plane onto the silent segment, so the next round rolls at once.
+    let last = Action::PlaceDie {
+        die: DieId(1),
+        slot: slot(Thrust, 1),
+        focus: 0,
+    };
+    assert_eq!(game.reversal(FO, &last), tabletop_core::Reversal::Never);
+    let events = act(&mut game, FO, last)?;
+    assert_eq!(game.core.route.current, 1);
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.event, Event::BriefingSkipped { .. }))
+    );
+    Ok(())
+}
+
+#[test]
+fn the_view_says_where_a_particular_die_may_go() -> Result<(), RuleError> {
+    let scenario = with(plain(3, 3), &[ModuleTag::Trainee]);
+    let mut game = flying(&scenario, &[4, 4], &[3])?;
+    if let Some(trainee) = &mut game.core.modules.trainee {
+        trainee.row = vec![1, 2, 3, 4, 5, 6];
+    }
+    game.core.focus = 1;
+    let view = game.view(CPT);
+    // Both 4s may go anywhere a 4 fits, and only on the Captain's own Training slot.
+    for die in [DieId(0), DieId(1)] {
+        let targets = view.targets(die);
+        assert!(targets.contains(&slot(Attitude, 0)));
+        assert!(targets.contains(&Trainee::slot(CPT)));
+        assert!(!targets.contains(&Trainee::slot(FO)));
+        assert!(!targets.contains(&slot(Attitude, 1)));
+        assert_ne!(view.placements_for(die), Vec::new());
+    }
+    // Gear 1 takes 1-2: a 4 can't get there with one Focus token; Gear 2 (3-4) takes it as is
+    // or with -1.
+    assert_eq!(
+        view.focus_choices(DieId(1), slot(Gear, 0)),
+        Vec::<i8>::new()
+    );
+    assert_eq!(view.focus_choices(DieId(1), slot(Gear, 1)), vec![-1, 0]);
+    // Every placement of die #1 names die #1, though legal_actions only names die #0.
+    assert!(view.placements_for(DieId(1)).iter().all(|a| matches!(
+        a,
+        Action::PlaceDie { die: DieId(1), .. } | Action::Train { die: DieId(1), .. }
+    )));
+    // Not this pilot's turn: nowhere.
+    let partner = game.view(FO);
+    assert_eq!(partner.targets(DieId(0)), Vec::new());
+    assert_eq!(partner.placements_for(DieId(0)), Vec::new());
+    Ok(())
+}
+
+#[test]
+fn fuel_runs_out_on_the_last_round_and_on_its_own_slot() -> Result<(), RuleError> {
+    // Final round: the end-of-round penalty comes before the landing.
+    let tank = with(plain(2, 2), &[ModuleTag::Fuel]);
+    let mut game = landing(&tank, &[1, 1], &[1, 1])?;
+    set_fuel(&mut game, 6);
+    controls(&mut game)?;
+    assert_eq!(
+        game.phase,
+        Phase::Finished(Outcome::Lost(LossReason::OutOfFuel))
+    );
+
+    // A die on the Fuel slot that burns the last of it.
+    let mut game = flying(&with(plain(3, 3), &[ModuleTag::Fuel]), &[3], &[1])?;
+    set_fuel(&mut game, 3);
+    put(&mut game, CPT, 0, slot(Fuel, 0))?;
+    assert_eq!(fuel(&game), 0);
+    assert_eq!(
+        game.phase,
+        Phase::Finished(Outcome::Lost(LossReason::OutOfFuel))
+    );
+
+    // A leak burns on the final round's Thrust too.
+    let leak = with(plain(2, 2), &[ModuleTag::FuelLeak]);
+    let mut game = landing(&leak, &[1, 1], &[1, 3])?;
+    controls(&mut game)?;
+    assert_eq!((fuel(&game), game.core.final_speed), (17, Some(4)));
+    assert!(matches!(
+        game.phase,
+        Phase::Finished(Outcome::RoughLanding(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn the_whole_ladder_in_one_round_brakes_at_six() -> Result<(), RuleError> {
+    let icy = with(plain(2, 2), &[ModuleTag::IcyRunway]);
+    let mut game = landing(&icy, &[2, 3, 4, 5, 3, 3], &[2, 3, 4, 5, 3, 3])?;
+    configured(&mut game);
+    for rung in 0..4 {
+        put(&mut game, CPT, rung, slot(IcyRung, 2 * rung))?;
+        let events = put(&mut game, FO, rung, slot(IcyRung, 2 * rung + 1))?;
+        assert!(has(
+            &events,
+            &Event::RungCompleted {
+                rung: usize::from(rung)
+            }
+        ));
+    }
+    assert_eq!(game.core.brake_rating, 6);
+    for (seat, die, at) in [
+        (CPT, 4, slot(Attitude, 0)),
+        (FO, 4, slot(Attitude, 1)),
+        (CPT, 5, slot(Thrust, 0)),
+        (FO, 5, slot(Thrust, 1)),
+    ] {
+        put(&mut game, seat, die, at)?;
+    }
+    // Speed 6 against brakes 6 with the ladder complete: a clean landing.
+    assert_eq!(game.phase, Phase::Finished(Outcome::Landed));
+    Ok(())
+}
+
+#[test]
+fn the_timer_runs_in_rerolls_and_cross_checks_only() -> Result<(), RuleError> {
+    let timed = with(plain(3, 3), &[ModuleTag::Timer]);
+    let mut game = flying(&timed, &[3, 3, 1], &[3, 3])?;
+    let minute = Some(Duration::from_secs(60));
+    for (phase, deadline) in [
+        (
+            Phase::Reroll {
+                next: CPT,
+                done: Vec::new(),
+            },
+            minute,
+        ),
+        (
+            Phase::Window {
+                window: Window::CrossCheck { by: CPT },
+                waiting: vec![FO],
+            },
+            minute,
+        ),
+        (
+            Phase::Window {
+                window: Window::CalmVoice {
+                    fault: FaultId::F1,
+                    first: CPT,
+                },
+                waiting: vec![CPT, FO],
+            },
+            None,
+        ),
+        (
+            Phase::SetAside {
+                next: CPT,
+                done: Vec::new(),
+            },
+            None,
+        ),
+        (Phase::Briefing { ready: Vec::new() }, None),
+    ] {
+        game.phase = phase.clone();
+        assert_eq!(game.deadline(), deadline, "{phase:?}");
+    }
+
+    // Time running out during a reroll ends the round like any other time.
+    let mut game = flying(&timed, &[3, 3, 1], &[3, 3])?;
+    controls(&mut game)?;
+    game.phase = Phase::Reroll {
+        next: CPT,
+        done: vec![FO],
+    };
+    let mut clock = rng();
+    let events = game.on_timeout(&mut Ctx {
+        rng: &mut clock,
+        now: Duration::from_secs(60),
+    });
+    assert!(has(&events, &Event::TimeUp));
+    assert!(matches!(game.phase, Phase::Briefing { .. }));
+    Ok(())
+}
+
+#[test]
+fn low_visibility_with_engines_out_or_turbulence() -> Result<(), EngineError<RuleError>> {
+    let mut foggy = with(plain(3, 3), &[ModuleTag::EngineOut]);
+    if let Some(step) = foggy.descent.steps.first_mut() {
+        step.weather = vec![Weather::LowVisibility];
+    }
+    let (mut engine, _) = Engine::<GlidePath>::new(foggy, 4).map_err(EngineError::Rules)?;
+    engine.submit(CPT, Action::Ready, Duration::ZERO)?;
+    engine.submit(FO, Action::Ready, Duration::ZERO)?;
+    // Nothing to set aside: the die that would be is the reserve's last.
+    assert!(matches!(engine.state().phase, Phase::Placement { .. }));
+    let view = engine.view(CPT);
+    assert_eq!((view.hand.len(), view.reserve), (2, 1));
+
+    let mut rough = plain(3, 3);
+    if let Some(step) = rough.descent.steps.first_mut() {
+        step.weather = vec![Weather::Turbulence, Weather::LowVisibility];
+    }
+    let mut game = flying(&rough, &[3, 3], &[3]).map_err(EngineError::Rules)?;
+    *game.core.reserve.get_mut(CPT) = 2;
+    let events = put(&mut game, CPT, 0, slot(Comms, 0)).map_err(EngineError::Rules)?;
+    assert!(has(&events, &Event::ReserveDrawn { seat: CPT }));
+    // The die left in hand is rerolled, and the reserve die comes in.
+    assert!(events.iter().any(|e| matches!(
+        &e.event,
+        Event::Rerolled { seat: CPT, dice } if dice.len() == 2
+    )));
+    assert_eq!(game.core.hands.get(CPT).len(), 2);
+    assert_eq!(*game.core.reserve.get(CPT), 1);
+    Ok(())
+}
+
+#[test]
+fn an_active_fault_does_not_stop_a_landing() -> Result<(), RuleError> {
+    let mut faulty = with(plain(2, 2), &[ModuleTag::SystemFaults]);
+    faulty.faults = vec![FaultId::F1];
+    let mut game = landing(&faulty, &[1, 1], &[1, 1])?;
+    activate(&mut game, FaultId::F1);
+    configured(&mut game);
+    game.core.brake_rating = 2;
+    controls(&mut game)?;
+    assert_eq!(game.phase, Phase::Finished(Outcome::Landed));
+    assert_eq!(
+        game.core.modules.faults.as_ref().map(|f| f.active.clone()),
+        Some(vec![FaultId::F1])
+    );
+    Ok(())
+}
+
+#[test]
+fn a_strong_headwind_stops_the_plane_and_an_empty_row_cannot_train() -> Result<(), RuleError> {
+    let mut headwind = with(plain(3, 3), &[ModuleTag::Headwind]);
+    headwind.tuning.crosswind = vec![6];
+    let mut game = flying(&headwind, &[3, 1], &[3, 1])?;
+    put(&mut game, CPT, 0, slot(Attitude, 0))?;
+    put(&mut game, FO, 0, slot(Attitude, 1))?;
+    put(&mut game, CPT, 1, slot(Thrust, 0))?;
+    let events = put(&mut game, FO, 1, slot(Thrust, 1))?;
+    // 1 + 1 - 6 is clamped to 0.
+    assert!(has(
+        &events,
+        &Event::SpeedResolved {
+            speed: 0,
+            advance: 0
+        }
+    ));
+    assert_eq!(game.core.route.current, 0);
+
+    let mut game = flying(&with(plain(3, 3), &[ModuleTag::Trainee]), &[4], &[3])?;
+    if let Some(trainee) = &mut game.core.modules.trainee {
+        trainee.row.clear();
+    }
+    let train = Action::Train {
+        die: DieId(0),
+        token_slot: slot(Attitude, 0),
+    };
+    assert_eq!(
+        act(&mut game, CPT, train).err(),
+        Some(RuleError::CannotTrain)
+    );
     Ok(())
 }

@@ -129,6 +129,17 @@ impl Icy {
     pub fn done(&self) -> bool {
         self.completed >= self.rungs.len()
     }
+
+    /// Complete `rung`; returns the new brake rating (the rung's value, or the final rating
+    /// once every rung is done).
+    pub fn complete(&mut self, rung: usize) -> u8 {
+        self.completed = self.completed.max(rung + 1);
+        if self.done() {
+            self.final_rating
+        } else {
+            self.rungs.get(rung).copied().unwrap_or(0)
+        }
+    }
 }
 
 /// A fault token (rules §8.9).
@@ -179,10 +190,35 @@ impl FaultId {
         }
     }
 
+    /// The token's short name ("F1" ... "F6").
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::F1 => "F1",
+            Self::F2 => "F2",
+            Self::F3 => "F3",
+            Self::F4 => "F4",
+            Self::F5 => "F5",
+            Self::F6 => "F6",
+        }
+    }
+
+    /// Its index: fixed, as saved games and slot ids refer to it.
+    const fn index(self) -> u8 {
+        match self {
+            Self::F1 => 0,
+            Self::F2 => 1,
+            Self::F3 => 2,
+            Self::F4 => 3,
+            Self::F5 => 4,
+            Self::F6 => 5,
+        }
+    }
+
     /// The slot that holds this token while it is active.
     #[must_use]
     pub const fn slot(self) -> SlotId {
-        SlotId::new(StationKind::Fault, self as u8)
+        SlotId::new(StationKind::Fault, self.index())
     }
 
     /// The fault whose token is `slot`.
@@ -191,10 +227,12 @@ impl FaultId {
         if slot.station != StationKind::Fault {
             return None;
         }
-        Self::ALL.into_iter().find(|f| *f as u8 == slot.index)
+        Self::ALL.into_iter().find(|f| f.index() == slot.index)
     }
 
-    fn target(self) -> &'static str {
+    /// What it puts out of action.
+    #[must_use]
+    pub const fn target(self) -> &'static str {
         match self {
             Self::F1 => "Focus",
             Self::F2 => "Brakes",
@@ -211,7 +249,8 @@ impl fmt::Display for FaultId {
         let (seat, value) = self.cleared_by();
         write!(
             f,
-            "{self:?} ({} out; {seat} {value} clears it)",
+            "{} ({} out; {seat} {value} clears it)",
+            self.name(),
             self.target()
         )
     }
@@ -245,6 +284,12 @@ pub(crate) enum Source {
 
 impl Modules {
     /// The modules of these tags, at setup (the trainee row in order; shuffle it after).
+    /// The wind's speed modifier now (0 without wind).
+    #[must_use]
+    pub fn wind_modifier(&self) -> i8 {
+        self.wind.as_ref().map_or(0, Wind::modifier)
+    }
+
     pub(crate) fn new(tags: &[ModuleTag], faults: &[FaultId], tuning: &Tuning) -> Self {
         let has = |tag| tags.contains(&tag);
         let wind = |sign: i8| Wind {

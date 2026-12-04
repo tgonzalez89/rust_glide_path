@@ -2,7 +2,7 @@ ScenarioDef(
   id: "S11",
   name: "Dead Stick",
   route: "HLV",
-  profile: "Squall",
+  profile: "Calm",
   modules: [EngineOut, IcyRunway],
   abilities: 2,
 )

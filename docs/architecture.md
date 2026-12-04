@@ -23,7 +23,9 @@ Sections 2–3 describe the engine; sections 4–8 describe Glide Path.
 3. **Players are interchangeable.** Each seat can be human, AI or remote, in any combination,
    without the rules or the front end changing. One front end may play both seats (hot-seat).
 4. **Hidden information is first-class.** Each seat only receives *its own view* and the events
-   it may see. AIs and remote clients cannot cheat, even by accident.
+   it may see. AIs and remote clients cannot cheat, even by accident. The machine that runs the
+   session (the host, or the only computer in a local game) holds the full state, so this is a
+   guarantee for remote players and AIs, not against the host.
 5. **Deterministic.** All randomness comes from a seeded RNG owned by the engine, and all time
    from game time passed in with each input. A game replays exactly from its config, seed and
    recorded inputs.
@@ -72,9 +74,16 @@ Cargo.toml                  # [workspace]: members, package metadata, lints, dep
 .cargo/config.toml          # cargo lint / cargo test-all, and the [patch] to ../rust_tabletop
 crates/
   glide-path-rules/         # state, panel, route, descent, phases, modules, abilities, data loading
+    src/game/               # GlidePath and impl Game; phases and actions; round; turn; abilities
+    src/data/               # definitions (RON), Catalogue and Scenario, validation
+    src/state.rs            # Core: the state the rules touch, and the station effects
+    src/placing.rs          # Placing: the one placement legality check
+    src/formulas.rs         # the rules' arithmetic, shared with the AI
+    src/view.rs             # CockpitView and its questions for front ends
+    src/testing.rs          # shared test helpers (games in Placement, acting as a seat)
     data/                   # routes/*.ron, profiles/*.ron, scenarios/*.ron (embedded with include_str!)
     tests/                  # conformance and golden games
-  glide-path-ai/            # Random and Steady pilots, weights, the AI catalogue
+  glide-path-ai/            # Random and Steady pilots, weights, the AI catalogue, play/in_parallel
     examples/               # survey and tune (AI evaluation tools)
   glide-path-cli/           # the glide-path binary: menus, setup, terminal front end
 ```
@@ -199,7 +208,9 @@ from remote.
 - **Departure policy:** when a remote player leaves for good, the seat either forfeits
   (`Game::on_leave`) or a computer player takes over until someone claims it.
 - **Encoding:** updates in full, or as patches against the previous one (`Encoding::Patch`).
-- A modified client learns nothing extra: it only ever receives its own view.
+- A modified client learns nothing extra: it only ever receives its own view. The host is
+  different: its session holds every die, so a modified host could show them. Hidden
+  information is guaranteed for clients, not against the host.
 
 ### 3.4 `tabletop-save`: saves
 
@@ -262,8 +273,10 @@ and drives itself from the `Table`/`Model` it holds.
 | `on_leave` | the crew can't fly with one pilot, so the game is lost (`LossReason::CrewLeft`). A host can instead let the computer take the seat (departure policy). |
 | `reversal` | see §4.6 |
 
-The front end's `GameId { id: "glide-path", rules_version }` identifies the game in saves; bump
-`rules_version` when a rules change would make old replays play differently.
+The rules crate exports `GAME_ID` and `RULES_VERSION` (used for saves) and `NETWORK_ID`
+(`"glide-path/2"`, sent in the network handshake). Bump the version in both when a rules change
+would make old replays play differently: old saves are then refused, and builds with different
+rules can't connect.
 
 ### 4.2 State
 
@@ -298,7 +311,7 @@ pub struct Slot {
     pub after: Option<SlotId>,    // must be lit first (Flaps, Brakes, Icy rungs)
     pub once: bool,               // unusable once lit (a completed Icy rung)
     pub blocked: bool,            // blocker marker
-    pub occupant: Option<Placed>, // this round's die: seat and (Focus-adjusted) value
+    pub occupant: Option<Placed>, // this round's die: seat, (Focus-adjusted) value, live
     pub deployed: bool,           // persistent light
 }
 ```
@@ -306,9 +319,14 @@ pub struct Slot {
 `StationKind` is a closed set: Attitude, Thrust, Comms, Gear, Flaps, Brakes, Focus, Fuel,
 Training, IcyRung, Fault. The panel is built at setup from the base layout, then each module
 adapts it (add the Fuel slot, replace Brakes with the Icy ladder, block Gear or Thrust, …).
-Revealed faults become temporary `Fault` slots. The legality check is the same for every slot
-(`Panel::check` plus `Modules::check`), and station effects are a `match StationKind` in
-`Core::effect`.
+Revealed faults become temporary `Fault` slots. A die placed on a station a fault disables is
+not `live`: it fills the slot but never counts, even once the fault is cleared.
+
+There is one legality check, `Placing` (`placing.rs`): `Panel::check` plus `Modules::check`, the
+abilities in play and the crew's Focus. The engine, the view's action tree and the questions
+front ends ask (§4.5) all go through it. Station effects are a `match StationKind` in
+`Core::effect`; their arithmetic (`tilt_change`, `thrust_speed`, `speed_to_advance`, `feathers`,
+`comms_reach`, `leak_burn`, `focus_capacity`) lives in `formulas.rs`, exported for the AI.
 
 ### 4.3 Modules and abilities
 
@@ -330,7 +348,7 @@ pub struct Modules {
 
 `modules.rs` holds the state, the panel changes (`adapt`) and the placement rules (`check`).
 The effects sit where the round flow needs them: station effects and per-round steps in
-`state.rs`, round structure and weather in `game.rs`. Each checks its own option
+`state.rs`, round structure and weather in `game/round.rs`. Each checks its own option
 (`if let Some(fuel) = &mut core.modules.fuel { … }`). Weather (Turbulence, Low Visibility) and
 route events (traffic dice, Fault, Radio Silence) come from the descent profile and the route,
 not from modules.
@@ -366,7 +384,11 @@ stateDiagram-v2
   `Ready` the round starts: collect Retry, route events (traffic dice, a fault), then each seat
   rolls. After a Radio Silence segment the Briefing is skipped (`BriefingSkipped`).
 - **Simultaneous steps** (Briefing, SetAside, Reroll) await every seat that has not submitted
-  yet. Placement awaits the active seat; a Window awaits the seats that may still react.
+  yet; `SetAside` and `Reroll` remember who places `next` and who is `done`. Placement awaits
+  the active seat; a Window awaits the seats that may still react.
+- **Turns** go to the partner if they can place a die, else stay with the same pilot. If
+  neither can place, the leftover dice are ignored (`NoPlacement`) and the round ends, so a
+  game never waits on a seat with nothing legal to do.
 - **End of round** is not a phase anyone acts in: it runs inside the action that placed the
   last die (or in `on_timeout`), then the game moves to the next Briefing or finishes.
 - **Compound actions** are single actions built with the view's `ActionTree` (die → slot →
@@ -391,7 +413,8 @@ Clearing a fault is a `PlaceDie` on the fault's slot, so it needs no action of i
 
 ### 4.5 Events and hidden information
 
-Events cover the round (`BriefingStarted`, `Ready`, `RoundStarted`, `RoundEnded`, `TimeUp`), dice
+Events cover the round (`BriefingStarted`, `BriefingSkipped`, `Ready`, `RoundStarted`,
+`RoundEnded`, `TimeUp`, `NoPlacement`), dice
 (`DiceRolled` and `Rerolled` to the owner only, `RerollCount` to the partner, `DiePlaced`,
 `ReserveDrawn`, `SetAside`, `DieTurned`), the flight (`TiltChanged`, `SpeedResolved`,
 `FinalSpeed`, `Advanced`, `TrafficRolled`, `TrafficCleared`, `Deployed`, `DragChanged`,
@@ -401,7 +424,14 @@ Events cover the round (`BriefingStarted`, `Ready`, `RoundStarted`, `RoundEnded`
 `Passed`), `Left` and `GameOver(Outcome)`.
 
 The engine knows every die. A seat's view and events never contain the partner's unplaced dice
-values; the conformance tests check this.
+values; the conformance tests check this. `Event::reveals_hand()` names the seat whose dice an
+event shows, so a hot-seat front end knows which events not to narrate. Event text shows
+segments from 1.
+
+**Questions front ends ask the view** (so they never repeat the rules): `targets(die)`,
+`focus_choices(die, slot)`, `placements_for(die)` and `value_fits` for where a die may go;
+`ability_state(id)` (`Passive`, `Armed`, `Ready`, `Used`); `focus_capacity()`; `disabled(slot)`;
+`weather()`.
 
 ### 4.6 Takebacks
 
@@ -414,9 +444,12 @@ reserve die or the next round's roll. Other placements, `SpendRetry`, abilities 
 
 Routes, descent profiles and scenarios are RON files under `data/`, embedded with
 `include_str!` and deserialised into `RouteDef` / `ProfileDef` / `ScenarioDef`. `Catalogue`
-validates them and resolves a scenario into a `Scenario`:
+validates them and resolves a scenario into a `Scenario`. The checks that need no catalogue are
+`Scenario::validate()` (with `Tuning::validate()`); `Core::new` runs them too, so a scenario from
+a save or a host is held to the same rules as bundled data:
 
-- IDs are unique and every reference exists; routes and profiles have at least two entries.
+- IDs are unique per kind (`DataError::Duplicate { kind, id }`) and every reference exists;
+  routes and profiles have at least two entries; extra traffic lands on the route.
 - Heading windows are non-empty and within ±`max_tilt`; traffic never exceeds the token supply.
 - At most two abilities; clashing modules are rejected (Fuel with Fuel Leak, Crosswind with
   Headwind, Engine Out with Fuel Leak); fault tokens need System Faults; Late Clearance needs
@@ -425,17 +458,18 @@ validates them and resolves a scenario into a `Scenario`:
   the rounds before the final one.
 
 A test loads every bundled file, so invalid data fails the tests. Balance values (start drag,
-max tilt, fuel, crosswind dial, icy rungs, timer, …) are `Tuning` fields with defaults.
+max tilt, fuel, crosswind dial, icy rungs, timer, …) are `Tuning` fields with defaults, checked
+for bounds (dice per seat, tilt, dial values, rung faces, timer).
 
 ```ron
 // data/scenarios/s08.ron
 ScenarioDef(
   id: "S08",
   name: "Black Ice",
-  route: "PNT",
-  profile: "Brisk",
+  route: "TVL",
+  profile: "Calm",
   modules: [IcyRunway],
-  abilities: 1,
+  abilities: 2,
 )
 ```
 
@@ -449,7 +483,7 @@ a departed network player).
 
 - **Random** picks any legal action.
 - **Steady** (`Heuristic`) scores every legal action and plays the best, breaking ties with its
-  own seeded RNG. A placement scores its effect now plus the best use of the dice left in hand,
+  own seeded RNG (the engine's `GameRng`, ChaCha8, so a seed plays the same everywhere). A placement scores its effect now plus the best use of the dice left in hand,
   judged on the view *after* the placement (traffic cleared, drag changed, rung completed, …).
   The open controls must get dice; leftover dice go to distinct slots. For the first die of a
   pair (Attitude, Thrust, an icy rung) it assumes the partner plays the best of the dice they
@@ -459,12 +493,19 @@ a departed network player).
 - **Weights.** What Steady values is a `Weights` struct. `Weights::for_modules` picks a tuned set
   from the active modules: `ICY` (Icy Runway), `FUEL` (Fuel, Fuel Leak, Late Clearance) or
   `DEFAULT`. `Heuristic::with_weights` fixes a set.
-- **Tools** (examples, release builds): `survey` plays Steady on every scenario and tallies how
-  the games end; `tune <icy|fuel|default> [games] [passes]` tunes a set by coordinate search,
-  then checks it on seeds it was not tuned on.
+- **Whole games.** `play(scenario, seed, pilots)` plays a game to its end with game time standing
+  still (the Timer never runs out) and returns the finished engine; `in_parallel(jobs, work)`
+  spreads jobs over the cores, each worker taking the next job when free, and reports a worker's
+  panic. Tests and tools use them.
+- **Tools** (examples, release builds): `survey [games] [scenario...]` plays Steady on every
+  scenario and tallies how the games end (Timer scenarios run untimed); `tune <icy|fuel|default>
+  [games] [passes]` tunes a set by coordinate search, then checks it on seeds it was not tuned on.
 
-The AI simulates its own options with pure helpers exported by the rules crate (`focused`,
-`speed_to_advance`, `CockpitView::check`). It never reads the partner's dice.
+The AI predicts its options with the rules' own arithmetic, exported by the rules crate
+(`tilt_change`, `thrust_speed`, `speed_to_advance`, `feathers`, `comms_reach`, `leak_burn`,
+`Route::check_advance`, `Icy::complete`, …), the same functions the engine resolves with. Front
+ends ask the view where a die may go (`targets`, `focus_choices`, `placements_for`) and where
+each ability stands (`ability_state`). The AI never reads the partner's dice.
 
 ---
 
@@ -476,13 +517,18 @@ The AI simulates its own options with pure helpers exported by the rules crate (
   computer pilot, abilities), host a game (seat, port, departure policy, takebacks), join a
   game, continue a saved or hosted game, saved games, options (computer speed).
 - **Setup** with `tabletop-table`: `Pending` for the background setup, `Online` for hosting and
-  joining, `SaveList` for saves, `default_ai()` as the substitute for departed players.
+  joining, `SaveList` for saves, `default_ai()` as the substitute for departed players. The save
+  folder is found once; if there is none, the main menu says saving is off. Resuming a save
+  whose computer pilot no longer exists says who flies instead.
 - **Play** with `Table` and `Model`: the view is rendered as text (route, stations, modules,
   abilities), the actions are offered one choice at a time from the `ActionTree`, events are
-  narrated. In hot-seat play a "pass the device" screen comes between seats, and private dice
-  events are not narrated. Computer-only games can be watched.
+  narrated. In hot-seat play a "pass the device" screen comes between seats (the game is paused
+  meanwhile, so the Timer doesn't run), and private dice events are not narrated.
+  Computer-only games can be watched.
 
 **`glide-path-gui`** comes next (Bevy, our own art) and reuses everything except the drawing.
+The setup and save code the two front ends share (now in the CLI) moves into a
+`glide-path-app` crate when the GUI work starts.
 
 ---
 
@@ -499,11 +545,11 @@ The AI simulates its own options with pure helpers exported by the rules crate (
 
 | Level | Where | What |
 |---|---|---|
-| Unit | `glide-path-rules` (`state.rs`, `panel.rs`, `module_tests.rs`, `ability_tests.rs`, …) | Build a `Core` or a game with chosen dice, place, assert state and events. No reliance on seeds. |
-| Data | `data.rs` | Every bundled file parses, validates and resolves into a scenario that starts; invalid data is rejected; every module is used by some scenario. |
+| Unit | `glide-path-rules` (`state.rs`, `panel.rs`, `game/tests.rs`, `module_tests.rs`, `ability_tests.rs`, …) | Build a `Core` or a game with chosen dice, place, assert state and events. No reliance on seeds. The helpers (`placing`, `act`, `put`, `has`, seats) are in `testing.rs`. |
+| Data | `data/tests.rs` | Every bundled file parses, validates and resolves into a scenario that starts; a table of broken catalogues and broken scenarios is rejected, by bundled-data checks and by `Core::new` alike; every module, route and profile (and extra traffic and a fault selection) is used by some scenario. |
 | Conformance | `glide-path-rules/tests/conformance.rs` | `random_play_saved` and `network_play` with `walked`: every offered action is accepted, games never stall, replays rebuild every view, network clients end with the host's view, no view or event leaks the partner's dice. Golden games: a fixed pilot plays every scenario from a fixed seed and must end the same way. |
-| AI | `glide-path-ai/tests` | Every AI finishes every scenario without a refused action; Steady lands far more often than Random over fixed seeds. |
-| Front end | `glide-path-cli` | Menus reach the right launch settings; local and hosted games run to the end. |
+| AI | `glide-path-ai/tests` | Every AI finishes every scenario without a refused action; Steady lands far more often than Random over fixed seeds. `in_parallel` keeps job order and reports panics. |
+| Front end | `glide-path-cli` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. |
 
 ---
 
@@ -524,8 +570,9 @@ The AI simulates its own options with pure helpers exported by the rules crate (
 
 Done: the engine (in `rust_tabletop`); the full rules with every module and ability; the
 terminal front end with local, hot-seat and network play and saves; the Random and Steady
-computer pilots. Next: the GUI. Engine changes Glide Path needs go into `rust_tabletop`, with
-tests there.
+computer pilots; a code review and its fixes (see
+[code_review_fixes_plan.md](code_review_fixes_plan.md)). Next: the GUI. Engine changes Glide
+Path needs go into `rust_tabletop`, with tests there.
 
 ---
 

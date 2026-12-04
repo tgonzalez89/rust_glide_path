@@ -36,6 +36,55 @@ pub struct Tuning {
     pub low_visibility_hand: u8,
 }
 
+impl Tuning {
+    /// Whether these values make a playable game.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong.
+    pub fn validate(&self) -> Result<(), String> {
+        let checks = [
+            (
+                (1..=6).contains(&self.dice_per_seat),
+                "dice per seat must be 1 to 6",
+            ),
+            (
+                (1..=self.dice_per_seat).contains(&self.low_visibility_hand),
+                "the Low Visibility hand must be 1 to the dice per seat",
+            ),
+            (
+                self.start_low <= self.start_high,
+                "the low drag threshold is above the high one",
+            ),
+            ((0..=6).contains(&self.max_tilt), "max tilt must be 0 to 6"),
+            (self.focus_capacity <= 6, "Focus capacity must be at most 6"),
+            (self.fuel > 0, "fuel must start above 0"),
+            (self.fuel_penalty >= 0, "the fuel penalty can't be negative"),
+            (
+                !self.crosswind.is_empty(),
+                "the crosswind dial needs a position",
+            ),
+            (
+                self.crosswind.iter().all(|v| v.abs() <= 6),
+                "crosswind values must be -6 to 6",
+            ),
+            (
+                (1..=6).contains(&self.icy_rungs.len()),
+                "the Icy ladder needs 1 to 6 rungs",
+            ),
+            (
+                self.icy_rungs.iter().all(|v| (1..=6).contains(v)),
+                "Icy rung values must be die faces",
+            ),
+            (self.round_seconds > 0, "the round timer needs time"),
+        ];
+        match checks.into_iter().find(|(ok, _)| !ok) {
+            Some((_, problem)) => Err(problem.to_owned()),
+            None => Ok(()),
+        }
+    }
+}
+
 impl Default for Tuning {
     fn default() -> Self {
         Self {

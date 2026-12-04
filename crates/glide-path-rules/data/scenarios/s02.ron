@@ -3,4 +3,5 @@ ScenarioDef(
   name: "Coastal Approach",
   route: "MRB",
   profile: "Calm",
+  abilities: 1,
 )

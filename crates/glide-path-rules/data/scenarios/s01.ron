@@ -1,7 +1,7 @@
-// S01 - the tutorial.
+// S01 - the first flight with weather.
 ScenarioDef(
   id: "S01",
-  name: "First Flight",
+  name: "Rough Air",
   route: "RVK",
-  profile: "Calm",
+  profile: "Turbulent",
 )

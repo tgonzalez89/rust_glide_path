@@ -24,8 +24,10 @@ The rules are in [docs/rules.md](docs/rules.md) and the design in
 ## Development
 
 [.cargo/config.toml](.cargo/config.toml) points the `tabletop-*` dependencies at a
-`rust_tabletop` checkout next to this one (`../rust_tabletop`). Remove its `[patch]` section to
-build against the git repository instead.
+`rust_tabletop` checkout next to this one (`../rust_tabletop`). To build against the git
+repository instead, remove its `[patch]` section and run
+`cargo update -p tabletop-core -p tabletop-menu -p tabletop-net -p tabletop-save -p tabletop-session -p tabletop-table -p tabletop-testkit`
+(the lockfile is resolved against the local checkout).
 
 ```sh
 cargo test-all

@@ -10,6 +10,8 @@ use crate::outcome::Outcome;
 use crate::types::{Die, Seat, SlotId};
 
 /// Something that happened in the game.
+///
+/// Events showing a pilot's unplaced dice ([`Event::reveals_hand`]) only go to that pilot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Event {
     /// A Briefing began: the crew may talk, then both confirm they are ready.
@@ -195,6 +197,8 @@ pub enum Event {
     },
     /// Placement time ran out; unplaced dice are ignored (Timer).
     TimeUp,
+    /// No die left in either hand fits any slot; they are ignored and the round ends.
+    NoPlacement,
     /// The special abilities in play.
     AbilitiesDealt {
         /// Which.
@@ -245,6 +249,57 @@ pub enum Event {
     GameOver(Outcome),
 }
 
+impl Event {
+    /// The pilot whose unplaced dice this event shows, if any: only that pilot may see it.
+    /// Front ends showing both pilots on one screen must not display it.
+    #[must_use]
+    pub const fn reveals_hand(&self) -> Option<Seat> {
+        match self {
+            Self::DiceRolled { seat, .. }
+            | Self::Rerolled { seat, .. }
+            | Self::DieTurned { seat, .. } => Some(*seat),
+            Self::BriefingStarted { .. }
+            | Self::Ready { .. }
+            | Self::RetryCollected
+            | Self::TrafficRolled { .. }
+            | Self::RoundStarted { .. }
+            | Self::RetrySpent { .. }
+            | Self::RerollCount { .. }
+            | Self::DiePlaced { .. }
+            | Self::TiltChanged { .. }
+            | Self::SpeedResolved { .. }
+            | Self::FinalSpeed { .. }
+            | Self::Advanced { .. }
+            | Self::TrafficCleared { .. }
+            | Self::Deployed { .. }
+            | Self::DragChanged { .. }
+            | Self::BrakesChanged { .. }
+            | Self::FocusGained { .. }
+            | Self::RoundEnded { .. }
+            | Self::BriefingSkipped { .. }
+            | Self::FaultRevealed { .. }
+            | Self::FaultCleared { .. }
+            | Self::Disabled { .. }
+            | Self::FuelChanged { .. }
+            | Self::DialTurned { .. }
+            | Self::RungCompleted { .. }
+            | Self::TokenPlaced { .. }
+            | Self::SetAside { .. }
+            | Self::ReserveDrawn { .. }
+            | Self::TimeUp
+            | Self::NoPlacement
+            | Self::AbilitiesDealt { .. }
+            | Self::AbilityUsed { .. }
+            | Self::AbilityApplied { .. }
+            | Self::WindowOpened { .. }
+            | Self::Passed { .. }
+            | Self::FaultCancelled { .. }
+            | Self::Left { .. }
+            | Self::GameOver(_) => None,
+        }
+    }
+}
+
 impl fmt::Display for Event {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -257,7 +312,11 @@ impl fmt::Display for Event {
                 roll,
                 segment: Some(segment),
             } => {
-                write!(f, "Traffic die: {roll}, traffic added at segment {segment}")
+                write!(
+                    f,
+                    "Traffic die: {roll}, traffic added at segment {}",
+                    segment + 1
+                )
             }
             Self::TrafficRolled {
                 roll,
@@ -293,8 +352,12 @@ impl fmt::Display for Event {
                 write!(f, "Speed {speed}: advance {advance}")
             }
             Self::FinalSpeed { speed } => write!(f, "Final speed {speed}"),
-            Self::Advanced { from, to } => write!(f, "Flew from segment {from} to {to}"),
-            Self::TrafficCleared { segment } => write!(f, "Traffic cleared at segment {segment}"),
+            Self::Advanced { from, to } => {
+                write!(f, "Flew from segment {} to {}", from + 1, to + 1)
+            }
+            Self::TrafficCleared { segment } => {
+                write!(f, "Traffic cleared at segment {}", segment + 1)
+            }
             Self::Deployed { slot } => write!(f, "{slot} deployed"),
             Self::DragChanged { low, high } => write!(f, "Drag thresholds {low}–{high}"),
             Self::BrakesChanged { rating } => write!(f, "Brake rating {rating}"),
@@ -306,8 +369,43 @@ impl fmt::Display for Event {
                     "Round {round} at {altitude} ft: radio silence, no Briefing"
                 )
             }
+            Self::FaultRevealed { .. }
+            | Self::FaultCleared { .. }
+            | Self::Disabled { .. }
+            | Self::FuelChanged { .. }
+            | Self::DialTurned { .. }
+            | Self::RungCompleted { .. }
+            | Self::TokenPlaced { .. }
+            | Self::FaultCancelled { .. }
+            | Self::AbilitiesDealt { .. }
+            | Self::AbilityUsed { .. }
+            | Self::AbilityApplied { .. }
+            | Self::DieTurned { .. }
+            | Self::WindowOpened { .. }
+            | Self::Passed { .. } => self.fmt_modules_and_abilities(f),
+            Self::SetAside { seat } => write!(f, "{seat} set a die aside"),
+            Self::ReserveDrawn { seat } => write!(f, "{seat} took a die from the reserve"),
+            Self::TimeUp => f.write_str("Time is up: unplaced dice are ignored"),
+            Self::NoPlacement => f.write_str("No die left fits anywhere: they are ignored"),
+            Self::Left { seat } => write!(f, "{seat} left the cockpit"),
+            Self::GameOver(outcome) => write!(f, "{outcome}"),
+        }
+    }
+}
+
+impl Event {
+    /// The text of module and ability events (the others are written by `Display`).
+    fn fmt_modules_and_abilities(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
             Self::FaultRevealed { fault } => write!(f, "Fault revealed: {fault}"),
-            Self::FaultCleared { fault } => write!(f, "Fault {fault:?} cleared"),
+            Self::FaultCleared { fault } => {
+                write!(
+                    f,
+                    "Fault {} cleared: {} works again",
+                    fault.name(),
+                    fault.target()
+                )
+            }
             Self::Disabled { slot } => write!(f, "{slot} is disabled by a fault: no effect"),
             Self::FuelChanged { level } => write!(f, "Fuel {level}"),
             Self::DialTurned { position, modifier } => {
@@ -319,9 +417,6 @@ impl fmt::Display for Event {
             Self::TokenPlaced { seat, slot, value } => {
                 write!(f, "{seat} placed trainee token {value} on {slot}")
             }
-            Self::SetAside { seat } => write!(f, "{seat} set a die aside"),
-            Self::ReserveDrawn { seat } => write!(f, "{seat} took a die from the reserve"),
-            Self::TimeUp => f.write_str("Time is up: unplaced dice are ignored"),
             Self::AbilitiesDealt { abilities } if abilities.is_empty() => {
                 f.write_str("No special abilities")
             }
@@ -342,9 +437,8 @@ impl fmt::Display for Event {
                 write!(f, "{ability}: {} may react", seats.join(" or "))
             }
             Self::Passed { seat } => write!(f, "{seat} passed"),
-            Self::FaultCancelled { fault } => write!(f, "Fault {fault:?} cancelled"),
-            Self::Left { seat } => write!(f, "{seat} left the cockpit"),
-            Self::GameOver(outcome) => write!(f, "{outcome}"),
+            Self::FaultCancelled { fault } => write!(f, "Fault {} cancelled", fault.name()),
+            _ => Ok(()),
         }
     }
 }

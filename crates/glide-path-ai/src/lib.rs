@@ -5,12 +5,14 @@
 //! They only ever see their own seat's [`CockpitView`](glide_path_rules::CockpitView).
 
 mod heuristic;
+mod play;
 mod weights;
 
 use glide_path_rules::GlidePath;
 use tabletop_session::{AiProfile, RandomStrategy};
 
 pub use heuristic::Heuristic;
+pub use play::{in_parallel, play};
 pub use weights::Weights;
 
 /// Picks a random legal action (the view offers only legal ones).

@@ -1,6 +1,6 @@
 //! The cockpit as text.
 
-use glide_path_rules::{AbilityId, CockpitView, Phase, SeatRule, Slot, StationKind, Window};
+use glide_path_rules::{AbilityState, CockpitView, Phase, SeatRule, Slot, StationKind, Window};
 
 const STATIONS: [StationKind; 11] = [
     StationKind::Attitude,
@@ -41,7 +41,7 @@ pub(crate) fn cockpit(view: &CockpitView) -> Vec<String> {
             view.low,
             view.high,
             view.brake_rating,
-            view.focus,
+            view.focus_tokens,
             view.retry,
             view.retry_supply,
             view.traffic_supply,
@@ -171,15 +171,11 @@ fn modules(view: &CockpitView) -> Vec<String> {
             .in_play
             .iter()
             .map(|ability| {
-                let state = if matches!(ability, AbilityId::TowerLiaison | AbilityId::SpareThermos)
-                {
-                    "always on"
-                } else if a.armed.contains(ability) {
-                    "armed"
-                } else if a.available(*ability, view.me) {
-                    "ready"
-                } else {
-                    "used"
+                let state = match view.ability_state(*ability) {
+                    Some(AbilityState::Passive) => "always on",
+                    Some(AbilityState::Armed) => "armed",
+                    Some(AbilityState::Ready) => "ready",
+                    Some(AbilityState::Used) | None => "used",
                 };
                 format!("{ability} ({state})")
             })
@@ -253,7 +249,7 @@ mod tests {
     #[test]
     fn the_cockpit_shows_route_panel_and_hand() -> Result<(), String> {
         let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
-        let scenario = catalogue.scenario("S01").map_err(|e| e.to_string())?;
+        let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
         let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
         let text = cockpit(&engine.view(Seat::Captain)).join("\n");
         assert!(text.contains("Round 1"), "{text}");

@@ -1,0 +1,15 @@
+// TVL - Tarnvale Field. Segments from the start; the last is the runway.
+RouteDef(
+  id: "TVL",
+  name: "Tarnvale Field",
+  tier: Challenging,
+  segments: [
+    (),
+    (traffic: 1),
+    (),
+    (traffic: 1),
+    (),
+    (traffic: 1),
+    (traffic: 1),
+  ],
+)

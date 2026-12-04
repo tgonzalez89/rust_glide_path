@@ -234,6 +234,11 @@ impl Settings {
             .filter_map(|pick| pick.checked_sub(1))
             .filter_map(|index| AbilityId::ALL.get(index).copied())
             .collect();
+        if let [first, second] = scenario.chosen.as_slice()
+            && first == second
+        {
+            return Err("Pick two different abilities (or Random).".to_owned());
+        }
         Ok(scenario)
     }
 
@@ -526,9 +531,10 @@ impl MenuSpec for GpMenu {
 
     fn title(&self, screen: Screen) -> String {
         match screen {
-            Screen::Main => match &self.settings.catalogue {
-                Ok(_) => "Glide Path".to_owned(),
-                Err(error) => format!("Glide Path (game data failed to load: {error})"),
+            Screen::Main => match (&self.settings.catalogue, saves::problem()) {
+                (Err(error), _) => format!("Glide Path (game data failed to load: {error})"),
+                (Ok(_), Some(problem)) => format!("Glide Path ({problem})"),
+                (Ok(_), None) => "Glide Path".to_owned(),
             },
             Screen::Local => "Fly at this computer".to_owned(),
             Screen::Host => "Host a game".to_owned(),
@@ -669,7 +675,7 @@ mod tests {
     fn pilots_reach_the_launch() -> Result<(), String> {
         let mut menu = GpMenu::new_menu();
         menu.handle(MenuInput::Activate(LOCAL));
-        menu.handle(MenuInput::Choose { item: 0, option: 1 }); // second scenario
+        menu.handle(MenuInput::Choose { item: 0, option: 2 }); // third scenario
         menu.handle(MenuInput::Choose { item: 1, option: 1 }); // computer captain
         menu.handle(MenuInput::Choose { item: 2, option: 0 }); // person as FO
         let Launch::Local {
@@ -700,9 +706,9 @@ mod tests {
     fn picked_abilities_reach_the_scenario() -> Result<(), String> {
         let mut menu = GpMenu::new_menu();
         menu.handle(MenuInput::Activate(LOCAL));
-        // S01 has no abilities, so no ability item: Take off follows the pilots.
+        // S00 has no abilities, so no ability item: Take off follows the pilots.
         assert_eq!(menu.spec().items(Screen::Local).len(), 5);
-        menu.handle(MenuInput::Choose { item: 0, option: 3 }); // S04: one ability
+        menu.handle(MenuInput::Choose { item: 0, option: 4 }); // S04: one ability
         assert_eq!(menu.spec().items(Screen::Local).len(), 6);
         menu.handle(MenuInput::Choose { item: 3, option: 8 }); // Calm Voice
         let Launch::Local { scenario, .. } = menu.spec().settings.launch(GameKind::Local)? else {
@@ -710,6 +716,26 @@ mod tests {
         };
         assert_eq!(scenario.id, "S04");
         assert_eq!(scenario.chosen, vec![AbilityId::CalmVoice]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_same_ability_twice_is_refused() -> Result<(), String> {
+        let mut settings = GpMenu::new_menu().spec().settings.clone();
+        settings.scenario = settings
+            .scenarios
+            .iter()
+            .position(|s| s.abilities >= 2)
+            .ok_or("no scenario has two abilities")?;
+        settings.abilities = [3, 3];
+        assert_eq!(
+            settings.scenario().map(|s| s.id),
+            Err("Pick two different abilities (or Random).".to_owned())
+        );
+        settings.abilities = [3, 4];
+        assert_eq!(settings.scenario()?.chosen.len(), 2);
+        settings.abilities = [0, 0];
+        assert_eq!(settings.scenario()?.chosen, Vec::new());
         Ok(())
     }
 }

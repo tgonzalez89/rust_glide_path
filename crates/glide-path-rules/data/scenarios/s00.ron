@@ -1,0 +1,7 @@
+// S00 - the tutorial: calm weather, traffic only.
+ScenarioDef(
+  id: "S00",
+  name: "First Flight",
+  route: "YUL",
+  profile: "Calm",
+)

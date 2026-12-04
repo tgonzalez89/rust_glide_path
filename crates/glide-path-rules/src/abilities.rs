@@ -7,7 +7,10 @@ use rand::RngExt;
 use serde::{Deserialize, Serialize};
 use tabletop_core::GameRng;
 
-use crate::types::{DieId, Seat};
+use crate::flight::Descent;
+use crate::modules::Modules;
+use crate::panel::Panel;
+use crate::types::{DieId, Seat, StationKind};
 
 /// A special ability.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -30,7 +33,26 @@ pub enum AbilityId {
     CalmVoice,
 }
 
+/// Where an ability stands for a pilot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbilityState {
+    /// Always in effect (Tower Liaison, Spare Thermos).
+    Passive,
+    /// Used, waiting for its pair to resolve this round (Steady Hands, Feathered Throttle).
+    Armed,
+    /// May be used.
+    Ready,
+    /// Used up (this round, this game, or by this pilot).
+    Used,
+}
+
 impl AbilityId {
+    /// Whether it is always in effect rather than used.
+    #[must_use]
+    pub const fn is_passive(self) -> bool {
+        matches!(self, Self::TowerLiaison | Self::SpareThermos)
+    }
+
     /// Every ability, in rules order.
     pub const ALL: [Self; 8] = [
         Self::SteadyHands,
@@ -181,6 +203,45 @@ impl Abilities {
             AbilityId::MirrorImage | AbilityId::CalmVoice => !self.used.contains(&ability),
             AbilityId::TowerLiaison | AbilityId::SpareThermos => false,
         }
+    }
+
+    /// Where `ability` stands for `seat`, if it is in play.
+    #[must_use]
+    pub fn state(&self, ability: AbilityId, seat: Seat) -> Option<AbilityState> {
+        if !self.has(ability) {
+            return None;
+        }
+        Some(if ability.is_passive() {
+            AbilityState::Passive
+        } else if self.armed.contains(&ability) {
+            AbilityState::Armed
+        } else if self.available(ability, seat) {
+            AbilityState::Ready
+        } else {
+            AbilityState::Used
+        })
+    }
+
+    /// Whether `seat` may arm `ability` now: Steady Hands before Attitude resolves, Feathered
+    /// Throttle before Thrust resolves outside the final round and with the engines running.
+    pub(crate) fn can_arm(
+        &self,
+        ability: AbilityId,
+        seat: Seat,
+        panel: &Panel,
+        descent: &Descent,
+        modules: &Modules,
+    ) -> bool {
+        self.available(ability, seat)
+            && match ability {
+                AbilityId::SteadyHands => panel.pair(StationKind::Attitude).is_none(),
+                AbilityId::FeatheredThrottle => {
+                    panel.pair(StationKind::Thrust).is_none()
+                        && !descent.is_final()
+                        && !modules.engine_out
+                }
+                _ => false,
+            }
     }
 
     /// Record that `seat` used `ability`.

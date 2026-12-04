@@ -14,6 +14,15 @@ pub enum Seat {
 }
 
 impl Seat {
+    /// The seat's full name ("Captain", "First Officer"); `Display` gives the short one.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Captain => "Captain",
+            Self::FirstOfficer => "First Officer",
+        }
+    }
+
     /// Both seats, Captain first.
     pub const ALL: [Self; 2] = [Self::Captain, Self::FirstOfficer];
 
@@ -80,11 +89,22 @@ pub const MAX_FACE: u8 = 6;
 
 /// A die in a seat's hand.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[must_use]
 pub struct Die {
     /// Which die.
     pub id: DieId,
     /// The face showing (1–6).
     pub value: u8,
+}
+
+impl Die {
+    /// The die turned to its opposite face (Mirror Image: `7 - value`).
+    pub const fn flipped(self) -> Self {
+        Self {
+            id: self.id,
+            value: MAX_FACE + MIN_FACE - self.value,
+        }
+    }
 }
 
 /// A set of die values (1–6).
@@ -207,6 +227,18 @@ impl SlotId {
     #[must_use]
     pub const fn new(station: StationKind, index: u8) -> Self {
         Self { station, index }
+    }
+
+    /// The other slot of this slot's Icy rung (rung `n` is slots `2n` and `2n + 1`).
+    #[must_use]
+    pub const fn rung_partner(self) -> Self {
+        Self::new(StationKind::IcyRung, self.index ^ 1)
+    }
+
+    /// The Icy rung this slot belongs to.
+    #[must_use]
+    pub const fn rung(self) -> usize {
+        self.index as usize / 2
     }
 }
 

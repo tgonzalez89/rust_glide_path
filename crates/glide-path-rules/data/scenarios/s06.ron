@@ -4,5 +4,5 @@ ScenarioDef(
   route: "PNT",
   profile: "Brisk",
   modules: [SystemFaults],
-  abilities: 1,
+  abilities: 2,
 )

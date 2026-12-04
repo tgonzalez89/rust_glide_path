@@ -12,6 +12,21 @@ pub struct Placed {
     pub seat: Seat,
     /// Its value (after Focus).
     pub value: u8,
+    /// Whether it counts: a die placed while a fault disables its station fills the slot but
+    /// never takes part in an effect, even once the fault is cleared.
+    pub live: bool,
+}
+
+impl Placed {
+    /// A die that counts.
+    #[must_use]
+    pub const fn new(seat: Seat, value: u8) -> Self {
+        Self {
+            seat,
+            value,
+            live: true,
+        }
+    }
 }
 
 /// One place on the panel that holds a die.
@@ -116,13 +131,13 @@ impl Panel {
     }
 
     /// The Captain's and First Officer's values on a two-slot station (Attitude, Thrust),
-    /// once both are placed.
+    /// once both are placed and count.
     #[must_use]
     pub fn pair(&self, station: StationKind) -> Option<(u8, u8)> {
         let value = |seat| {
             self.station(station)
                 .filter_map(|s| s.occupant)
-                .find(|p| p.seat == seat)
+                .find(|p| p.seat == seat && p.live)
                 .map(|p| p.value)
         };
         Some((value(Seat::Captain)?, value(Seat::FirstOfficer)?))
@@ -200,7 +215,7 @@ mod tests {
     const CPT: Seat = Seat::Captain;
     const FO: Seat = Seat::FirstOfficer;
 
-    fn id(station: StationKind, index: u8) -> SlotId {
+    fn slot(station: StationKind, index: u8) -> SlotId {
         SlotId::new(station, index)
     }
 
@@ -215,63 +230,60 @@ mod tests {
     #[test]
     fn seats_values_and_occupancy_are_checked() {
         let mut panel = Panel::base();
-        assert_eq!(panel.check(CPT, 4, id(Attitude, 0)), Ok(()));
+        assert_eq!(panel.check(CPT, 4, slot(Attitude, 0)), Ok(()));
         assert_eq!(
-            panel.check(FO, 4, id(Attitude, 0)),
-            Err(RuleError::NotYourSlot(id(Attitude, 0)))
+            panel.check(FO, 4, slot(Attitude, 0)),
+            Err(RuleError::NotYourSlot(slot(Attitude, 0)))
         );
-        assert_eq!(panel.check(CPT, 2, id(Gear, 0)), Ok(()));
+        assert_eq!(panel.check(CPT, 2, slot(Gear, 0)), Ok(()));
         assert_eq!(
-            panel.check(CPT, 3, id(Gear, 0)),
+            panel.check(CPT, 3, slot(Gear, 0)),
             Err(RuleError::ValueNotAllowed {
-                slot: id(Gear, 0),
+                slot: slot(Gear, 0),
                 value: 3
             })
         );
-        assert_eq!(panel.check(FO, 6, id(Focus, 2)), Ok(()));
+        assert_eq!(panel.check(FO, 6, slot(Focus, 2)), Ok(()));
         assert_eq!(
-            panel.check(CPT, 1, id(Gear, 9)),
-            Err(RuleError::NoSuchSlot(id(Gear, 9)))
+            panel.check(CPT, 1, slot(Gear, 9)),
+            Err(RuleError::NoSuchSlot(slot(Gear, 9)))
         );
-        if let Some(slot) = panel.slot_mut(id(Attitude, 0)) {
-            slot.occupant = Some(Placed {
-                seat: CPT,
-                value: 4,
-            });
+        if let Some(slot) = panel.slot_mut(slot(Attitude, 0)) {
+            slot.occupant = Some(Placed::new(CPT, 4));
         }
         assert_eq!(
-            panel.check(CPT, 4, id(Attitude, 0)),
-            Err(RuleError::Occupied(id(Attitude, 0)))
+            panel.check(CPT, 4, slot(Attitude, 0)),
+            Err(RuleError::Occupied(slot(Attitude, 0)))
         );
-        if let Some(slot) = panel.slot_mut(id(Gear, 1)) {
+        if let Some(slot) = panel.slot_mut(slot(Gear, 1)) {
             slot.blocked = true;
         }
         assert_eq!(
-            panel.check(CPT, 3, id(Gear, 1)),
-            Err(RuleError::Blocked(id(Gear, 1)))
+            panel.check(CPT, 3, slot(Gear, 1)),
+            Err(RuleError::Blocked(slot(Gear, 1)))
         );
         panel.clear();
-        assert_eq!(panel.check(CPT, 4, id(Attitude, 0)), Ok(()));
+        assert_eq!(panel.check(CPT, 4, slot(Attitude, 0)), Ok(()));
     }
 
     #[test]
     fn flaps_and_brakes_go_in_order() {
         let mut panel = Panel::base();
         assert_eq!(
-            panel.check(FO, 2, id(Flaps, 1)),
-            Err(RuleError::OutOfOrder(id(Flaps, 1)))
+            panel.check(FO, 2, slot(Flaps, 1)),
+            Err(RuleError::OutOfOrder(slot(Flaps, 1)))
         );
-        assert_eq!(panel.check(FO, 2, id(Flaps, 0)), Ok(()));
-        if let Some(slot) = panel.slot_mut(id(Flaps, 0)) {
+        assert_eq!(panel.check(FO, 2, slot(Flaps, 0)), Ok(()));
+        if let Some(slot) = panel.slot_mut(slot(Flaps, 0)) {
             slot.deployed = true;
         }
-        assert_eq!(panel.check(FO, 2, id(Flaps, 1)), Ok(()));
+        assert_eq!(panel.check(FO, 2, slot(Flaps, 1)), Ok(()));
         assert_eq!(
-            panel.check(CPT, 4, id(Brakes, 1)),
-            Err(RuleError::OutOfOrder(id(Brakes, 1)))
+            panel.check(CPT, 4, slot(Brakes, 1)),
+            Err(RuleError::OutOfOrder(slot(Brakes, 1)))
         );
         // Gear has no order.
-        assert_eq!(panel.check(CPT, 5, id(Gear, 2)), Ok(()));
+        assert_eq!(panel.check(CPT, 5, slot(Gear, 2)), Ok(()));
     }
 
     #[test]
@@ -289,11 +301,20 @@ mod tests {
         let mut panel = Panel::base();
         assert_eq!(panel.pair(Attitude), None);
         for (index, seat, value) in [(0, CPT, 3), (1, FO, 5)] {
-            if let Some(slot) = panel.slot_mut(id(Attitude, index)) {
-                slot.occupant = Some(Placed { seat, value });
+            if let Some(slot) = panel.slot_mut(slot(Attitude, index)) {
+                slot.occupant = Some(Placed::new(seat, value));
             }
         }
         assert_eq!(panel.pair(Attitude), Some((3, 5)));
+        if let Some(slot) = panel.slot_mut(slot(Attitude, 1)) {
+            slot.occupant = Some(Placed {
+                live: false,
+                ..Placed::new(FO, 5)
+            });
+        }
+        // A die that doesn't count fills the slot but makes no pair.
+        assert_eq!(panel.pair(Attitude), None);
+        assert!(panel.filled(Attitude));
         assert!(panel.filled(Attitude));
         assert!(!panel.filled(Comms));
         assert!(!panel.all_deployed(Gear));

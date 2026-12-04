@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use glide_path_ai::{ais, default_ai};
-use glide_path_rules::{GlidePath, Scenario, Seat, SeatMap};
+use glide_path_rules::{GlidePath, NETWORK_ID, Scenario, Seat, SeatMap};
 use tabletop_net::{Encoding, NetConfig};
 use tabletop_save::{SaveFile, SharedSeats, shared_seats};
 use tabletop_session::{
@@ -18,9 +18,6 @@ use tabletop_table::setup::{
 
 use crate::saves;
 
-/// Identifier sent in the network handshake.
-pub(crate) const GAME_ID: &str = "glide-path";
-
 /// Pings every 5 s; a pilot who loses the connection has 30 s to come back (the client
 /// reconnects on its own) before they count as having left. Updates after the first only
 /// carry what changed.
@@ -32,7 +29,7 @@ const NET: NetConfig = NetConfig {
 
 /// How Glide Path is played over the network.
 pub(crate) const ONLINE: Online = Online {
-    game_id: GAME_ID,
+    game_id: NETWORK_ID,
     game_name: "Glide Path",
     net: NET,
 };
@@ -162,7 +159,7 @@ fn start(launch: Launch, setup: &SetupCtx) -> SetupResult<GlidePath> {
             .map_err(|e| e.to_string())?;
             Ok(Some(local_table(session, handles, &pilots, local, delay)))
         }
-        Launch::Resume { file, delay } => resume(&file, delay),
+        Launch::Resume { file, delay } => resume(&file, delay, setup),
         Launch::Host {
             scenario,
             seat,
@@ -268,8 +265,14 @@ fn resume_hosted(
     options: &HostOptions<GlidePath>,
     setup: &SetupCtx,
 ) -> SetupResult<GlidePath> {
-    let me = saves::host_seat(file).ok_or("this save has no seat for you")?;
-    let pilots = saves::pilots(&file.seats);
+    let me = saves::host_seat(file).ok_or(
+        "This hosted save has no seat played at this computer, so it can't be continued here. \
+         Delete it from the saved games, or host a new game.",
+    )?;
+    let (pilots, notes) = saves::pilots(&file.seats);
+    for note in notes {
+        setup.say(note);
+    }
     let Some((mut table, local)) = ONLINE.resume_hosted(file, options, setup)? else {
         return Ok(None);
     };
@@ -285,8 +288,11 @@ fn resume_hosted(
 }
 
 /// Go on with a saved local game.
-fn resume(file: &SaveFile<GlidePath>, delay: Duration) -> SetupResult<GlidePath> {
-    let pilots = saves::pilots(&file.seats);
+fn resume(file: &SaveFile<GlidePath>, delay: Duration, setup: &SetupCtx) -> SetupResult<GlidePath> {
+    let (pilots, notes) = saves::pilots(&file.seats);
+    for note in notes {
+        setup.say(note);
+    }
     let local = NewLocal {
         seats: shared_seats(file.seats.clone()),
         name: if file.header.name.is_empty() {
@@ -333,13 +339,13 @@ fn local_table(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::thread;
     use std::time::Instant;
 
     use glide_path_rules::{Catalogue, Outcome};
     use tabletop_core::choice::all_actions;
-    use tabletop_core::{Engine, Status};
+    use tabletop_session::{SeatStatus, Strategy};
     use tabletop_table::Model;
 
     use super::*;
@@ -347,13 +353,13 @@ mod tests {
     const LIMIT: Duration = Duration::from_secs(60);
     const TICK: Duration = Duration::from_millis(5);
 
-    fn scenario() -> Result<Scenario, String> {
+    pub(crate) fn scenario() -> Result<Scenario, String> {
         let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
-        catalogue.scenario("S01").map_err(|e| e.to_string())
+        catalogue.scenario("S00").map_err(|e| e.to_string())
     }
 
     /// Wait for each pending setup to finish, in order.
-    fn ready(pending: &[&Pending]) -> Result<Vec<Table>, String> {
+    pub(crate) fn ready(pending: &[&Pending]) -> Result<Vec<Table>, String> {
         let start = Instant::now();
         let mut tables: Vec<Option<Table>> = pending.iter().map(|_| None).collect();
         while tables.iter().any(Option::is_none) {
@@ -415,18 +421,26 @@ mod tests {
         }
     }
 
-    /// The same game played by [`first_action`] without any session or network.
-    fn reference(scenario: Scenario, seed: u64) -> Result<Outcome, String> {
-        let (mut engine, _) =
-            Engine::<GlidePath>::new(scenario, seed).map_err(|e| e.to_string())?;
-        while let Status::Awaiting(seats) = engine.status() {
-            let seat = *seats.first().ok_or("nobody awaited")?;
-            let action = first_action(&engine.view(seat)).ok_or("no action")?;
-            engine
-                .submit(seat, action, Duration::ZERO)
-                .map_err(|e| e.to_string())?;
+    /// A pilot that always takes [`first_action`].
+    struct First;
+
+    impl Strategy<GlidePath> for First {
+        fn choose(
+            &mut self,
+            view: &glide_path_rules::CockpitView,
+            _status: &SeatStatus<GlidePath>,
+        ) -> Option<glide_path_rules::Action> {
+            first_action(view)
         }
-        engine
+    }
+
+    /// The same game played by [`first_action`] without any session or network.
+    fn reference(scenario: &Scenario, seed: u64) -> Result<Outcome, String> {
+        let mut pilots = SeatMap {
+            captain: First,
+            first_officer: First,
+        };
+        glide_path_ai::play(scenario, seed, &mut pilots)?
             .view(Seat::Captain)
             .outcome()
             .cloned()
@@ -496,8 +510,95 @@ mod tests {
             .map(|t| t.controlled().iter().map(SeatHandle::seat).collect())
             .collect();
         assert_eq!(seats, [[Seat::FirstOfficer], [Seat::Captain]]);
-        let expected = reference(scenario()?, seed)?;
+        let expected = reference(&scenario()?, seed)?;
         assert_eq!(fly(&tables)?, [expected.clone(), expected]);
+        Ok(())
+    }
+
+    /// A local game of S00 for two people at this computer, started.
+    pub(crate) fn two_people(seed: u64) -> Result<Table, String> {
+        let pending = spawn(Launch::Local {
+            scenario: Box::new(scenario()?),
+            pilots: SeatMap {
+                captain: Pilot::Human,
+                first_officer: Pilot::Human,
+            },
+            seed,
+            delay: Duration::ZERO,
+        });
+        ready(&[&pending])?
+            .pop()
+            .ok_or_else(|| "no table".to_owned())
+    }
+
+    /// Poll `model` until `done` holds.
+    pub(crate) fn settle(
+        table: &Table,
+        model: &mut Model<GlidePath>,
+        done: impl Fn(&Model<GlidePath>) -> bool,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        loop {
+            model.poll(table);
+            if done(model) {
+                return Ok(());
+            }
+            if start.elapsed() > LIMIT {
+                return Err("the table never got there".to_owned());
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    /// Both pilots say they are ready.
+    pub(crate) fn brief(table: &Table) -> Result<(), String> {
+        for handle in table.controlled() {
+            handle
+                .submit(glide_path_rules::Action::Ready)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_saved_game_resumes_where_it_stopped() -> Result<(), String> {
+        let name = "glide-path test: save and resume";
+        let placing = |m: &Model<GlidePath>| {
+            m.view_of(Seat::Captain)
+                .is_some_and(|v| matches!(v.phase, glide_path_rules::Phase::Placement { .. }))
+        };
+        let table = two_people(6)?;
+        brief(&table)?;
+        let mut model = Model::default();
+        settle(&table, &mut model, placing)?;
+        let before = model.view_of(Seat::Captain).cloned();
+        assert!(table.save(name).starts_with("Saved"));
+        let _ = table.leave();
+
+        let dir = saves::dir().ok_or("no save folder")?;
+        let file = dir
+            .load::<GlidePath>(&tabletop_save::Slot::Named(name.to_owned()))
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            saves::pilots(&file.seats),
+            (
+                SeatMap {
+                    captain: Pilot::Human,
+                    first_officer: Pilot::Human
+                },
+                Vec::new()
+            )
+        );
+        let resumed = ready(&[&spawn(Launch::Resume {
+            file: Box::new(file),
+            delay: Duration::ZERO,
+        })])?
+        .pop()
+        .ok_or("no table")?;
+        let mut model = Model::default();
+        settle(&resumed, &mut model, placing)?;
+        assert_eq!(model.view_of(Seat::Captain).cloned(), before);
+        let _ = resumed.leave();
         Ok(())
     }
 }

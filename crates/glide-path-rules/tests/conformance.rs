@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::time::Duration;
 
 use glide_path_rules::{
-    Action, Catalogue, CockpitView, Event, GlidePath, Outcome, Scenario, Seat, StationKind,
+    Action, Catalogue, CockpitView, GlidePath, Outcome, Scenario, Seat, StationKind,
 };
 use rand::{RngExt, SeedableRng};
 use tabletop_core::choice::{ActionTree, Choice};
@@ -105,12 +105,9 @@ fn play(
             .map_err(|e| fail(e.to_string()))?;
         for watcher in Seat::ALL {
             let partner = watcher.partner();
-            let leaked = events.iter().any(|e| {
-                e.audience.includes(&watcher)
-                    && matches!(&e.event,
-                        Event::DiceRolled { seat, .. } | Event::Rerolled { seat, .. }
-                            if *seat == partner)
-            });
+            let leaked = events
+                .iter()
+                .any(|e| e.audience.includes(&watcher) && e.event.reveals_hand() == Some(partner));
             if leaked {
                 return Err(fail(format!("{watcher} saw {partner}'s dice")));
             }
@@ -178,20 +175,21 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
     // means the rules (or the order of the options) changed: check that it was intended, then
     // update the list (the failure message prints the new one).
     let expected: &[(&str, &str)] = &[
-        ("S01", "Lost: collision with traffic (round 4)"),
-        ("S02", "Lost: Attitude or Thrust was left empty (round 1)"),
-        ("S03", "Lost: out of fuel (round 6)"),
+        ("S00", "Lost: collision with traffic (round 4)"),
+        ("S01", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S02", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S03", "Lost: out of fuel (round 5)"),
         ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
         ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
-        ("S06", "Lost: landed short of the runway (round 6)"),
+        ("S06", "Lost: Attitude or Thrust was left empty (round 3)"),
         ("S07", "Lost: Attitude or Thrust was left empty (round 3)"),
         ("S08", "Lost: landed short of the runway (round 6)"),
-        ("S09", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S10", "Lost: landed short of the runway (round 6)"),
-        ("S11", "Lost: collision with traffic (round 5)"),
+        ("S09", "Lost: Attitude or Thrust was left empty (round 6)"),
+        ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S11", "Lost: collision with traffic (round 6)"),
         ("S12", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S13", "Lost: collision with traffic (round 3)"),
-        ("S14", "Lost: Attitude or Thrust was left empty (round 2)"),
+        ("S13", "Lost: Attitude or Thrust was left empty (round 4)"),
+        ("S14", "Lost: Attitude or Thrust was left empty (round 3)"),
     ];
     let mut actual = Vec::new();
     for scenario in scenarios()? {
@@ -233,7 +231,8 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
         .collect();
     assert!(
         matches,
-        "golden games changed; new list:\n{}",
+        "golden games changed. If the rules change was intended, bump RULES_VERSION and \
+         NETWORK_ID (old saves would replay differently), then update the list:\n{}",
         listing.join("\n")
     );
     Ok(())

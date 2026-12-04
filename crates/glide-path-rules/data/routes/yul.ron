@@ -1,0 +1,15 @@
+// YUL - Yulmere Field. Segments from the start; the last is the runway.
+RouteDef(
+  id: "YUL",
+  name: "Yulmere Field",
+  tier: Routine,
+  segments: [
+    (),
+    (),
+    (traffic: 1),
+    (traffic: 2),
+    (traffic: 1),
+    (traffic: 3),
+    (traffic: 2),
+  ],
+)

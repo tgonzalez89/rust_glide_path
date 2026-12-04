@@ -2,7 +2,7 @@ ScenarioDef(
   id: "S07",
   name: "Squall Line",
   route: "HLV",
-  profile: "Squall",
+  profile: "Calm",
   modules: [Fuel],
   abilities: 2,
 )
