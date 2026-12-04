@@ -1,7 +1,8 @@
 //! What every front end needs to fly a game, whatever it draws: who acts, when to hand the
 //! device over (hot-seat), what to narrate, and the choices made so far towards an action.
 
-use glide_path_rules::{Action, CockpitView, Event, GlidePath, Seat, Step};
+use glide_path_rules::{Action, CockpitView, Danger, Event, GlidePath, Seat, Step};
+use tabletop_core::LegalActions;
 use tabletop_core::choice::{ActionTree, Choice, ChoicePath, Picked};
 use tabletop_session::{Notice, SeatHandle};
 use tabletop_table::{Happening, Model};
@@ -59,6 +60,8 @@ pub(crate) struct Flight {
     path: ChoicePath<Step>,
     /// The state the path was started in.
     path_seq: u64,
+    /// A finished action held back until the pilot confirms it, and why.
+    pending: Option<(Action, Danger)>,
     /// The latest session news, to say it once when several update sources bring it.
     last_notice: Option<String>,
 }
@@ -73,6 +76,7 @@ impl Flight {
             shown_to: None,
             path: ChoicePath::new(),
             path_seq: 0,
+            pending: None,
             last_notice: None,
         }
     }
@@ -131,6 +135,7 @@ impl Flight {
         if self.model.seq() != self.path_seq {
             // A new state starts the choice over.
             self.path.reset();
+            self.pending = None;
             self.path_seq = self.model.seq();
         }
         lines
@@ -154,6 +159,7 @@ impl Flight {
         if next != self.acting {
             self.acting = next;
             self.path.reset();
+            self.pending = None;
         }
         self.acting
             .filter(|seat| self.crew.hot_seat() && self.shown_to != Some(*seat))
@@ -182,8 +188,12 @@ impl Flight {
         }
     }
 
-    /// The options for the next step of the acting seat's action (empty if nobody here acts).
+    /// The options for the next step of the acting seat's action (empty if nobody here acts,
+    /// or while a risky action waits for confirmation).
     pub(crate) fn choices(&self) -> Vec<Choice<Step, Action>> {
+        if self.pending.is_some() {
+            return Vec::new();
+        }
         self.acting
             .and_then(|seat| self.model.view_of(seat))
             .map_or_default(|view| self.path.options(view))
@@ -195,15 +205,38 @@ impl Flight {
     }
 
     /// Choose option `index`: a finished action to submit, or one step deeper. `None` if
-    /// there is no such option.
+    /// there is no such option. A finished action that would lose the game (or leave the
+    /// pilot's controls short of dice) is held back instead: see [`Flight::warning`].
     pub(crate) fn pick(&mut self, index: usize) -> Option<Picked<Action>> {
+        if self.pending.is_some() {
+            return None;
+        }
         let view = self.acting.and_then(|seat| self.model.view_of(seat))?;
+        if let Some(Choice::Done(_, action)) =
+            view.options(self.path.steps()).into_iter().nth(index)
+            && let Some(danger) = warning(view, &action)
+        {
+            self.pending = Some((action, danger));
+            return Some(Picked::Deeper);
+        }
         self.path.pick(view, index)
     }
 
-    /// Undo the last step; `false` if there was none.
+    /// Why the action just chosen is held back, until it is confirmed or taken back.
+    pub(crate) fn warning(&self) -> Option<&Danger> {
+        self.pending.as_ref().map(|(_, danger)| danger)
+    }
+
+    /// Go ahead with the held-back action: it is returned, to submit.
+    pub(crate) fn confirm(&mut self) -> Option<Action> {
+        let (action, _) = self.pending.take()?;
+        self.path.reset();
+        Some(action)
+    }
+
+    /// Undo the last step (or drop the held-back action); `false` if there was none.
     pub(crate) fn back(&mut self) -> bool {
-        self.path.back()
+        self.pending.take().is_some() || self.path.back()
     }
 
     /// Send `action` for the acting seat.
@@ -217,6 +250,16 @@ impl Flight {
             let _ = handle.submit(action);
         }
     }
+}
+
+/// Why `action` deserves a second thought, unless every legal action does (then there is
+/// nothing better to warn towards).
+fn warning(view: &CockpitView, action: &Action) -> Option<Danger> {
+    let danger = view.danger(action)?;
+    view.legal_actions()
+        .iter()
+        .any(|other| view.danger(other).is_none())
+        .then_some(danger)
 }
 
 /// The seat played here that should act now: `current` while it still has choices, else
@@ -250,6 +293,9 @@ pub(crate) fn shown(event: &Event, crew: &Crew) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::thread;
+    use std::time::{Duration, Instant};
+
     use glide_path_rules::{Die, DieId};
 
     use super::*;
@@ -344,6 +390,65 @@ mod tests {
         flight.handed_over(FO);
         assert_eq!(flight.view().map(|v| v.me), Some(FO));
         let _ = table.leave();
+        Ok(())
+    }
+
+    /// Play `seed` to the end, choosing option `seq % n`; how many choices were held back.
+    fn play_watching_warnings(seed: u64) -> Result<usize, String> {
+        let table = two_people(seed)?;
+        let mut flight = Flight::new(&table);
+        let start = Instant::now();
+        let mut warned = 0;
+        while flight.result(&table).is_none() {
+            if start.elapsed() > Duration::from_secs(30) {
+                return Err(format!("seed {seed}: the game never ended"));
+            }
+            flight.poll(&table);
+            if let Some(seat) = flight.advance() {
+                flight.handed_over(seat);
+            }
+            let choices = flight.choices().len();
+            if choices == 0 {
+                thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let seq = flight.model().seq();
+            let index = usize::try_from(seq).unwrap_or_default() % choices;
+            let action = match flight.pick(index) {
+                Some(Picked::Action(action)) => action,
+                Some(Picked::Deeper) if flight.warning().is_some() => {
+                    // Held back: nothing else to choose until it is confirmed or dropped.
+                    assert_eq!(flight.choices().len(), 0);
+                    assert_eq!(flight.pick(0), None);
+                    assert!(flight.back());
+                    assert_eq!(flight.choices().len(), choices);
+                    assert_eq!(flight.pick(index), Some(Picked::Deeper));
+                    warned += 1;
+                    flight.confirm().ok_or("nothing to confirm")?
+                }
+                Some(Picked::Deeper) => continue,
+                None => return Err(format!("seed {seed}: option {index} is gone")),
+            };
+            flight.submit(&table, action);
+            while flight.model().seq() == seq && flight.result(&table).is_none() {
+                if start.elapsed() > Duration::from_secs(30) {
+                    return Err(format!("seed {seed}: the move never landed"));
+                }
+                flight.poll(&table);
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let _ = table.leave();
+        Ok(warned)
+    }
+
+    #[test]
+    fn a_risky_choice_waits_for_confirmation() -> Result<(), String> {
+        let mut warned = 0;
+        for seed in 0..6 {
+            warned += play_watching_warnings(seed)?;
+        }
+        assert!(warned > 0, "no choice was ever risky");
         Ok(())
     }
 }

@@ -306,6 +306,8 @@ pub(super) enum UiAction {
     Pick(usize),
     /// Undo the last step of the action being built.
     StepBack,
+    /// Go ahead with an action the game warned about.
+    Confirm,
     /// Hot-seat: the pilot named on the curtain is looking.
     HandedOver,
     /// Pause or go on (local games).

@@ -35,7 +35,7 @@ in code if there is none.
   network.
 - Save and continue games; computer pilots can take over a seat.
 
-The rules are in [docs/rules.md](docs/rules.md) and the design in
+The rules are in [docs/rules.md](docs/rules.md), tips in [docs/strategy.md](docs/strategy.md), and the design in
 [docs/architecture.md](docs/architecture.md).
 
 ## Development

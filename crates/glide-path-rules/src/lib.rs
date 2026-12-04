@@ -21,6 +21,7 @@ pub const NETWORK_ID: &str = "glide-path/2";
 mod abilities;
 #[cfg(test)]
 mod ability_tests;
+mod danger;
 mod data;
 mod events;
 mod flight;
@@ -40,6 +41,7 @@ mod types;
 mod view;
 
 pub use abilities::{Abilities, AbilityId, AbilityState, AbilityUse};
+pub use danger::Danger;
 pub use data::{
     Catalogue, DataError, ExtraTraffic, ModuleTag, ProfileDef, RouteDef, Scenario, ScenarioDef,
     ScenarioInfo, SegmentDef, StepDef, Tier,

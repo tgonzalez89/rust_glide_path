@@ -231,6 +231,11 @@ fn game_action(playing: &mut Playing, action: UiAction) {
         UiAction::StepBack => {
             playing.flight.back();
         }
+        UiAction::Confirm => {
+            if let Some(action) = playing.flight.confirm() {
+                playing.flight.submit(&playing.table, action);
+            }
+        }
         UiAction::HandedOver | UiAction::CloseOverlay => playing.close(),
         UiAction::OpenMenu => playing.open(Overlay::Menu),
         UiAction::OpenSave => playing.open(Overlay::Save),

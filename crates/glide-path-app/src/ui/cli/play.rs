@@ -24,6 +24,7 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
     intro(table, flight.crew());
     let mut prompted = 0;
     let mut warned = false;
+    let mut cautioned = false;
     let mut acting = None;
 
     loop {
@@ -47,6 +48,7 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
             acting = flight.acting();
             prompted = 0;
         }
+        caution(&flight, &mut cautioned)?;
         let model = flight.model();
         let choices = flight.choices();
         if let Some(view) = flight.view()
@@ -75,6 +77,12 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
             Ok(None) => continue,
             Err(InputClosed) => return Ok(None),
         };
+        if flight.warning().is_some() {
+            prompted = 0;
+            if answer_warning(table, &mut flight, &line) {
+                continue;
+            }
+        }
         match command(table, &line, flight.model_mut(), keyboard)? {
             Some(Command::Leave(result)) => return Ok(Some(result)),
             Some(Command::Closed) => return Ok(None),
@@ -113,6 +121,34 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
             }
         }
     }
+}
+
+/// Say once why the action just chosen is held back.
+fn caution(flight: &Flight, cautioned: &mut bool) -> std::io::Result<()> {
+    match flight.warning() {
+        Some(danger) if !*cautioned => {
+            println!("\n  ! Careful: {danger}.");
+            prompt("  Type 'y' to do it anyway; anything else goes back: ")?;
+            *cautioned = true;
+        }
+        Some(_) => {}
+        None => *cautioned = false,
+    }
+    Ok(())
+}
+
+/// The answer to a warning: 'y' submits the held-back action, anything else drops it.
+/// `true` if `line` is used up (otherwise it is read as usual, e.g. a command).
+fn answer_warning(table: &Table, flight: &mut Flight, line: &str) -> bool {
+    let line = line.trim();
+    if line.eq_ignore_ascii_case("y") {
+        if let Some(action) = flight.confirm() {
+            flight.submit(table, action);
+        }
+        return true;
+    }
+    flight.back();
+    line.is_empty() || line.eq_ignore_ascii_case("b")
 }
 
 /// Hot-seat: clear the screen (the last pilot's dice are on it), then ask to hand the keyboard

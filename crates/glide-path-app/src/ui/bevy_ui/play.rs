@@ -396,6 +396,10 @@ fn spawn_log(parent: &mut ChildSpawnerCommands, log: &[Line], shown: usize) {
 /// Beside the drawn cockpit: what to do now (or what is under the pointer), buttons for the
 /// steps with no spot on the boards, a way back, and the folded list of every choice.
 fn spawn_actions(parent: &mut ChildSpawnerCommands, playing: &Playing, scene: &Scene) {
+    if let Some((seat, danger)) = playing.flight.acting().zip(playing.flight.warning()) {
+        spawn_warning(parent, seat, &danger.to_string());
+        return;
+    }
     let choices = playing.flight.choices();
     let Some(seat) = playing.flight.acting().filter(|_| !choices.is_empty()) else {
         parent.spawn(note(status_line(playing)));
@@ -431,6 +435,43 @@ fn spawn_actions(parent: &mut ChildSpawnerCommands, playing: &Playing, scene: &S
             spawn_choice_buttons(grid, playing);
         });
     }
+}
+
+/// The move just chosen would lose (or leave a control short of dice): do it anyway, or go
+/// back. Enter does not confirm, so a stray key cannot.
+fn spawn_warning(parent: &mut ChildSpawnerCommands, seat: glide_path_rules::Seat, danger: &str) {
+    parent.spawn(heading(format!("{seat}, are you sure?"), 24.0));
+    parent.spawn((
+        Text::new(capitalized(danger)),
+        TextFont::from_font_size(18.0),
+        TextColor(ERROR_COLOR),
+        TextLayout::justify(Justify::Center),
+        Node {
+            width: percent(100),
+            min_height: px(44),
+            ..default()
+        },
+    ));
+    parent.spawn(choice_grid()).with_children(|grid| {
+        grid.spawn(button_sized(
+            UiAction::StepBack,
+            "Back (Backspace)".to_owned(),
+            px(CHOICE_WIDTH),
+        ));
+        grid.spawn(button_sized(
+            UiAction::Confirm,
+            "Do it anyway".to_owned(),
+            px(CHOICE_WIDTH),
+        ));
+    });
+}
+
+/// `text` with a capital first letter.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// The hint line (see `show_hint`), showing `guide` until the pointer is on something.
