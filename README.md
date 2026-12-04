@@ -9,9 +9,25 @@ Built on the [rust_tabletop](https://github.com/tgonzalez89/rust_tabletop) engin
 ## Play
 
 ```sh
-cargo run --release -p glide-path-app              # terminal
-cargo run --release -p glide-path-app -- --ui bevy  # window (work in progress)
+cargo run --release -p glide-path-app             # window
+cargo run --release -p glide-path-app -- --ui cli  # terminal
 ```
+
+In the window, click a die and then a lit slot; buttons on the right cover the steps that have
+no spot on the boards, and "All choices" lists every option. Hover over anything for what it
+does. Keys: 1–9 pick from the list, Backspace goes back a step, Enter makes the only choice,
+Esc opens the game menu, F2 switches to the text view, F3 outlines the anchors of the boards.
+
+The window draws everything in code, with hand-drawn art where the skin in
+`crates/glide-path-app/assets/skin` has it (see [docs/gui.md](docs/gui.md)). For
+a single file to hand out, build the skin into the binary:
+
+```sh
+cargo build --release -p glide-path-app --features embed-assets
+```
+
+Without it, the program looks for `assets` next to itself (or in `GLIDE_PATH_ASSETS`) and draws
+in code if there is none.
 
 - 15 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
   Crosswind, Icy Runway, System Faults, Engine Out and a Timer.

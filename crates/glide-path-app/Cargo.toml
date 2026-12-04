@@ -27,11 +27,15 @@ tabletop-session.workspace = true
 tabletop-table.workspace = true
 rand.workspace = true
 clap.workspace = true
+ron.workspace = true
+serde.workspace = true
 bevy = { workspace = true, optional = true }
 
 [features]
 default = ["bevy"]
 bevy = ["dep:bevy"]
+# Build the skin (assets/skin) into the binary, for a single-file release.
+embed-assets = ["bevy"]
 
 [lints]
 workspace = true

@@ -347,7 +347,7 @@ impl fmt::Display for Event {
             } => {
                 write!(f, "{seat} placed a {value} on {slot} (Focus {focus:+})")
             }
-            Self::TiltChanged { from, to } => write!(f, "Tilt {from} → {to}"),
+            Self::TiltChanged { from, to } => write!(f, "Tilt {from} to {to}"),
             Self::SpeedResolved { speed, advance } => {
                 write!(f, "Speed {speed}: advance {advance}")
             }

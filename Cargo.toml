@@ -33,7 +33,7 @@ ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
-bevy = { version = "0.20", default-features = false, features = ["ui", "system_clipboard"] }
+bevy = { version = "0.20", default-features = false, features = ["ui", "system_clipboard", "png"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

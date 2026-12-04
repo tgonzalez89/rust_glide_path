@@ -1,8 +1,18 @@
 //! Front ends.
 
+#[cfg(any(feature = "bevy", test))]
+mod art;
 #[cfg(feature = "bevy")]
 mod bevy_ui;
 pub(crate) mod cli;
+#[cfg(any(feature = "bevy", test))]
+mod layout;
+#[cfg(any(feature = "bevy", test))]
+mod motion;
+#[cfg(any(feature = "bevy", test))]
+mod scene;
+#[cfg(any(feature = "bevy", test))]
+mod skin;
 
 /// Run the Bevy front end.
 #[cfg(feature = "bevy")]

@@ -1,7 +1,7 @@
 //! Terminal front end: menus, setup progress and play as lines of text.
 
 mod play;
-mod render;
+pub(crate) mod render;
 
 use std::time::Duration;
 

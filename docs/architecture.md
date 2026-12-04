@@ -84,7 +84,7 @@ crates/
     tests/                  # conformance and golden games
   glide-path-ai/            # Random and Steady pilots, weights, the AI catalogue, play/in_parallel
     examples/               # survey and tune (AI evaluation tools)
-  glide-path-app/           # the glide-path binary: menus, setup, saves; ui/cli and ui/bevy_ui
+  glide-path-app/           # the glide-path binary: menus, setup, saves, flight; ui/cli and ui/bevy_ui
 ```
 
 ---
@@ -510,9 +510,9 @@ each ability stands (`ability_state`). The AI never reads the partner's dice.
 
 ## 6. Front ends
 
-**`glide-path-app`** (the `glide-path` binary; `--ui cli` is the default, `--ui bevy` opens the
-window when built with the default `bevy` feature). The menus, setup and saves are shared; each
-front end lives under `ui/`.
+**`glide-path-app`** (the `glide-path` binary). With the default `bevy` feature it opens the
+window; `--ui cli` runs in the terminal (the default without the feature). The menus, setup and
+saves are shared; each front end lives under `ui/`.
 
 The terminal front end (`ui/cli`):
 
@@ -529,8 +529,33 @@ The terminal front end (`ui/cli`):
   meanwhile, so the Timer doesn't run), and private dice events are not narrated.
   Computer-only games can be watched.
 
-The Bevy front end (`ui/bevy_ui`) only opens a window so far; the menus and the cockpit come
-next (our own art), reusing everything except the drawing.
+Play logic both front ends share (who acts, hot-seat hand-overs, narration, building an
+action step by step) lives in `flight.rs`.
+
+The window (`ui/bevy_ui`, Bevy UI):
+
+- **Screens:** the menus (with a card for the selected scenario), the waiting screen while a
+  game is set up, and the play screen. The play screen shows the drawn cockpit (F2: the text
+  one), what to do now, and the narration. Overlays cover it for the hot-seat hand-over, the
+  game menu (Esc) and saving. After the game, a win or loss card and the after-game menu.
+- **The scene** (`ui/art.rs`, `ui/layout.rs`, `ui/scene/`) is plain Rust, tested without a
+  window.
+  - Art keys name every kind of drawing. A layout gives the anchors of each board: the
+    route, descent, panel, instruments, hand, and modules.
+  - The elements are built from the view and the acting seat's choices. Each has an art
+    key, a text, a look, an anchor, a click and a hover hint.
+  - Every choice is a click on an element or a prompt button. A test plays every scenario
+    and checks that the folded choice list is never the only way.
+- **Drawing** (`draw.rs`): every art key has a code-drawn look (an exhaustive `match`).
+  - A skin (`assets/skin/skin.ron`, `ui/skin.rs`) can replace any key with an image, and
+    any board's anchors with those of a hand-drawn plate when the plate covers the board.
+  - The skin is read from the assets folder, or built into the binary with the
+    `embed-assets` feature.
+- **Motion** (`ui/motion.rs`, `animate.rs`): each new scene is compared with the last one the
+  same pilot saw. The plane slides, the needle turns, dice roll and drop in, and traffic
+  comes and goes. The UI scales with the window.
+- See [gui.md](gui.md) for the details, the skin format and adding a new
+  module.
 
 ---
 
@@ -551,7 +576,7 @@ next (our own art), reusing everything except the drawing.
 | Data | `data/tests.rs` | Every bundled file parses, validates and resolves into a scenario that starts; a table of broken catalogues and broken scenarios is rejected, by bundled-data checks and by `Core::new` alike; every module, route and profile (and extra traffic and a fault selection) is used by some scenario. |
 | Conformance | `glide-path-rules/tests/conformance.rs` | `random_play_saved` and `network_play` with `walked`: every offered action is accepted, games never stall, replays rebuild every view, network clients end with the host's view, no view or event leaks the partner's dice. Golden games: a fixed pilot plays every scenario from a fixed seed and must end the same way. |
 | AI | `glide-path-ai/tests` | Every AI finishes every scenario without a refused action; Steady lands far more often than Random over fixed seeds. `in_parallel` keeps job order and reports panics. |
-| Front end | `glide-path-app` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. |
+| Front end | `glide-path-app` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. The scene: every element sits on an anchor, every choice has a click or a prompt in every scenario, modules and abilities show, layouts do not overlap. Skins: the bundled one is valid and its plates cover every scenario. Motion and the debrief. |
 
 ---
 
@@ -565,7 +590,8 @@ next (our own art), reusing everything except the drawing.
 | `ron` | rules | Data files. |
 | `thiserror` | rules | Error enums. |
 | `clap` (+ derive) | app | The `--ui` argument. |
-| `bevy` | app (optional, default feature) | Graphical front end. |
+| `serde`, `ron` | app | The skin file. |
+| `bevy` | app (optional, default feature) | The window: UI, PNG images, clipboard. |
 
 ---
 
@@ -573,8 +599,10 @@ next (our own art), reusing everything except the drawing.
 
 Done: the engine (in `rust_tabletop`); the full rules with every module and ability; the
 terminal front end with local, hot-seat and network play and saves; the Random and Steady
-computer pilots; a code review and its fixes; scenario balancing against the Steady pilot.
-Next: the GUI. Engine changes Glide Path needs go into `rust_tabletop`, with tests there.
+computer pilots; a code review and its fixes; scenario balancing against the Steady pilot;
+the graphical front end ([gui.md](gui.md)) with a placeholder sample skin.
+Open: hand-drawn art, sound, and whether to move the generic Bevy menu into
+`rust_tabletop`. Engine changes Glide Path needs go into `rust_tabletop`, with tests there.
 
 ---
 

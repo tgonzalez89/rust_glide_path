@@ -111,6 +111,20 @@ const AI_SPEEDS: [(u64, &str); 4] = [
 /// The default TCP port.
 const DEFAULT_PORT: u16 = 47323;
 
+/// The selected scenario, for its card on the setup screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(
+    not(any(feature = "bevy", test)),
+    expect(dead_code, reason = "only the Bevy menus show it")
+)]
+pub(crate) struct Briefing {
+    pub(crate) info: ScenarioInfo,
+    /// The route's name and length in segments.
+    pub(crate) route: Option<(String, usize)>,
+    /// The descent's name and length in steps.
+    pub(crate) descent: Option<(String, usize)>,
+}
+
 /// Everything the menus edit (always valid).
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
@@ -240,6 +254,28 @@ impl Settings {
             return Err("Pick two different abilities (or Random).".to_owned());
         }
         Ok(scenario)
+    }
+
+    /// What the scenario card shows for the selected scenario (`None` if there is no playable
+    /// scenario).
+    #[cfg_attr(
+        not(any(feature = "bevy", test)),
+        expect(dead_code, reason = "only the Bevy menus show it")
+    )]
+    pub(crate) fn briefing(&self) -> Option<Briefing> {
+        let info = self.scenarios.get(self.scenario)?;
+        let scenario = self
+            .catalogue
+            .as_ref()
+            .ok()
+            .and_then(|c| c.scenario(&info.id).ok());
+        Some(Briefing {
+            info: info.clone(),
+            route: scenario
+                .as_ref()
+                .map(|s| (s.route.name.clone(), s.route.segments.len())),
+            descent: scenario.map(|s| (s.descent.name, s.descent.steps.len())),
+        })
     }
 
     /// How many abilities the selected scenario has.
@@ -716,6 +752,22 @@ mod tests {
         };
         assert_eq!(scenario.id, "S04");
         assert_eq!(scenario.chosen, vec![AbilityId::CalmVoice]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_briefing_describes_the_selected_scenario() -> Result<(), String> {
+        let mut settings = GpMenu::new_menu().spec().settings.clone();
+        let briefing = settings.briefing().ok_or("no briefing")?;
+        assert_eq!(briefing.info.id, "S00");
+        assert_eq!(briefing.route, Some(("Yulmere Field".to_owned(), 7)));
+        assert!(
+            briefing
+                .descent
+                .is_some_and(|(name, steps)| name == "Calm" && steps > 0)
+        );
+        settings.scenarios.clear();
+        assert_eq!(settings.briefing(), None);
         Ok(())
     }
 

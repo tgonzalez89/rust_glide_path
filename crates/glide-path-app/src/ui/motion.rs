@@ -1,0 +1,304 @@
+//! What moved between two scenes of the same cockpit, so the drawing can animate it.
+//!
+//! The scene is rebuilt whenever the game changes, so the animations come from comparing the
+//! scene shown before with the new one. The narration is updated in the same rebuild, so
+//! the drawing never runs ahead of it. Plain Rust, tested without a window.
+
+use super::art::{ArtKey, Board};
+use super::layout::Rect;
+use super::scene::{BoardScene, Element, Scene};
+
+/// How an element of the new scene arrives.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Motion {
+    /// It slides in from this offset (the plane advancing).
+    Move { dx: f32, dy: f32 },
+    /// It turns from this angle, in degrees (the tilt needle).
+    Turn { from: f32 },
+    /// It pops in (a die placed, traffic arriving, a light coming on).
+    Appear,
+    /// It tumbles in (dice just rolled).
+    Roll,
+    /// It shrinks away (only for [`Changes::gone`]).
+    #[cfg_attr(
+        not(feature = "bevy"),
+        expect(dead_code, reason = "only the Bevy front end plays motions")
+    )]
+    Vanish,
+}
+
+/// The motions from one scene to the next.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct Changes {
+    /// The motion of element `n` of a board of the new scene.
+    pub(crate) arrive: Vec<(Board, usize, Motion)>,
+    /// Pieces that left (cleared traffic, cleared faults), with where they were.
+    pub(crate) gone: Vec<(Board, Element, Rect)>,
+}
+
+impl Changes {
+    /// The motion of element `index` on `board`, if any.
+    #[cfg_attr(
+        not(feature = "bevy"),
+        expect(dead_code, reason = "only the Bevy front end plays motions")
+    )]
+    pub(crate) fn of(&self, board: Board, index: usize) -> Option<Motion> {
+        self.arrive
+            .iter()
+            .find(|(b, n, _)| *b == board && *n == index)
+            .map(|(_, _, motion)| *motion)
+    }
+
+    /// The pieces that left `board`.
+    pub(crate) fn gone_from(&self, board: Board) -> impl Iterator<Item = (&Element, &Rect)> {
+        self.gone
+            .iter()
+            .filter(move |(b, _, _)| *b == board)
+            .map(|(_, element, rect)| (element, rect))
+    }
+}
+
+/// Pieces that pop in when they show up.
+const fn appears(art: ArtKey) -> bool {
+    matches!(
+        art,
+        ArtKey::Traffic
+            | ArtKey::Light(true)
+            | ArtKey::Fault(Some(_))
+            | ArtKey::Rung(true)
+            | ArtKey::Blocker
+            | ArtKey::Weather(_)
+    )
+}
+
+/// Pieces that shrink away when they leave.
+const fn vanishes(art: ArtKey) -> bool {
+    matches!(art, ArtKey::Traffic | ArtKey::Fault(Some(_)))
+}
+
+/// Whether two elements are the same piece in the same spot.
+fn same(a: &Element, b: &Element) -> bool {
+    a.art == b.art && a.at == b.at && a.label == b.label
+}
+
+/// The dice values in a hand, sorted.
+fn hand_values(board: &BoardScene) -> Vec<u8> {
+    let mut values: Vec<u8> = board
+        .elements
+        .iter()
+        .filter_map(|e| match e.art {
+            ArtKey::Die(_, value) => Some(value),
+            _ => None,
+        })
+        .collect();
+    values.sort_unstable();
+    values
+}
+
+/// Whether every value of `new` was already in `old` (dice were only used up).
+fn used_up(old: &[u8], new: &[u8]) -> bool {
+    let mut left = old.to_vec();
+    new.iter().all(|value| {
+        left.iter()
+            .position(|v| v == value)
+            .map(|at| left.remove(at))
+            .is_some()
+    })
+}
+
+/// What changed from `old` to `new` (two scenes of the same pilot's cockpit).
+pub(crate) fn changes(old: &Scene, new: &Scene) -> Changes {
+    let mut changes = Changes::default();
+    for (before, after) in old.boards().into_iter().zip(new.boards()) {
+        let board = after.layout.board;
+        let rolled = board == Board::Hand && !used_up(&hand_values(before), &hand_values(after));
+        for (index, element) in after.elements.iter().enumerate() {
+            let motion = match element.art {
+                ArtKey::Plane => before
+                    .elements
+                    .iter()
+                    .find(|e| e.art == ArtKey::Plane && e.at != element.at)
+                    .and_then(|e| Some((before.rect(e)?, after.rect(element)?)))
+                    .map(|(from, to)| Motion::Move {
+                        dx: from.x - to.x,
+                        dy: from.y - to.y,
+                    }),
+                ArtKey::Needle => before
+                    .elements
+                    .iter()
+                    .find(|e| e.art == ArtKey::Needle)
+                    .filter(|e| (e.turn - element.turn).abs() > f32::EPSILON)
+                    .map(|e| Motion::Turn { from: e.turn }),
+                ArtKey::Die(..) if board == Board::Hand => rolled.then_some(Motion::Roll),
+                art if (appears(art) || matches!(art, ArtKey::Die(..)))
+                    && !before.elements.iter().any(|e| same(e, element)) =>
+                {
+                    Some(Motion::Appear)
+                }
+                _ => None,
+            };
+            if let Some(motion) = motion {
+                changes.arrive.push((board, index, motion));
+            }
+        }
+        for element in &before.elements {
+            if vanishes(element.art)
+                && !after.elements.iter().any(|e| same(e, element))
+                && let Some(rect) = before.rect(element)
+            {
+                changes.gone.push((board, element.clone(), rect));
+            }
+        }
+    }
+    changes
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use glide_path_rules::{Action, Catalogue, CockpitView, GlidePath, Seat, Step};
+    use tabletop_core::Engine;
+    use tabletop_core::choice::ActionTree;
+
+    use super::*;
+    use crate::ui::art::Anchor;
+    use crate::ui::layout::CodeLayout;
+    use crate::ui::scene::{self, Input};
+
+    fn view(id: &str) -> Result<CockpitView, String> {
+        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
+        let (mut engine, _) = Engine::<GlidePath>::new(scenario, 3).map_err(|e| e.to_string())?;
+        for seat in Seat::ALL {
+            engine
+                .submit(seat, Action::Ready, Duration::ZERO)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(engine.view(Seat::Captain))
+    }
+
+    fn scene_of(view: &CockpitView) -> Scene {
+        let choices = view.options(&[]);
+        let steps: [Step; 0] = [];
+        scene::build(
+            Input {
+                view,
+                choices: &choices,
+                steps: &steps,
+                marked: &[],
+            },
+            &CodeLayout,
+        )
+    }
+
+    fn motions(changes: &Changes, scene: &Scene, art: impl Fn(ArtKey) -> bool) -> Vec<Motion> {
+        changes
+            .arrive
+            .iter()
+            .filter(|(board, index, _)| {
+                scene
+                    .boards()
+                    .iter()
+                    .find(|b| b.layout.board == *board)
+                    .and_then(|b| b.elements.get(*index))
+                    .is_some_and(|e| art(e.art))
+            })
+            .map(|(_, _, motion)| *motion)
+            .collect()
+    }
+
+    #[test]
+    fn nothing_moves_when_nothing_changed() -> Result<(), String> {
+        let view = view("S00")?;
+        let scene = scene_of(&view);
+        assert_eq!(changes(&scene, &scene), Changes::default());
+        Ok(())
+    }
+
+    #[test]
+    fn the_plane_slides_and_the_needle_turns() -> Result<(), String> {
+        let mut view = view("S00")?;
+        let before = scene_of(&view);
+        view.route.current += 1;
+        view.tilt = 1;
+        let after = scene_of(&view);
+        let changes = changes(&before, &after);
+        let plane = motions(&changes, &after, |a| a == ArtKey::Plane);
+        assert!(
+            matches!(plane.as_slice(), [Motion::Move { dy, .. }] if *dy > 0.0),
+            "{plane:?}"
+        );
+        let needle = motions(&changes, &after, |a| a == ArtKey::Needle);
+        assert_eq!(needle, [Motion::Turn { from: 0.0 }]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_placed_die_pops_in_and_using_dice_does_not_roll_the_rest() -> Result<(), String> {
+        let mut view = view("S00")?;
+        let before = scene_of(&view);
+        let die = view.hand.remove(0);
+        let slot = view.panel.slots.first_mut().ok_or("no slot")?;
+        slot.occupant = Some(glide_path_rules::Placed {
+            seat: Seat::Captain,
+            value: die.value,
+            live: true,
+        });
+        let after = scene_of(&view);
+        let changes = changes(&before, &after);
+        assert_eq!(
+            motions(&changes, &after, |a| matches!(a, ArtKey::Die(..))),
+            [Motion::Appear]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn new_dice_roll_in() -> Result<(), String> {
+        let mut view = view("S00")?;
+        let before = scene_of(&view);
+        for die in &mut view.hand {
+            die.value = die.value % 6 + 1;
+        }
+        let after = scene_of(&view);
+        let changes = changes(&before, &after);
+        let rolled = motions(&changes, &after, |a| matches!(a, ArtKey::Die(..)));
+        assert_eq!(rolled.len(), view.hand.len());
+        assert!(rolled.iter().all(|m| *m == Motion::Roll));
+        Ok(())
+    }
+
+    #[test]
+    fn cleared_traffic_shrinks_away_and_new_traffic_pops_in() -> Result<(), String> {
+        let mut view = view("S00")?;
+        let before = scene_of(&view);
+        let busy = view
+            .route
+            .segments
+            .iter()
+            .position(|s| s.traffic > 0)
+            .ok_or("no traffic")?;
+        let quiet = view
+            .route
+            .segments
+            .iter()
+            .position(|s| s.traffic == 0)
+            .ok_or("no quiet segment")?;
+        if let Some(segment) = view.route.segments.get_mut(busy) {
+            segment.traffic = 0;
+        }
+        if let Some(segment) = view.route.segments.get_mut(quiet) {
+            segment.traffic = 1;
+        }
+        let after = scene_of(&view);
+        let changes = changes(&before, &after);
+        let gone: Vec<Anchor> = changes.gone_from(Board::Route).map(|(e, _)| e.at).collect();
+        assert_eq!(gone, [Anchor::SegmentTraffic(busy)]);
+        assert_eq!(
+            motions(&changes, &after, |a| a == ArtKey::Traffic),
+            [Motion::Appear]
+        );
+        Ok(())
+    }
+}

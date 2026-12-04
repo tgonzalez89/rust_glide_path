@@ -2922,6 +2922,8 @@ dependencies = [
  "glide-path-ai",
  "glide-path-rules",
  "rand",
+ "ron",
+ "serde",
  "tabletop-core",
  "tabletop-menu",
  "tabletop-net",
