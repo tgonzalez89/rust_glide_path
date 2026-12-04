@@ -1,34 +1,24 @@
-//! Glide Path in the terminal: fly with a partner at this computer or over the network, or
-//! with a computer pilot.
+//! Terminal front end: menus, setup progress and play as lines of text.
 
-mod menu;
 mod play;
 mod render;
-mod saves;
-mod setup;
 
-use std::process::ExitCode;
 use std::time::Duration;
 
 use tabletop_menu::cli::{InputClosed, Keyboard, run_menu};
 use tabletop_table::ShareInfo;
 
 use crate::menu::{Act, GpMenu, Screen};
-use crate::setup::{Pending, Table};
+use crate::setup::{self, Pending, Table};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::FAILURE
-        }
-    }
+/// Run the terminal front end until the user quits.
+pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
+    Ok(run_menus()?)
 }
 
-fn run() -> std::io::Result<()> {
+fn run_menus() -> std::io::Result<()> {
     let keyboard = Keyboard::spawn();
     let mut menu = GpMenu::new_menu();
     loop {

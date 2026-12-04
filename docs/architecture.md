@@ -39,8 +39,7 @@ Sections 2–3 describe the engine; sections 4–8 describe Glide Path.
 ```mermaid
 flowchart TB
   subgraph gp[rust_glide_path]
-    cli[glide-path-cli<br/>terminal front end]
-    gui[glide-path-gui<br/>next]
+    app[glide-path-app<br/>menus, setup, saves,<br/>terminal and Bevy front ends]
     ai[glide-path-ai<br/>strategies]
     rules[glide-path-rules<br/>impl Game, data]
   end
@@ -53,7 +52,7 @@ flowchart TB
     core[tabletop-core<br/>Game, Engine, Replay, clocks]
     testkit[tabletop-testkit<br/>conformance checks]
   end
-  cli & gui --> table & menu & ai & rules
+  app --> table & menu & ai & rules
   ai --> rules & session
   rules --> core
   table --> net & save & session
@@ -85,7 +84,7 @@ crates/
     tests/                  # conformance and golden games
   glide-path-ai/            # Random and Steady pilots, weights, the AI catalogue, play/in_parallel
     examples/               # survey and tune (AI evaluation tools)
-  glide-path-cli/           # the glide-path binary: menus, setup, terminal front end
+  glide-path-app/           # the glide-path binary: menus, setup, saves; ui/cli and ui/bevy_ui
 ```
 
 ---
@@ -511,7 +510,11 @@ each ability stands (`ability_state`). The AI never reads the partner's dice.
 
 ## 6. Front ends
 
-**`glide-path-cli`** (the `glide-path` binary):
+**`glide-path-app`** (the `glide-path` binary; `--ui cli` is the default, `--ui bevy` opens the
+window when built with the default `bevy` feature). The menus, setup and saves are shared; each
+front end lives under `ui/`.
+
+The terminal front end (`ui/cli`):
 
 - **Menus** with `tabletop-menu`: fly at this computer (scenario, each seat a person or a
   computer pilot, abilities), host a game (seat, port, departure policy, takebacks), join a
@@ -526,9 +529,8 @@ each ability stands (`ability_state`). The AI never reads the partner's dice.
   meanwhile, so the Timer doesn't run), and private dice events are not narrated.
   Computer-only games can be watched.
 
-**`glide-path-gui`** comes next (Bevy, our own art) and reuses everything except the drawing.
-The setup and save code the two front ends share (now in the CLI) moves into a
-`glide-path-app` crate when the GUI work starts.
+The Bevy front end (`ui/bevy_ui`) only opens a window so far; the menus and the cockpit come
+next (our own art), reusing everything except the drawing.
 
 ---
 
@@ -549,7 +551,7 @@ The setup and save code the two front ends share (now in the CLI) moves into a
 | Data | `data/tests.rs` | Every bundled file parses, validates and resolves into a scenario that starts; a table of broken catalogues and broken scenarios is rejected, by bundled-data checks and by `Core::new` alike; every module, route and profile (and extra traffic and a fault selection) is used by some scenario. |
 | Conformance | `glide-path-rules/tests/conformance.rs` | `random_play_saved` and `network_play` with `walked`: every offered action is accepted, games never stall, replays rebuild every view, network clients end with the host's view, no view or event leaks the partner's dice. Golden games: a fixed pilot plays every scenario from a fixed seed and must end the same way. |
 | AI | `glide-path-ai/tests` | Every AI finishes every scenario without a refused action; Steady lands far more often than Random over fixed seeds. `in_parallel` keeps job order and reports panics. |
-| Front end | `glide-path-cli` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. |
+| Front end | `glide-path-app` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. |
 
 ---
 
@@ -558,11 +560,12 @@ The setup and save code the two front ends share (now in the CLI) moves into a
 | Crate | Used by | Why |
 |---|---|---|
 | `tabletop-*` | all | The engine (git dependencies, patched to `../rust_tabletop` during development). |
-| `rand` | rules, ai, cli | Rolling dice with the engine's `GameRng`; AI tie-breaks. |
+| `rand` | rules, ai, app | Rolling dice with the engine's `GameRng`; AI tie-breaks. |
 | `serde` (+ derive) | rules | Saves, replays, network, data files. |
 | `ron` | rules | Data files. |
 | `thiserror` | rules | Error enums. |
-| `bevy` | gui (next) | Graphical front end. |
+| `clap` (+ derive) | app | The `--ui` argument. |
+| `bevy` | app (optional, default feature) | Graphical front end. |
 
 ---
 
@@ -570,9 +573,8 @@ The setup and save code the two front ends share (now in the CLI) moves into a
 
 Done: the engine (in `rust_tabletop`); the full rules with every module and ability; the
 terminal front end with local, hot-seat and network play and saves; the Random and Steady
-computer pilots; a code review and its fixes (see
-[code_review_fixes_plan.md](code_review_fixes_plan.md)). Next: the GUI. Engine changes Glide
-Path needs go into `rust_tabletop`, with tests there.
+computer pilots; a code review and its fixes; scenario balancing against the Steady pilot.
+Next: the GUI. Engine changes Glide Path needs go into `rust_tabletop`, with tests there.
 
 ---
 

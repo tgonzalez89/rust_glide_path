@@ -1,6 +1,6 @@
 [package]
-name = "glide-path-cli"
-description = "Glide Path in the terminal."
+name = "glide-path-app"
+description = "Glide Path, with a terminal and a graphical front end."
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true
@@ -26,6 +26,12 @@ tabletop-save.workspace = true
 tabletop-session.workspace = true
 tabletop-table.workspace = true
 rand.workspace = true
+clap.workspace = true
+bevy = { workspace = true, optional = true }
+
+[features]
+default = ["bevy"]
+bevy = ["dep:bevy"]
 
 [lints]
 workspace = true

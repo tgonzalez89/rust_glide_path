@@ -467,7 +467,7 @@ Unlisted fields are zero/none.
 | S04 | Training Flight | MRB | Calm | Trainee | 1 | |
 | S05 | Mountain Gusts | HLV | Brisk | Crosswind, Late Clearance | 1 | |
 | S06 | Warning Lights | PNT | Brisk | System Faults | 2 | |
-| S07 | Squall Line | HLV | Calm | Fuel | 2 | |
+| S07 | Running on Fumes | HLV | Calm | Fuel | 2 | |
 | S08 | Black Ice | TVL | Calm | Icy Runway | 2 | |
 | S09 | Leaking Tank | KRS | Squall | Fuel Leak, Timer | 1 | |
 | S10 | Ridge Instructor | ODN | Fogbank | Trainee, Crosswind | 0 | |

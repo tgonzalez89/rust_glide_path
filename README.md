@@ -9,10 +9,11 @@ Built on the [rust_tabletop](https://github.com/tgonzalez89/rust_tabletop) engin
 ## Play
 
 ```sh
-cargo run --release -p glide-path-cli
+cargo run --release -p glide-path-app              # terminal
+cargo run --release -p glide-path-app -- --ui bevy  # window (work in progress)
 ```
 
-- 14 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
+- 15 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
   Crosswind, Icy Runway, System Faults, Engine Out and a Timer.
 - Fly at one computer (hot-seat or with a computer pilot), or host and join games over the
   network.

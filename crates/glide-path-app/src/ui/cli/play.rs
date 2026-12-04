@@ -11,7 +11,7 @@ use tabletop_menu::cli::{InputClosed, Keyboard, prompt};
 use tabletop_session::{Ask, Notice, SeatHandle};
 use tabletop_table::{Happening, LEFT_GAME, Model};
 
-use crate::render;
+use super::render;
 use crate::setup::Table;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(50);

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/glide-path-rules", "crates/glide-path-ai", "crates/glide-path-cli"]
+members = ["crates/glide-path-rules", "crates/glide-path-ai", "crates/glide-path-app"]
 
 [workspace.package]
 version = "0.1.0"
@@ -32,6 +32,8 @@ rand = "0.10"
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"
+clap = { version = "4", features = ["derive"] }
+bevy = { version = "0.20", default-features = false, features = ["ui", "system_clipboard"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

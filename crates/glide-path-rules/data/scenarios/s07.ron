@@ -1,6 +1,6 @@
 ScenarioDef(
   id: "S07",
-  name: "Squall Line",
+  name: "Running on Fumes",
   route: "HLV",
   profile: "Calm",
   modules: [Fuel],
