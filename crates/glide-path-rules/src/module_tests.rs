@@ -657,13 +657,13 @@ fn the_view_says_where_a_particular_die_may_go() -> Result<(), RuleError> {
         assert!(!targets.contains(&slot(Attitude, 1)));
         assert_ne!(view.placements_for(die), Vec::new());
     }
-    // Gear 1 takes 1-2: a 4 can't get there with one Focus token; Gear 2 (3-4) takes it as is
-    // or with -1.
+    // Gear 1 takes 1-2: a 4 can't get there with one Focus token; Gear 2 (3-4) takes it as is,
+    // and Focus would change nothing.
     assert_eq!(
         view.focus_choices(DieId(1), slot(Gear, 0)),
         Vec::<i8>::new()
     );
-    assert_eq!(view.focus_choices(DieId(1), slot(Gear, 1)), vec![-1, 0]);
+    assert_eq!(view.focus_choices(DieId(1), slot(Gear, 1)), vec![0]);
     // Every placement of die #1 names die #1, though legal_actions only names die #0.
     assert!(view.placements_for(DieId(1)).iter().all(|a| matches!(
         a,

@@ -12,11 +12,11 @@ pub const GAME_ID: &str = "glide-path";
 /// The rules version. Bump it (and [`NETWORK_ID`]) when a rules change could make old games
 /// play out differently: saves made under other rules are refused, and builds with different
 /// rules can't play together.
-pub const RULES_VERSION: u32 = 2;
+pub const RULES_VERSION: u32 = 3;
 
 /// The identifier sent in the network handshake: the game and its rules version, so only
 /// builds with the same rules connect.
-pub const NETWORK_ID: &str = "glide-path/2";
+pub const NETWORK_ID: &str = "glide-path/3";
 
 mod abilities;
 #[cfg(test)]

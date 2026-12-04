@@ -175,21 +175,24 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
     // means the rules (or the order of the options) changed: check that it was intended, then
     // update the list (the failure message prints the new one).
     let expected: &[(&str, &str)] = &[
-        ("S00", "Lost: collision with traffic (round 4)"),
+        ("S00", "Lost: landed short of the runway (round 6)"),
         ("S01", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S02", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S03", "Lost: out of fuel (round 5)"),
+        ("S02", "Lost: collision with traffic (round 2)"),
+        ("S03", "Lost: out of fuel (round 6)"),
         ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
+        ("S05", "Lost: landed short of the runway (round 6)"),
         ("S06", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S07", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S08", "Lost: landed short of the runway (round 6)"),
-        ("S09", "Lost: Attitude or Thrust was left empty (round 6)"),
+        ("S07", "Lost: out of fuel (round 6)"),
+        ("S08", "Lost: Attitude or Thrust was left empty (round 3)"),
+        ("S09", "Lost: landed short of the runway (round 6)"),
         ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S11", "Lost: collision with traffic (round 6)"),
-        ("S12", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S13", "Lost: Attitude or Thrust was left empty (round 4)"),
-        ("S14", "Lost: Attitude or Thrust was left empty (round 3)"),
+        (
+            "S11",
+            "Lost: off course (tilt outside the heading window) (round 4)",
+        ),
+        ("S12", "Lost: Attitude or Thrust was left empty (round 6)"),
+        ("S13", "Lost: Attitude or Thrust was left empty (round 3)"),
+        ("S14", "Lost: landed short of the runway (round 6)"),
     ];
     let mut actual = Vec::new();
     for scenario in scenarios()? {

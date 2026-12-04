@@ -16,6 +16,16 @@ pub(crate) fn focus_range(tokens: u8) -> RangeInclusive<i8> {
     -tokens..=tokens
 }
 
+/// Whether a die's value still matters once it fits a slot of `station`: on the controls,
+/// Comms (how far it reaches) and Fuel (how much it burns). Elsewhere only the cheapest Focus
+/// that makes a die fit is allowed.
+const fn value_counts(station: StationKind) -> bool {
+    matches!(
+        station,
+        StationKind::Attitude | StationKind::Thrust | StationKind::Comms | StationKind::Fuel
+    )
+}
+
 /// What decides whether a placement is legal.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Placing<'a> {
@@ -62,6 +72,16 @@ impl Placing<'_> {
         }
         let value = focused(die.value, focus, self.focus)?;
         self.fits(seat, value, slot, Source::Die)?;
+        if !value_counts(slot.station) {
+            let cheaper = |f: i8| {
+                focused(die.value, f, self.focus)
+                    .is_ok_and(|v| self.fits(seat, v, slot, Source::Die).is_ok())
+            };
+            let size = focus.unsigned_abs();
+            if focus_range(self.focus).any(|f| f.unsigned_abs() < size && cheaper(f)) {
+                return Err(RuleError::NeedlessFocus);
+            }
+        }
         Ok(value)
     }
 

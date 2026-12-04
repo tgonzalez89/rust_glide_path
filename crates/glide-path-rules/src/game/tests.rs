@@ -420,3 +420,33 @@ fn taking_a_placement_back_restores_both_views() -> Result<(), EngineError<RuleE
     assert_eq!((rewound.view(CPT), rewound.view(FO)), before);
     Ok(())
 }
+
+#[test]
+fn focus_is_offered_only_where_it_changes_something() {
+    let mut state = core(vec![segment(0), segment(0)], 3);
+    state.focus = 2;
+    let mut game = placing(state, &[1, 4], &[3]);
+    let view = game.view(CPT);
+    let (one, four) = (DieId(0), DieId(1));
+    // Fits as it is: no Focus on stations where the value then does nothing.
+    assert_eq!(view.focus_choices(one, slot(Gear, 0)), vec![0]);
+    assert_eq!(view.focus_choices(four, slot(Focus, 0)), vec![0]);
+    // Doesn't fit: only the cheapest Focus that makes it fit (3-4 from a 1).
+    assert_eq!(view.focus_choices(one, slot(Gear, 1)), vec![2]);
+    // The value counts on the controls and Comms: every legal adjustment.
+    assert_eq!(
+        view.focus_choices(four, slot(Attitude, 0)),
+        vec![-2, -1, 0, 1, 2]
+    );
+    assert_eq!(view.focus_choices(one, slot(Comms, 0)), vec![0, 1, 2]);
+    // The engine refuses needless Focus too.
+    let needless = Action::PlaceDie {
+        die: one,
+        slot: slot(Gear, 0),
+        focus: 1,
+    };
+    assert_eq!(
+        act(&mut game, CPT, needless).err(),
+        Some(RuleError::NeedlessFocus)
+    );
+}

@@ -51,6 +51,9 @@ pub enum RuleError {
     /// Focus would take the die below 1 or above 6.
     #[error("Focus cannot take a die below 1 or above 6")]
     FocusOutOfRange,
+    /// Focus that changes nothing: the die fits the slot with fewer tokens.
+    #[error("the die fits there with less Focus")]
+    NeedlessFocus,
     /// The slot's rung is already completed.
     #[error("{0} is already completed")]
     Completed(SlotId),
