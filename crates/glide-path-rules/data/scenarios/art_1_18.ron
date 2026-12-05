@@ -1,0 +1,9 @@
+// Source: approach_1_18.png header.
+ScenarioDef(
+  id: "ART-S1-18",
+  name: "Budapest Liszt Ferenc (BUD, 1-18)",
+  tier: Challenging,
+  route: "ART-R1-18",
+  profile: "Calm",
+  modules: [Wind],
+)

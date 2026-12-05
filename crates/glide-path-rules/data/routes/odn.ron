@@ -2,7 +2,6 @@
 RouteDef(
   id: "ODN",
   name: "Odenmark Ridge",
-  tier: Expert,
   segments: [
     (),
     (traffic: 1, heading: Some([-2, -1])),

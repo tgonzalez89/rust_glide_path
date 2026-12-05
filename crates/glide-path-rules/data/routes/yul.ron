@@ -2,7 +2,6 @@
 RouteDef(
   id: "YUL",
   name: "Yulmere Field",
-  tier: Routine,
   segments: [
     (),
     (),

@@ -2,7 +2,6 @@
 RouteDef(
   id: "TVL",
   name: "Tarnvale Field",
-  tier: Challenging,
   segments: [
     (),
     (traffic: 1),

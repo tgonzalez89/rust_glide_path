@@ -1,0 +1,10 @@
+// Source: approach_2_10.png header.
+ScenarioDef(
+  id: "ART-S2-10",
+  name: "Keflavík (KEF, 2-10)",
+  tier: Challenging,
+  route: "ART-R2-10",
+  profile: "Calm",
+  modules: [IcyRunway],
+  abilities: 1,
+)

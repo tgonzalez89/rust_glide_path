@@ -26,7 +26,7 @@ pub struct Scenario {
     pub id: String,
     /// Name shown to players.
     pub name: String,
-    /// Difficulty label (the route's).
+    /// Difficulty label for this scenario.
     pub tier: Tier,
     /// The route, with setup traffic placed.
     pub route: Route,
@@ -222,6 +222,28 @@ const SCENARIOS: &[(&str, &str)] = &[
     ),
 ];
 
+// Each artwork has one route and one scenario with the same source-sheet identifier.
+macro_rules! artwork_catalogue {
+    ($($id:literal),+ $(,)?) => {
+        const ART_ROUTES: &[(&str, &str)] = &[
+            $((concat!("routes/art_", $id, ".ron"),
+               include_str!(concat!("../../data/routes/art_", $id, ".ron")))),+
+        ];
+        const ART_SCENARIOS: &[(&str, &str)] = &[
+            $((concat!("scenarios/art_", $id, ".ron"),
+               include_str!(concat!("../../data/scenarios/art_", $id, ".ron")))),+
+        ];
+    };
+}
+
+artwork_catalogue!(
+    "1_01", "1_02", "1_03", "1_04", "1_05", "1_06", "1_07", "1_08", "1_09", "1_10", "1_11", "1_12",
+    "1_13", "1_14", "1_15", "1_16", "1_17", "1_18", "1_19", "1_20", "1_21", "2_01", "2_02", "2_03",
+    "2_04", "2_05", "2_06", "2_07", "2_08", "2_09", "2_10", "2_11", "2_12", "2_13", "2_14", "2_15",
+    "2_16", "2_17", "2_18", "2_19", "2_20", "3_01", "3_02", "3_03", "3_04", "3_05", "3_06", "3_07",
+    "3_08", "3_09", "3_10", "3_11", "3_12", "3_13", "3_14",
+);
+
 /// Every route, profile and scenario, checked.
 #[derive(Debug, Clone)]
 pub struct Catalogue {
@@ -238,7 +260,11 @@ impl Catalogue {
     ///
     /// Returns an error if a file does not parse or a definition is invalid.
     pub fn bundled() -> Result<Self, DataError> {
-        Self::new(parse(ROUTES)?, parse(PROFILES)?, parse(SCENARIOS)?)
+        let mut routes = parse(ROUTES)?;
+        routes.extend(parse(ART_ROUTES)?);
+        let mut scenarios = parse(SCENARIOS)?;
+        scenarios.extend(parse(ART_SCENARIOS)?);
+        Self::new(routes, parse(PROFILES)?, scenarios)
     }
 
     /// A catalogue of these definitions, checked against the default [`Tuning`].
@@ -269,7 +295,7 @@ impl Catalogue {
             .map(|def| ScenarioInfo {
                 id: def.id.clone(),
                 name: def.name.clone(),
-                tier: self.route(&def.route).map_or(Tier::Routine, |r| r.tier),
+                tier: def.tier,
                 modules: def.modules.clone(),
                 wind_reverse: def.wind_reverse,
                 abilities: def.abilities,
@@ -310,10 +336,11 @@ impl Catalogue {
         Ok(Scenario {
             id: def.id.clone(),
             name: def.name.clone(),
-            tier: route.tier,
+            tier: def.tier,
             route: Route {
                 id: route.id.clone(),
                 name: route.name.clone(),
+                traffic_marker: route.traffic_marker,
                 segments,
                 current: 0,
             },

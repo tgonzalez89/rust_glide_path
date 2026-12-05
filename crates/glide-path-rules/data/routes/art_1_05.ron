@@ -1,0 +1,15 @@
+// Source: approach_1_05.png. Spaces are start first.
+RouteDef(
+  id: "ART-R1-05",
+  name: "Kuala Lumpur (KUL, 1-05)",
+  segments: [
+    (traffic_dice: 3),
+    (heading: Some([0, 1])),
+    (traffic: 1, traffic_dice: 1),
+    (heading: Some([-2])),
+    (traffic: 1, heading: Some([-1, 0])),
+    (traffic: 1, traffic_dice: 1, heading: Some([0, 1])),
+    (traffic: 1, heading: Some([1, 2])),
+    (traffic: 1),
+  ],
+)

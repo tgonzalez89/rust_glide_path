@@ -1,0 +1,10 @@
+// Source: approach_1_03.png header.
+ScenarioDef(
+  id: "ART-S1-03",
+  name: "Kuala Lumpur (KUL, 1-03)",
+  tier: Challenging,
+  route: "ART-R1-03",
+  profile: "Calm",
+  modules: [Fuel],
+  abilities: 1,
+)

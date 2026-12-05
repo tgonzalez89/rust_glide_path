@@ -668,6 +668,33 @@ fn stuck_gear_reveals_only_blue_faults_and_replays() -> Result<(), Box<dyn std::
 }
 
 #[test]
+fn multiple_fault_events_reveal_multiple_tokens_and_replay()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut scenario = with(plain_with_fault(3, 3), &[ModuleTag::SystemFaults]);
+    scenario
+        .route
+        .segments
+        .first_mut()
+        .ok_or("missing starting segment")?
+        .events
+        .extend([RouteEvent::Fault, RouteEvent::Fault]);
+    let (mut engine, _) = Engine::<GlidePath>::new(scenario, 7).map_err(EngineError::Rules)?;
+    engine.submit(CPT, Action::Ready, Duration::ZERO)?;
+    let events = engine.submit(FO, Action::Ready, Duration::ZERO)?;
+    let revealed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event.event {
+            Event::FaultRevealed { fault } => Some(fault),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(revealed.len(), 2);
+    assert_ne!(revealed.first(), revealed.last());
+    assert_eq!(engine.replay().run()?.view(CPT), engine.view(CPT));
+    Ok(())
+}
+
+#[test]
 fn engines_out_land_with_no_speed() -> Result<(), RuleError> {
     let scenario = with(plain(2, 2), &[ModuleTag::EngineOut]);
     let mut game = flying(&scenario, &[3, 1, 1], &[3, 1, 1])?;

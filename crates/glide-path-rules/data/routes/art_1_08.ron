@@ -1,0 +1,14 @@
+// Source: approach_1_08.png. Spaces are start first.
+RouteDef(
+  id: "ART-R1-08",
+  name: "LaGuardia (LGA, 1-08)",
+  segments: [
+    (heading: Some([0, 1, 2])),
+    (),
+    (traffic_dice: 1, heading: Some([1, 2])),
+    (),
+    (traffic: 1, traffic_dice: 1, heading: Some([-2, -1])),
+    (traffic: 1),
+    (),
+  ],
+)

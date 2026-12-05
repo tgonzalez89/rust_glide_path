@@ -1,0 +1,10 @@
+// Source: approach_2_02.png header.
+ScenarioDef(
+  id: "ART-S2-02",
+  name: "Hartsfield-Jackson (ATL, 2-02)",
+  tier: Challenging,
+  route: "ART-R2-02",
+  profile: "Calm",
+  modules: [FuelLeak],
+  abilities: 1,
+)

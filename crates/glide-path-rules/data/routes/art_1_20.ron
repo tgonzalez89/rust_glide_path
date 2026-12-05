@@ -1,0 +1,13 @@
+// Source: approach_1_20.png. Spaces are start first.
+RouteDef(
+  id: "ART-R1-20",
+  name: "Guglielmo Marconi (BLQ, 1-20)",
+  segments: [
+    (traffic: 1, traffic_dice: 3),
+    (traffic: 1, heading: Some([0])),
+    (traffic: 2),
+    (traffic: 1, heading: Some([0])),
+    (traffic: 1),
+    (traffic: 2),
+  ],
+)

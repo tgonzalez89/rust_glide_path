@@ -1,0 +1,9 @@
+// Source: approach_2_01.png header.
+ScenarioDef(
+  id: "ART-S2-01",
+  name: "Hartsfield-Jackson (ATL, 2-01)",
+  tier: Routine,
+  route: "ART-R2-01",
+  profile: "Calm",
+  modules: [Trainee],
+)

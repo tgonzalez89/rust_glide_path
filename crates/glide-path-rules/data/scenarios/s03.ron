@@ -1,6 +1,7 @@
 ScenarioDef(
   id: "S03",
   name: "Fuel Watch",
+  tier: Routine,
   route: "RVK",
   profile: "Calm",
   modules: [Fuel],

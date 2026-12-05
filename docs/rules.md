@@ -206,7 +206,7 @@ Each round has three phases.
    - **Traffic dice:** for each traffic die icon, roll the Traffic die and add one traffic token
      to segment `current + (roll − 1)`, clamped to the runway. Skip if supply is empty. Only the
      *current* segment's icons count; segments flown through earlier do not.
-   - **Fault:** reveal one hidden Fault token (if any remain).
+   - **Fault:** reveal one hidden Fault token for each Fault symbol (while any remain).
 4. **Roll:** each player rolls their dice secretly (some modules change how many dice are rolled).
 
 ### 5.2 Phase 2 — Placement
@@ -408,7 +408,8 @@ Each module is described as: **Setup**, **Rules**, **Engine** (where it plugs in
   | F5 | CPT Comms | FO die, value 5 |
   | F6 | FO Comms | CPT die, value 6 |
 
-- **Rules:** when a `Fault` event triggers (§5.1), reveal one random hidden token. While active,
+- **Rules:** for each `Fault` event on the current space (§5.1), reveal one random hidden token,
+  while any remain. While active,
   the targeted spaces cannot be used. A player may place a die matching the token's
   seat and value onto the token: the token is removed, and the die is out of play for the rest of
   the round with no other effect. Active faults do not prevent winning.
@@ -466,55 +467,61 @@ Segments are listed **from start (index 0) to runway**. Notation per segment:
 `traffic` / `+Nd` traffic dice / `H[...]` heading window (allowed tilts) / `!F` fault / `!S` radio silence.
 Unlisted fields are zero/none.
 
-**YUL — Yulmere Field (Routine, 7 segments)**
+**YUL — Yulmere Field (7 segments)**
 `0` · `0` · `1` · `2` · `1` · `3` · `2 (runway)`
 
-**RVK — Ravenkirk Field (Routine, 7 segments)**
+**RVK — Ravenkirk Field (7 segments)**
 `0` · `0` · `1` · `0` · `1` · `0` · `2 (runway)`
 
-**MRB — Marbella Coast (Routine, 8 segments)**
+**MRB — Marbella Coast (8 segments)**
 `+1d` · `1` · `0` · `2` · `1 +1d` · `0` · `2` · `1 (runway)`
 
-**HLV — Highvale Pass (Challenging, 7 segments)**
+**HLV — Highvale Pass (7 segments)**
 `0` · `1 H[-2..0]` · `0` · `0 H[-1..1]` · `2` · `1 H[0..2]` · `1 (runway)`
 
-**PNT — Port Nantes (Challenging, 8 segments)**
+**PNT — Port Nantes (8 segments)**
 `+2d` · `1` · `1 +1d` · `0` · `2 !F` · `1` · `0 +1d` · `1 (runway)`
 
-**TVL — Tarnvale Field (Challenging, 7 segments)**
+**TVL — Tarnvale Field (7 segments)**
 `0` · `1` · `0` · `1` · `0` · `1` · `1 (runway)`
 
-**KRS — Kestrel Sound (Expert, 6 segments)**
+**KRS — Kestrel Sound (6 segments)**
 `+2d` · `1 H[-1..0]` · `1` · `1 H[0..1]` · `0 !S` · `2 (runway)`
 
-**ODN — Odenmark Ridge (Expert, 9 segments)**
+**ODN — Odenmark Ridge (9 segments)**
 `0` · `1 H[-2..-1]` · `0 !F` · `1 +1d` · `0 H[-1..1]` · `2` · `0 H[1..2]` · `1` · `1 (runway)`
 
-**SLT — Saltmere International (Legendary, 7 segments)**
+**SLT — Saltmere International (7 segments)**
 `+1d` · `1` · `0 H[-1..1]` · `0` · `1 H[0]` · `1` · `2 (runway)`
 
-**GLC — Glacier Strip (Legendary, 7 segments)**
+**GLC — Glacier Strip (7 segments)**
 `+2d` · `0 H[-1..0]` · `1` · `0 H[0..1] !S` · `1 +1d` · `0 H[0]` · `1 (runway)`
 
 ### 9.4 Scenarios (original sample set)
 
-| ID | Name | Route | Profile | Modules / rules | Abilities | Extra setup |
-|---|---|---|---|---|---|---|
-| S00 | First Flight | YUL | Calm | — | 0 | Tutorial: traffic only. |
-| S01 | Rough Air | RVK | Turbulent | — | 0 | |
-| S02 | Coastal Approach | MRB | Calm | — | 1 | |
-| S03 | Fuel Watch | RVK | Calm | Fuel | 2 | |
-| S04 | Training Flight | MRB | Calm | Trainee | 1 | |
-| S05 | Mountain Gusts | HLV | Brisk | Wind, Late Clearance | 1 | |
-| S06 | Warning Lights | PNT | Brisk | System Faults | 2 | |
-| S07 | Running on Fumes | HLV | Calm | Fuel | 2 | |
-| S08 | Black Ice | TVL | Calm | Icy Runway | 2 | |
-| S09 | Leaking Tank | KRS | Squall | Fuel Leak, Timer, Radio Silence | 1 | |
-| S10 | Ridge Instructor | ODN | Fogbank | Trainee, Wind, System Faults | 0 | |
-| S11 | Dead Stick | HLV | Calm | Engine Out, Icy Runway | 2 | |
-| S12 | Jammed Wheels | ODN | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
-| S13 | Holding Over Saltmere | SLT | Tempest | Fuel, Timer | 2 | |
-| S14 | Glacier Checkride | GLC | Calm | Wind (reversed), Icy Runway, Trainee, Radio Silence | 2 | |
+The original 15 scenarios below coexist with 55 scenarios transcribed from the approach artwork.
+Artwork-derived route and scenario IDs include their source sheet and column, for example
+`ART-R3-01` and `ART-S3-01`. NZIR's penguin marker is recorded on the route; its display is
+deferred to the artwork presentation phase.
+Difficulty is assigned to each scenario, so scenarios sharing a route may have different tiers.
+
+| ID | Name | Tier | Route | Profile | Modules / rules | Abilities | Extra setup |
+|---|---|---|---|---|---|---|---|
+| S00 | First Flight | Routine | YUL | Calm | — | 0 | Tutorial: traffic only. |
+| S01 | Rough Air | Routine | RVK | Turbulent | — | 0 | |
+| S02 | Coastal Approach | Routine | MRB | Calm | — | 1 | |
+| S03 | Fuel Watch | Routine | RVK | Calm | Fuel | 2 | |
+| S04 | Training Flight | Routine | MRB | Calm | Trainee | 1 | |
+| S05 | Mountain Gusts | Challenging | HLV | Brisk | Wind, Late Clearance | 1 | |
+| S06 | Warning Lights | Challenging | PNT | Brisk | System Faults | 2 | |
+| S07 | Running on Fumes | Challenging | HLV | Calm | Fuel | 2 | |
+| S08 | Black Ice | Challenging | TVL | Calm | Icy Runway | 2 | |
+| S09 | Leaking Tank | Expert | KRS | Squall | Fuel Leak, Timer, Radio Silence | 1 | |
+| S10 | Ridge Instructor | Expert | ODN | Fogbank | Trainee, Wind, System Faults | 0 | |
+| S11 | Dead Stick | Challenging | HLV | Calm | Engine Out, Icy Runway | 2 | |
+| S12 | Jammed Wheels | Expert | ODN | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
+| S13 | Holding Over Saltmere | Legendary | SLT | Tempest | Fuel, Timer | 2 | |
+| S14 | Glacier Checkride | Legendary | GLC | Calm | Wind (reversed), Icy Runway, Trainee, Radio Silence | 2 | |
 
 Every module, route and profile is used by at least one scenario, as is extra traffic (data tests
 check this). Abilities are dealt

@@ -29,7 +29,7 @@ cargo build --release -p glide-path-app --features embed-assets
 Without it, the program looks for `assets` next to itself (or in `GLIDE_PATH_ASSETS`) and draws
 in code if there is none.
 
-- 15 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
+- 70 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
   Crosswind, Icy Runway, System Faults, Engine Out and a Timer.
 - Fly at one computer (hot-seat or with a computer pilot), or host and join games over the
   network.

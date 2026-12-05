@@ -1,0 +1,10 @@
+// Source: approach_1_08.png header.
+ScenarioDef(
+  id: "ART-S1-08",
+  name: "LaGuardia (LGA, 1-08)",
+  tier: Legendary,
+  route: "ART-R1-08",
+  profile: "Brisk",
+  modules: [Fuel, IcyRunway],
+  abilities: 1,
+)

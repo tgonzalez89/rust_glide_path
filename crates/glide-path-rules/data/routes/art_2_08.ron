@@ -1,0 +1,15 @@
+// Source: approach_2_08.png. Spaces are start first.
+RouteDef(
+  id: "ART-R2-08",
+  name: "Gardermoen (OSL, 2-08)",
+  segments: [
+    (traffic_dice: 2),
+    (),
+    (traffic: 1),
+    (traffic_dice: 1),
+    (traffic: 1),
+    (traffic: 1),
+    (traffic: 1),
+    (),
+  ],
+)

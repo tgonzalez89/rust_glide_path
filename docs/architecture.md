@@ -454,6 +454,9 @@ validates them and resolves a scenario into a `Scenario`. The checks that need n
 `Scenario::validate()` (with `Tuning::validate()`); `Core::new` runs them too, so a scenario from
 a save or a host is held to the same rules as bundled data:
 
+Difficulty tiers are required on scenario definitions, not routes: scenarios sharing a route can
+have different difficulty labels.
+
 - IDs are unique per kind (`DataError::Duplicate { kind, id }`) and every reference exists;
   routes and profiles have at least two entries; extra traffic lands on the route.
 - Heading windows are non-empty and within ±`max_tilt`; traffic never exceeds the token supply.
@@ -474,11 +477,16 @@ A test loads every bundled file, so invalid data fails the tests. Balance values
 max tilt, fuel, Wind ring values, icy rungs, timer, …) are `Tuning` fields with defaults, checked
 for bounds (dice per seat, tilt, dial values, rung faces, timer).
 
+The artwork-derived scenarios and routes use matching sheet-and-column IDs (`ART-S3-01` and
+`ART-R3-01`, for example). A route also records whether its traffic markers are airplanes or
+penguins; rendering the penguin artwork is deferred to the track presentation phase.
+
 ```ron
 // data/scenarios/s08.ron
 ScenarioDef(
   id: "S08",
   name: "Black Ice",
+  tier: Challenging,
   route: "TVL",
   profile: "Calm",
   modules: [IcyRunway],

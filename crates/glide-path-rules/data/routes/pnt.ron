@@ -2,7 +2,6 @@
 RouteDef(
   id: "PNT",
   name: "Port Nantes",
-  tier: Challenging,
   segments: [
     (traffic_dice: 2),
     (traffic: 1),

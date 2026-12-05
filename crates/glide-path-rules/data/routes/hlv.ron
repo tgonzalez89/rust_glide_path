@@ -2,7 +2,6 @@
 RouteDef(
   id: "HLV",
   name: "Highvale Pass",
-  tier: Challenging,
   segments: [
     (),
     (traffic: 1, heading: Some([-2, -1, 0])),

@@ -1,0 +1,15 @@
+// Source: approach_1_16.png. Spaces are start first.
+RouteDef(
+  id: "ART-R1-16",
+  name: "Ice Runway (NZIR, 1-16)",
+  segments: [
+    (traffic_dice: 2),
+    (traffic: 1),
+    (heading: Some([-1, 0])),
+    (),
+    (heading: Some([1, 2])),
+    (),
+    (heading: Some([-1, 0])),
+    (),
+  ],
+)

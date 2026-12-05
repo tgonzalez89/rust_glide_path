@@ -60,6 +60,16 @@ impl Segment {
     }
 }
 
+/// The artwork used for traffic on an approach route.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TrafficMarker {
+    /// The standard airplane marker.
+    #[default]
+    Airplane,
+    /// The penguin marker used on some routes.
+    Penguin,
+}
+
 /// The approach route: segments from the start to the runway (the last one).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
@@ -67,6 +77,9 @@ pub struct Route {
     pub id: String,
     /// Name shown to players.
     pub name: String,
+    /// The route's traffic marker artwork.
+    #[serde(default)]
+    pub traffic_marker: TrafficMarker,
     /// The segments, start first, runway last.
     pub segments: Vec<Segment>,
     /// Where the plane is.

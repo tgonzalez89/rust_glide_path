@@ -7,7 +7,7 @@ fn route(id: &str, segments: Vec<SegmentDef>) -> RouteDef {
     RouteDef {
         id: id.to_owned(),
         name: id.to_owned(),
-        tier: Tier::Routine,
+        traffic_marker: crate::flight::TrafficMarker::Airplane,
         segments,
     }
 }
@@ -31,6 +31,7 @@ fn scenario(id: &str, route: &str, profile: &str) -> ScenarioDef {
     ScenarioDef {
         id: id.to_owned(),
         name: id.to_owned(),
+        tier: Tier::Routine,
         route: route.to_owned(),
         profile: profile.to_owned(),
         modules: Vec::new(),
@@ -57,7 +58,131 @@ fn bundled_data_loads_and_every_scenario_resolves() -> Result<(), DataError> {
     }
     let ids: Vec<String> = catalogue.scenarios().into_iter().map(|s| s.id).collect();
     let expected: Vec<String> = (0..=14).map(|n| format!("S{n:02}")).collect();
-    assert_eq!(ids, expected);
+    assert_eq!(ids.get(..expected.len()), Some(expected.as_slice()));
+    assert_eq!(ids.len(), expected.len() + 55);
+    Ok(())
+}
+
+#[test]
+fn scenarios_sharing_a_route_can_have_different_difficulties() -> Result<(), DataError> {
+    let easy = scenario("easy", "R", "P");
+    let mut hard = scenario("hard", "R", "P");
+    hard.tier = Tier::Legendary;
+    hard.abilities = 1;
+    let catalogue = Catalogue::new(
+        vec![route("R", plain())],
+        vec![profile("P", 2)],
+        vec![easy, hard],
+    )?;
+    let easy = catalogue.scenario("easy")?;
+    let hard = catalogue.scenario("hard")?;
+    assert_eq!(easy.route, hard.route);
+    assert_eq!((easy.tier, hard.tier), (Tier::Routine, Tier::Legendary));
+    let tiers: Vec<_> = catalogue.scenarios().iter().map(|info| info.tier).collect();
+    assert_eq!(tiers, [Tier::Routine, Tier::Legendary]);
+    Ok(())
+}
+
+#[test]
+fn scenario_definitions_require_a_difficulty() {
+    let missing = r#"(id: "S", name: "Scenario", route: "R", profile: "P")"#;
+    assert!(ron::from_str::<ScenarioDef>(missing).is_err());
+}
+
+/// Record each space in the same runway-to-start order used by the source artwork.
+fn artwork_space(segment: &Segment) -> String {
+    use crate::flight::RouteEvent;
+
+    let faults = segment
+        .events
+        .iter()
+        .filter(|event| **event == RouteEvent::Fault)
+        .count();
+    let silence = segment
+        .events
+        .iter()
+        .filter(|event| **event == RouteEvent::RadioSilence)
+        .count();
+    let heading = segment.heading.as_ref().map_or_else(
+        || "-".to_owned(),
+        |allowed| {
+            (-2..=2)
+                .map(|tilt| if allowed.contains(&tilt) { 'o' } else { 'X' })
+                .collect()
+        },
+    );
+    format!(
+        "{}{}{}{}:{heading}",
+        segment.traffic, segment.traffic_dice, faults, silence
+    )
+}
+
+#[test]
+fn artwork_scenarios_match_the_transcribed_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let catalogue = Catalogue::bundled()?;
+    let reference = include_str!("../../tests/fixtures/approach-tracks.txt");
+    let mut count = 0;
+    for line in reference.lines().filter(|line| !line.starts_with('#')) {
+        let fields: Vec<_> = line.split('|').collect();
+        let [
+            asset,
+            airport,
+            tier,
+            profile,
+            abilities,
+            modules,
+            headwind,
+            marker,
+            spaces,
+        ] = fields.as_slice()
+        else {
+            return Err(format!("invalid reference: {line}").into());
+        };
+        let variant = asset.replace('_', "-");
+        let scenario = catalogue.scenario(&format!("ART-S{variant}"))?;
+        assert_eq!(scenario.route.id, format!("ART-R{variant}"));
+        assert!(
+            scenario
+                .route
+                .name
+                .contains(&format!("({airport}, {variant})"))
+        );
+        assert_eq!(format!("{:?}", scenario.tier), *tier, "{asset}");
+        assert_eq!(scenario.descent.id, *profile, "{asset}");
+        assert_eq!(scenario.abilities.to_string(), *abilities, "{asset}");
+        assert_eq!(scenario.wind_reverse.to_string(), *headwind, "{asset}");
+        assert_eq!(
+            format!("{:?}", scenario.route.traffic_marker),
+            *marker,
+            "{asset}"
+        );
+        let actual_modules = scenario
+            .modules
+            .iter()
+            .map(|module| format!("{module:?}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(actual_modules, *modules, "{asset}");
+        if scenario.modules.contains(&ModuleTag::LateClearance) {
+            let core = crate::state::Core::new(&scenario)?;
+            assert_eq!(
+                core.descent.step().map(|step| step.altitude),
+                Some(5000),
+                "{asset}"
+            );
+        }
+        let actual_spaces = scenario
+            .route
+            .segments
+            .iter()
+            .rev()
+            .map(artwork_space)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(actual_spaces, *spaces, "{asset}");
+        count += 1;
+    }
+    assert_eq!(count, 55);
     Ok(())
 }
 
@@ -575,7 +700,8 @@ fn route_events_and_modules_require_each_other() -> Result<(), DataError> {
 
 #[test]
 fn scenarios_reject_removed_fault_selection() -> Result<(), Box<dyn std::error::Error>> {
-    let definition = r#"(id: "X", name: "X", route: "R", profile: "P", faults: [F1])"#;
+    let definition =
+        r#"(id: "X", name: "X", tier: Routine, route: "R", profile: "P", faults: [F1])"#;
     assert!(ron::from_str::<ScenarioDef>(definition).is_err());
     let scenario = Catalogue::bundled()?.scenario("S12")?;
     let encoded = ron::to_string(&scenario)?;
@@ -586,7 +712,8 @@ fn scenarios_reject_removed_fault_selection() -> Result<(), Box<dyn std::error::
 
 #[test]
 fn wind_orientation_is_configurable() -> Result<(), Box<dyn std::error::Error>> {
-    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [Wind])"#;
+    let source =
+        r#"(id: "X", name: "X", tier: Routine, route: "R", profile: "P", modules: [Wind])"#;
     let mut definition: ScenarioDef = ron::from_str(source)?;
     assert!(!definition.wind_reverse);
     definition.wind_reverse = true;
@@ -619,13 +746,13 @@ fn wind_orientation_is_configurable() -> Result<(), Box<dyn std::error::Error>> 
 
 #[test]
 fn late_clearance_offset_is_configurable() -> Result<(), Box<dyn std::error::Error>> {
-    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [LateClearance])"#;
+    let source = r#"(id: "X", name: "X", tier: Routine, route: "R", profile: "P", modules: [LateClearance])"#;
     let scenario: ScenarioDef = ron::from_str(source)?;
     assert_eq!(scenario.modules, [ModuleTag::LateClearance]);
     assert_eq!(scenario.late_clearance_offset, 1);
     let serialized = ron::to_string(&scenario)?;
     assert_eq!(ron::from_str::<ScenarioDef>(&serialized)?, scenario);
-    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [LateClearance], late_clearance_offset: 3)"#;
+    let source = r#"(id: "X", name: "X", tier: Routine, route: "R", profile: "P", modules: [LateClearance], late_clearance_offset: 3)"#;
     let scenario: ScenarioDef = ron::from_str(source)?;
     let catalogue = Catalogue::new(
         vec![route("R", plain())],

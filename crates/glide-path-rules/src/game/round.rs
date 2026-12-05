@@ -70,7 +70,10 @@ impl GlidePath {
             };
             fx.emit(Event::TrafficRolled { roll, segment });
         }
-        if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
+        let faults = here.as_ref().map_or(0, |s| {
+            s.events.iter().filter(|e| **e == RouteEvent::Fault).count()
+        });
+        for _ in 0..faults {
             core.reveal_fault(fx);
         }
         self.roll(fx);

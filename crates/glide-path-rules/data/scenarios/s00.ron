@@ -2,6 +2,7 @@
 ScenarioDef(
   id: "S00",
   name: "First Flight",
+  tier: Routine,
   route: "YUL",
   profile: "Calm",
 )

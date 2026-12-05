@@ -1,0 +1,13 @@
+// Source: approach_2_12.png. Spaces are start first.
+RouteDef(
+  id: "ART-R2-12",
+  name: "Heathrow (LHR, 2-12)",
+  segments: [
+    (traffic_dice: 1),
+    (traffic: 1),
+    (traffic: 1, traffic_dice: 1),
+    (traffic: 2),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 2),
+  ],
+)

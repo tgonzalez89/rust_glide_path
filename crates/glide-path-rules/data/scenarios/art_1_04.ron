@@ -1,0 +1,10 @@
+// Source: approach_1_04.png header.
+ScenarioDef(
+  id: "ART-S1-04",
+  name: "Toncontín (TGU, 1-04)",
+  tier: Expert,
+  route: "ART-R1-04",
+  profile: "Brisk",
+  modules: [Fuel, Wind],
+  abilities: 2,
+)

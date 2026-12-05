@@ -2,7 +2,6 @@
 RouteDef(
   id: "GLC",
   name: "Glacier Strip",
-  tier: Legendary,
   segments: [
     (traffic_dice: 2),
     (heading: Some([-1, 0])),

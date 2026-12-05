@@ -1,6 +1,7 @@
 ScenarioDef(
   id: "S09",
   name: "Leaking Tank",
+  tier: Expert,
   route: "KRS",
   profile: "Squall",
   modules: [FuelLeak, Timer, RadioSilence],

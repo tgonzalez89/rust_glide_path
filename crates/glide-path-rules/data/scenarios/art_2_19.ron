@@ -1,0 +1,10 @@
+// Source: approach_2_19.png header.
+ScenarioDef(
+  id: "ART-S2-19",
+  name: "Ice Runway (NZIR, 2-19)",
+  tier: Legendary,
+  route: "ART-R2-19",
+  profile: "Brisk",
+  modules: [Wind, IcyRunway, Fuel, Trainee],
+  wind_reverse: true,
+)

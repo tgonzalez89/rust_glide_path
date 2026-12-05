@@ -1,6 +1,7 @@
 ScenarioDef(
   id: "S12",
   name: "Jammed Wheels",
+  tier: Expert,
   route: "ODN",
   profile: "Turbulent",
   modules: [StuckGear, SystemFaults],

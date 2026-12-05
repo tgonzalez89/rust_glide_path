@@ -1,6 +1,7 @@
 ScenarioDef(
   id: "S14",
   name: "Glacier Checkride",
+  tier: Legendary,
   route: "GLC",
   profile: "Calm",
   modules: [Wind, IcyRunway, Trainee, RadioSilence],

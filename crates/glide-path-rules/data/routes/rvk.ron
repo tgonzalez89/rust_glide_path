@@ -2,7 +2,6 @@
 RouteDef(
   id: "RVK",
   name: "Ravenkirk Field",
-  tier: Routine,
   segments: [
     (),
     (),

@@ -1,0 +1,10 @@
+// Source: approach_1_15.png header.
+ScenarioDef(
+  id: "ART-S1-15",
+  name: "Lajes Açores (TER, 1-15)",
+  tier: Legendary,
+  route: "ART-R1-15",
+  profile: "Brisk",
+  modules: [IcyRunway],
+  abilities: 1,
+)

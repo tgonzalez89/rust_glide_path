@@ -1,0 +1,9 @@
+// Source: approach_3_04.png header.
+ScenarioDef(
+  id: "ART-S3-04",
+  name: "Beijing Capital (PEK, 3-04)",
+  tier: Routine,
+  route: "ART-R3-04",
+  profile: "Fogbank",
+  abilities: 1,
+)

@@ -1,0 +1,10 @@
+// Source: approach_3_03.png header.
+ScenarioDef(
+  id: "ART-S3-03",
+  name: "Beijing Capital (PEK, 3-03)",
+  tier: Expert,
+  route: "ART-R3-03",
+  profile: "Squall",
+  modules: [Wind],
+  abilities: 1,
+)

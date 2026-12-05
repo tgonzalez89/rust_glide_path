@@ -1,0 +1,10 @@
+// Source: approach_3_01.png header.
+ScenarioDef(
+  id: "ART-S3-01",
+  name: "Boryspil (KBP, 3-01)",
+  tier: Legendary,
+  route: "ART-R3-01",
+  profile: "Brisk",
+  modules: [SystemFaults, RadioSilence],
+  abilities: 2,
+)

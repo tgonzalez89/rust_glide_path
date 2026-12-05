@@ -1,0 +1,15 @@
+// Source: approach_3_09.png. Spaces are start first.
+RouteDef(
+  id: "ART-R3-09",
+  name: "Kingsford Smith (SYD, 3-09)",
+  segments: [
+    (traffic_dice: 4, events: [Fault, Fault]),
+    (heading: Some([1, 2]), events: [Fault]),
+    (events: [Fault]),
+    (traffic: 1, heading: Some([1, 2])),
+    (traffic: 1, events: [Fault]),
+    (traffic: 1, heading: Some([1, 2]), events: [Fault]),
+    (traffic: 1, events: [Fault]),
+    (traffic: 1),
+  ],
+)

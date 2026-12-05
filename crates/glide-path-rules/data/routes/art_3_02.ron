@@ -1,0 +1,15 @@
+// Source: approach_3_02.png. Spaces are start first.
+RouteDef(
+  id: "ART-R3-02",
+  name: "Boryspil (KBP, 3-02)",
+  segments: [
+    (traffic_dice: 3),
+    (traffic: 1),
+    (traffic_dice: 1),
+    (traffic: 2, traffic_dice: 1, heading: Some([0, 1])),
+    (traffic: 1),
+    (traffic: 1, traffic_dice: 1, heading: Some([-1, 0]), events: [RadioSilence]),
+    (traffic: 1, events: [RadioSilence]),
+    (traffic: 1, events: [RadioSilence]),
+  ],
+)

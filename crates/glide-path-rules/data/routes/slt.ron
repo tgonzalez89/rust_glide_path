@@ -2,7 +2,6 @@
 RouteDef(
   id: "SLT",
   name: "Saltmere International",
-  tier: Legendary,
   segments: [
     (traffic_dice: 1),
     (traffic: 1),

@@ -1,6 +1,7 @@
 ScenarioDef(
   id: "S08",
   name: "Black Ice",
+  tier: Challenging,
   route: "TVL",
   profile: "Calm",
   modules: [IcyRunway],

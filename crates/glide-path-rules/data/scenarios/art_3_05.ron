@@ -1,0 +1,10 @@
+// Source: approach_3_05.png header.
+ScenarioDef(
+  id: "ART-S3-05",
+  name: "Madrid (MAD, 3-05)",
+  tier: Legendary,
+  route: "ART-R3-05",
+  profile: "Brisk",
+  modules: [LateClearance, Fuel, Timer],
+  abilities: 1,
+)

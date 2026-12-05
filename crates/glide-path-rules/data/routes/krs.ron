@@ -2,7 +2,6 @@
 RouteDef(
   id: "KRS",
   name: "Kestrel Sound",
-  tier: Expert,
   segments: [
     (traffic_dice: 2),
     (traffic: 1, heading: Some([-1, 0])),

@@ -169,31 +169,213 @@ fn careful(game: &GlidePath, seat: Seat, rng: &mut GameRng) -> Option<Action> {
     pool.get(rng.random_range(0..pool.len())).cloned()
 }
 
+// One careful game per scenario: how it ends and the round it reached.
+const EXPECTED_GAMES: &[(&str, &str)] = &[
+    ("S00", "Lost: landed short of the runway (round 6)"),
+    ("S01", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("S02", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("S03", "Lost: out of fuel (round 5)"),
+    ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
+    ("S06", "Lost: landed short of the runway (round 6)"),
+    ("S07", "Lost: out of fuel (round 5)"),
+    ("S08", "Lost: landed short of the runway (round 6)"),
+    ("S09", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
+    (
+        "S11",
+        "Lost: off course (tilt outside the heading window) (round 4)",
+    ),
+    ("S12", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("S13", "Lost: out of fuel (round 6)"),
+    ("S14", "Lost: Attitude or Thrust was left empty (round 4)"),
+    ("ART-S1-01", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S1-02",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-03",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-04",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S1-05",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-06",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-07",
+        "Lost: Attitude or Thrust was left empty (round 1)",
+    ),
+    (
+        "ART-S1-08",
+        "Lost: Attitude or Thrust was left empty (round 4)",
+    ),
+    ("ART-S1-09", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S1-10",
+        "Lost: Attitude or Thrust was left empty (round 6)",
+    ),
+    (
+        "ART-S1-11",
+        "Lost: Attitude or Thrust was left empty (round 6)",
+    ),
+    (
+        "ART-S1-12",
+        "Lost: Attitude or Thrust was left empty (round 1)",
+    ),
+    ("ART-S1-13", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S1-14",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-15",
+        "Lost: off course (tilt outside the heading window) (round 1)",
+    ),
+    ("ART-S1-16", "Lost: out of fuel (round 5)"),
+    (
+        "ART-S1-17",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S1-18",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S1-19",
+        "Lost: Attitude or Thrust was left empty (round 4)",
+    ),
+    (
+        "ART-S1-20",
+        "Lost: Attitude or Thrust was left empty (round 1)",
+    ),
+    (
+        "ART-S1-21",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    ("ART-S2-01", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S2-02",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S2-03",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S2-04",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S2-05",
+        "Lost: Attitude or Thrust was left empty (round 1)",
+    ),
+    (
+        "ART-S2-06",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S2-07",
+        "Lost: Attitude or Thrust was left empty (round 1)",
+    ),
+    (
+        "ART-S2-08",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S2-09",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S2-10",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S2-11",
+        "Lost: Attitude or Thrust was left empty (round 2)",
+    ),
+    (
+        "ART-S2-12",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    ("ART-S2-13", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S2-14",
+        "Lost: Attitude or Thrust was left empty (round 4)",
+    ),
+    ("ART-S2-15", "Lost: landed short of the runway (round 6)"),
+    ("ART-S2-16", "Lost: landed short of the runway (round 6)"),
+    (
+        "ART-S2-17",
+        "Lost: off course (tilt outside the heading window) (round 2)",
+    ),
+    (
+        "ART-S2-18",
+        "Lost: off course (tilt outside the heading window) (round 2)",
+    ),
+    ("ART-S2-19", "Lost: out of fuel (round 5)"),
+    (
+        "ART-S2-20",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S3-01",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    ("ART-S3-02", "Lost: landed short of the runway (round 6)"),
+    ("ART-S3-03", "Lost: collision with traffic (round 1)"),
+    (
+        "ART-S3-04",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S3-05",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    (
+        "ART-S3-06",
+        "Lost: Attitude or Thrust was left empty (round 4)",
+    ),
+    (
+        "ART-S3-07",
+        "Lost: off course (tilt outside the heading window) (round 1)",
+    ),
+    (
+        "ART-S3-08",
+        "Lost: off course (tilt outside the heading window) (round 5)",
+    ),
+    (
+        "ART-S3-09",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+    ("ART-S3-10", "Lost: collision with traffic (round 3)"),
+    ("ART-S3-11", "Lost: collision with traffic (round 5)"),
+    (
+        "ART-S3-12",
+        "Lost: Attitude or Thrust was left empty (round 5)",
+    ),
+    (
+        "ART-S3-13",
+        "Lost: off course (tilt outside the heading window) (round 1)",
+    ),
+    (
+        "ART-S3-14",
+        "Lost: Attitude or Thrust was left empty (round 3)",
+    ),
+];
+
 #[test]
 fn golden_games_end_the_same_way() -> Result<(), Failure> {
-    // One careful game per scenario: how it ends and the round it reached. A change here
-    // means the rules (or the order of the options) changed: check that it was intended, then
-    // update the list (the failure message prints the new one).
-    let expected: &[(&str, &str)] = &[
-        ("S00", "Lost: landed short of the runway (round 6)"),
-        ("S01", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S02", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S03", "Lost: out of fuel (round 5)"),
-        ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
-        ("S06", "Lost: landed short of the runway (round 6)"),
-        ("S07", "Lost: out of fuel (round 5)"),
-        ("S08", "Lost: landed short of the runway (round 6)"),
-        ("S09", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
-        (
-            "S11",
-            "Lost: off course (tilt outside the heading window) (round 4)",
-        ),
-        ("S12", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S13", "Lost: out of fuel (round 6)"),
-        ("S14", "Lost: Attitude or Thrust was left empty (round 4)"),
-    ];
+    // A changed result needs a rules-version review before updating the expected list.
+    let expected = EXPECTED_GAMES;
     let mut actual = Vec::new();
     for scenario in scenarios()? {
         let fail = |why: String| Failure(format!("{}: {why}", scenario.id));

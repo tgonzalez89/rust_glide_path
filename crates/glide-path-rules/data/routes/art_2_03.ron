@@ -1,0 +1,14 @@
+// Source: approach_2_03.png. Spaces are start first.
+RouteDef(
+  id: "ART-R2-03",
+  name: "Galeão (GIG, 2-03)",
+  segments: [
+    (traffic_dice: 2),
+    (),
+    (traffic: 2),
+    (traffic: 1, traffic_dice: 1),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 3),
+    (traffic: 1),
+  ],
+)

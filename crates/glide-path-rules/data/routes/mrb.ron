@@ -2,7 +2,6 @@
 RouteDef(
   id: "MRB",
   name: "Marbella Coast",
-  tier: Routine,
   segments: [
     (traffic_dice: 1),
     (traffic: 1),

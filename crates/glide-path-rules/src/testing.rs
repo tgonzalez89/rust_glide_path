@@ -41,6 +41,7 @@ pub(crate) fn scenario(segments: Vec<Segment>, steps: usize) -> Scenario {
         route: Route {
             id: "T".to_owned(),
             name: "Test".to_owned(),
+            traffic_marker: crate::flight::TrafficMarker::Airplane,
             segments,
             current: 0,
         },

@@ -1,0 +1,10 @@
+// Source: approach_3_09.png header.
+ScenarioDef(
+  id: "ART-S3-09",
+  name: "Kingsford Smith (SYD, 3-09)",
+  tier: Expert,
+  route: "ART-R3-09",
+  profile: "Squall",
+  modules: [SystemFaults],
+  abilities: 2,
+)

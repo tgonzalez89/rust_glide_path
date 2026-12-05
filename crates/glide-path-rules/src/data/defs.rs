@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::flight::{RouteEvent, Segment, Weather};
+use crate::flight::{RouteEvent, Segment, TrafficMarker, Weather};
 use crate::types::Seat;
 
 /// A difficulty label.
@@ -59,8 +59,9 @@ pub struct RouteDef {
     pub id: String,
     /// Name shown to players.
     pub name: String,
-    /// Difficulty label.
-    pub tier: Tier,
+    /// The artwork used for traffic on this route.
+    #[serde(default)]
+    pub traffic_marker: TrafficMarker,
     /// Segments from the start; the last is the runway.
     pub segments: Vec<SegmentDef>,
 }
@@ -139,6 +140,8 @@ pub struct ScenarioDef {
     pub id: String,
     /// Name shown to players.
     pub name: String,
+    /// Difficulty label for this scenario.
+    pub tier: Tier,
     /// The route's id.
     pub route: String,
     /// The descent profile's id.

@@ -1,0 +1,14 @@
+// Source: approach_2_17.png. Spaces are start first.
+RouteDef(
+  id: "ART-R2-17",
+  name: "Lajes Açores (TER, 2-17)",
+  segments: [
+    (traffic_dice: 3, heading: Some([-2, -1])),
+    (heading: Some([0, 1, 2])),
+    (heading: Some([-2, -1])),
+    (heading: Some([1, 2])),
+    (traffic: 1, heading: Some([-2, -1, 0])),
+    (traffic: 1, heading: Some([1, 2])),
+    (traffic: 1),
+  ],
+)
