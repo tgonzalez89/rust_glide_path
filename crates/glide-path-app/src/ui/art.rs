@@ -8,16 +8,22 @@
 //! Every [`ModuleTag`] and [`AbilityId`] has a key ([`ArtKey::Module`], [`ArtKey::Ability`]),
 //! so a new module or ability needs a drawing before it compiles.
 
-use glide_path_rules::{AbilityId, FaultId, ModuleTag, Seat, SlotId, StationKind, Weather};
+use glide_path_rules::{
+    AbilityId, FaultId, ModuleTag, RouteEvent, Seat, SlotId, StationKind, Weather,
+};
 use serde::Deserialize;
 
 /// The boards the cockpit is made of.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 pub(crate) enum Board {
+    /// Combined control panel and instruments.
+    Main,
     /// The stations and their slots.
     Panel,
     /// The approach route: segments, traffic, the plane, the runway.
     Route,
+    /// Compact overview of the whole approach route.
+    RouteOverview,
     /// The descent profile: altitude steps, weather, retry tokens.
     Descent,
     /// The pilot's unplaced dice.
@@ -26,6 +32,18 @@ pub(crate) enum Board {
     Instruments,
     /// The module widgets, rule badges and ability cards.
     Modules,
+    /// Artwork for the fuel track.
+    Fuel,
+    /// Artwork for the combined trainee board.
+    Trainee,
+    /// Artwork for the icy brake track.
+    Icy,
+    /// Artwork for the vertical fault board.
+    Faults,
+    /// Artwork for the wind ring.
+    Wind,
+    /// The main board's two track openings.
+    TrackFrame,
 }
 
 /// Where a speed falls against the drag thresholds.
@@ -74,6 +92,8 @@ pub(crate) enum ArtKey {
     Station(StationKind),
     /// An empty slot, coloured by who may use it (`None`: either pilot).
     Slot(Option<Seat>),
+    /// A die space over the combined control-panel artwork.
+    MainSlot(Option<Seat>),
     // Pieces: what moves or changes.
     /// A pilot's die showing a value.
     Die(Seat, u8),
@@ -83,14 +103,22 @@ pub(crate) enum ArtKey {
     Traffic,
     /// A traffic die printed on a segment (rolled when the plane arrives).
     TrafficDie,
+    /// An extra Traffic die placed on the panel.
+    TrafficFace(u8),
     /// A heading limit printed on a segment.
     Heading,
+    /// An event printed on a route segment.
+    RouteEvent(RouteEvent),
     /// A retry token.
     Retry,
     /// A blocker marker on a slot.
     Blocker,
     /// A slot's light, on or off.
     Light(bool),
+    /// A lamp on the combined board.
+    MainLight(bool),
+    /// The movable switch beside a control-panel light.
+    Switch,
     /// A weather badge on a descent step.
     Weather(Weather),
     /// Who places first in a round.
@@ -99,6 +127,18 @@ pub(crate) enum ArtKey {
     TiltDial,
     /// The tilt dial's horizon bar (turned by the tilt).
     Needle,
+    /// The aircraft-shaped attitude indicator.
+    Axis,
+    /// The low and high aerodynamic markers.
+    DragMarker(Seat),
+    /// The current brake marker.
+    BrakeMarker,
+    /// Marker on the fuel track.
+    FuelMarker,
+    /// Fuel leak marker on the blocked die space.
+    FuelLeakMarker,
+    /// Rotating aircraft on the wind ring.
+    WindPlane,
     /// One speed on the speed scale.
     SpeedCell(Zone),
     /// A focus token.
@@ -113,7 +153,7 @@ pub(crate) enum ArtKey {
     /// One unit of the fuel gauge.
     FuelCell,
     /// A trainee token with its value.
-    TraineeToken,
+    TraineeToken(u8),
     /// A position of the wind dial.
     WindCell,
     /// A rung of the icy ladder, completed or not.
@@ -122,6 +162,10 @@ pub(crate) enum ArtKey {
     Fault(Option<FaultId>),
     /// An ability card.
     Ability(AbilityId),
+    /// Title over an ability card.
+    CardTitle,
+    /// Description over an ability card.
+    CardDescription,
 }
 
 /// A named spot on a board.
@@ -129,14 +173,22 @@ pub(crate) enum ArtKey {
 pub(crate) enum Anchor {
     /// The whole board.
     Board,
+    /// The current approach space in the main board.
+    ApproachWindow,
+    /// The current altitude space in the main board.
+    DescentWindow,
     /// A route segment (from the start; the last is the runway).
     Segment(usize),
     /// Where a segment's traffic shows.
     SegmentTraffic(usize),
+    /// A single traffic token on a segment.
+    SegmentTrafficPiece(usize, usize),
     /// Where a segment's printed traffic dice show.
     SegmentDice(usize),
     /// Where a segment's heading limit shows.
     SegmentHeading(usize),
+    /// Route event number `k` on a segment.
+    SegmentEvent(usize, usize),
     /// Where the plane sits on a segment.
     PlaneSpot(usize),
     /// A descent step (from the top; the last is the ground).
@@ -153,12 +205,24 @@ pub(crate) enum Anchor {
     Slot(SlotId),
     /// A slot's light.
     SlotLight(SlotId),
+    /// The switch in its off or on position.
+    SlotSwitch(SlotId, bool),
     /// Die number `n` in the hand.
     HandDie(usize),
     /// The tilt dial.
     TiltDial,
     /// The tilt dial's horizon bar.
     TiltNeedle,
+    /// The aircraft-shaped attitude indicator.
+    Axis,
+    /// Live aerodynamic and brake markers.
+    LowMarker,
+    HighMarker,
+    BrakeMarker,
+    /// Marker on the fuel track.
+    FuelMarker,
+    /// Aircraft on the wind ring.
+    WindPlane,
     /// Speed `n` on the speed scale.
     SpeedCell(u8),
     /// Focus token spot `n`.
@@ -177,6 +241,12 @@ pub(crate) enum Anchor {
     Badge(usize),
     /// Ability card `n`.
     Card(usize),
+    /// Title on ability card `n`.
+    CardTitle(usize),
+    /// Description on ability card `n`.
+    CardDescription(usize),
+    /// The die offered on ability card `n`.
+    CardDie(usize),
 }
 
 /// A module's name, short, for titles, badges and scenario cards.
@@ -185,10 +255,10 @@ pub(crate) const fn module_name(tag: ModuleTag) -> &'static str {
         ModuleTag::Fuel => "Fuel",
         ModuleTag::FuelLeak => "Fuel leak",
         ModuleTag::Trainee => "Trainee",
-        ModuleTag::Crosswind => "Crosswind",
-        ModuleTag::Headwind => "Headwind",
+        ModuleTag::Wind => "Wind",
         ModuleTag::IcyRunway => "Icy runway",
         ModuleTag::SystemFaults => "System faults",
+        ModuleTag::RadioSilence => "Radio silence",
         ModuleTag::Timer => "Timer",
         ModuleTag::StuckGear => "Stuck gear",
         ModuleTag::EngineOut => "Engines out",
@@ -202,10 +272,10 @@ pub(crate) const MODULES: [ModuleTag; 11] = [
     ModuleTag::Fuel,
     ModuleTag::FuelLeak,
     ModuleTag::Trainee,
-    ModuleTag::Crosswind,
-    ModuleTag::Headwind,
+    ModuleTag::Wind,
     ModuleTag::IcyRunway,
     ModuleTag::SystemFaults,
+    ModuleTag::RadioSilence,
     ModuleTag::Timer,
     ModuleTag::StuckGear,
     ModuleTag::EngineOut,
@@ -225,46 +295,75 @@ impl ArtKey {
             Self::Plane,
             Self::Traffic,
             Self::TrafficDie,
+            Self::CardTitle,
+            Self::CardDescription,
+            Self::TrafficFace(1),
+            Self::TrafficFace(2),
+            Self::TrafficFace(3),
+            Self::TrafficFace(4),
+            Self::TrafficFace(5),
+            Self::TrafficFace(6),
             Self::Heading,
+            Self::RouteEvent(RouteEvent::Fault),
+            Self::RouteEvent(RouteEvent::RadioSilence),
             Self::Retry,
             Self::Blocker,
             Self::Light(false),
             Self::Light(true),
+            Self::MainLight(false),
+            Self::MainLight(true),
+            Self::Switch,
             Self::Weather(Weather::Turbulence),
             Self::Weather(Weather::LowVisibility),
             Self::TiltDial,
             Self::Needle,
+            Self::Axis,
+            Self::BrakeMarker,
+            Self::FuelMarker,
+            Self::FuelLeakMarker,
+            Self::WindPlane,
             Self::SpeedCell(Zone::Slow),
             Self::SpeedCell(Zone::Steady),
             Self::SpeedCell(Zone::Fast),
             Self::Focus,
             Self::Readout,
             Self::FuelCell,
-            Self::TraineeToken,
             Self::WindCell,
             Self::Rung(false),
             Self::Rung(true),
             Self::Fault(None),
             Self::Slot(None),
+            Self::MainSlot(None),
         ];
         keys.extend(
             [
+                Board::Main,
                 Board::Panel,
                 Board::Route,
+                Board::RouteOverview,
                 Board::Descent,
                 Board::Hand,
                 Board::Instruments,
                 Board::Modules,
+                Board::Fuel,
+                Board::Trainee,
+                Board::Icy,
+                Board::Faults,
+                Board::Wind,
+                Board::TrackFrame,
             ]
             .map(Self::Plate),
         );
         keys.extend(STATIONS.map(Self::Station));
         for seat in Seat::ALL {
             keys.push(Self::Slot(Some(seat)));
+            keys.push(Self::MainSlot(Some(seat)));
+            keys.push(Self::DragMarker(seat));
             keys.push(Self::First(seat));
             keys.extend((1..=6).map(|value| Self::Die(seat, value)));
         }
         keys.extend(MODULES.map(Self::Module));
+        keys.extend((1..=6).map(Self::TraineeToken));
         keys.extend(MODULES.map(Self::Badge));
         keys.extend(FaultId::ALL.map(|f| Self::Fault(Some(f))));
         keys.extend(AbilityId::ALL.map(Self::Ability));

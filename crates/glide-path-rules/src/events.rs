@@ -35,6 +35,13 @@ pub enum Event {
         /// Where a token was added (`None` if the supply was empty).
         segment: Option<usize>,
     },
+    /// Synchronisation rolled the extra Traffic die.
+    SynchronisationRolled {
+        /// The rolled value.
+        value: u8,
+    },
+    /// No legal space was available for the extra Traffic die.
+    SynchronisationDiscarded,
     /// A pilot rolled their dice (only they see this).
     DiceRolled {
         /// Who.
@@ -164,7 +171,7 @@ pub enum Event {
         /// Fuel now.
         level: i16,
     },
-    /// The Crosswind dial turned.
+    /// The Wind ring turned.
     DialTurned {
         /// Its position.
         position: usize,
@@ -185,11 +192,6 @@ pub enum Event {
         /// Its value.
         value: u8,
     },
-    /// A pilot set a die aside for the round (Engine Out).
-    SetAside {
-        /// Who.
-        seat: Seat,
-    },
     /// A pilot took a die from the reserve (Low Visibility).
     ReserveDrawn {
         /// Who.
@@ -197,7 +199,7 @@ pub enum Event {
     },
     /// Placement time ran out; unplaced dice are ignored (Timer).
     TimeUp,
-    /// No die left in either hand fits any slot; they are ignored and the round ends.
+    /// No more dice can be placed; the rest are ignored and the round ends.
     NoPlacement,
     /// The special abilities in play.
     AbilitiesDealt {
@@ -211,7 +213,7 @@ pub enum Event {
         /// Which.
         ability: AbilityId,
     },
-    /// An armed ability took effect (Steady Hands, Feathered Throttle).
+    /// An automatic ability took effect.
     AbilityApplied {
         /// Which.
         ability: AbilityId,
@@ -223,22 +225,19 @@ pub enum Event {
         /// The die, with its new value.
         die: Die,
     },
-    /// A pilot may react out of turn (Cross-Check, Calm Voice).
+    /// A pilot received a new value through Working Together (private to that pilot).
+    DieExchanged {
+        /// Whose die changed.
+        seat: Seat,
+        /// The die with its new value.
+        die: Die,
+    },
+    /// An ability requires another choice.
     WindowOpened {
         /// The ability that allows it.
         ability: AbilityId,
         /// Who may react.
         seats: Vec<Seat>,
-    },
-    /// A pilot declined to react.
-    Passed {
-        /// Who.
-        seat: Seat,
-    },
-    /// A fault was cancelled as it was revealed (Calm Voice).
-    FaultCancelled {
-        /// Which.
-        fault: FaultId,
     },
     /// A pilot left the game.
     Left {
@@ -257,11 +256,14 @@ impl Event {
         match self {
             Self::DiceRolled { seat, .. }
             | Self::Rerolled { seat, .. }
-            | Self::DieTurned { seat, .. } => Some(*seat),
+            | Self::DieTurned { seat, .. }
+            | Self::DieExchanged { seat, .. } => Some(*seat),
             Self::BriefingStarted { .. }
             | Self::Ready { .. }
             | Self::RetryCollected
             | Self::TrafficRolled { .. }
+            | Self::SynchronisationRolled { .. }
+            | Self::SynchronisationDiscarded
             | Self::RoundStarted { .. }
             | Self::RetrySpent { .. }
             | Self::RerollCount { .. }
@@ -284,7 +286,6 @@ impl Event {
             | Self::DialTurned { .. }
             | Self::RungCompleted { .. }
             | Self::TokenPlaced { .. }
-            | Self::SetAside { .. }
             | Self::ReserveDrawn { .. }
             | Self::TimeUp
             | Self::NoPlacement
@@ -292,8 +293,6 @@ impl Event {
             | Self::AbilityUsed { .. }
             | Self::AbilityApplied { .. }
             | Self::WindowOpened { .. }
-            | Self::Passed { .. }
-            | Self::FaultCancelled { .. }
             | Self::Left { .. }
             | Self::GameOver(_) => None,
         }
@@ -323,6 +322,10 @@ impl fmt::Display for Event {
                 segment: None,
             } => {
                 write!(f, "Traffic die: {roll}, but no traffic tokens are left")
+            }
+            Self::SynchronisationRolled { value } => write!(f, "Synchronisation rolled {value}"),
+            Self::SynchronisationDiscarded => {
+                f.write_str("Synchronisation: no legal space for the Traffic die")
             }
             Self::DiceRolled { seat, dice } => write!(f, "{seat} rolled {}", faces(dice)),
             Self::RoundStarted { round, first } => {
@@ -376,17 +379,15 @@ impl fmt::Display for Event {
             | Self::DialTurned { .. }
             | Self::RungCompleted { .. }
             | Self::TokenPlaced { .. }
-            | Self::FaultCancelled { .. }
             | Self::AbilitiesDealt { .. }
             | Self::AbilityUsed { .. }
             | Self::AbilityApplied { .. }
             | Self::DieTurned { .. }
-            | Self::WindowOpened { .. }
-            | Self::Passed { .. } => self.fmt_modules_and_abilities(f),
-            Self::SetAside { seat } => write!(f, "{seat} set a die aside"),
+            | Self::DieExchanged { .. }
+            | Self::WindowOpened { .. } => self.fmt_modules_and_abilities(f),
             Self::ReserveDrawn { seat } => write!(f, "{seat} took a die from the reserve"),
             Self::TimeUp => f.write_str("Time is up: unplaced dice are ignored"),
-            Self::NoPlacement => f.write_str("No die left fits anywhere: they are ignored"),
+            Self::NoPlacement => f.write_str("No more dice can be placed: the rest are ignored"),
             Self::Left { seat } => write!(f, "{seat} left the cockpit"),
             Self::GameOver(outcome) => write!(f, "{outcome}"),
         }
@@ -407,6 +408,7 @@ impl Event {
                 )
             }
             Self::Disabled { slot } => write!(f, "{slot} is disabled by a fault: no effect"),
+            Self::FuelChanged { level } if *level < 0 => f.write_str("Fuel X"),
             Self::FuelChanged { level } => write!(f, "Fuel {level}"),
             Self::DialTurned { position, modifier } => {
                 write!(f, "Wind dial at {position}: speed {modifier:+}")
@@ -432,12 +434,13 @@ impl Event {
             Self::DieTurned { seat, die } => {
                 write!(f, "{seat} turned a die to {}", die.value)
             }
+            Self::DieExchanged { seat, die } => {
+                write!(f, "{seat} exchanged a die and received {}", die.value)
+            }
             Self::WindowOpened { ability, seats } => {
                 let seats: Vec<String> = seats.iter().map(ToString::to_string).collect();
                 write!(f, "{ability}: {} may react", seats.join(" or "))
             }
-            Self::Passed { seat } => write!(f, "{seat} passed"),
-            Self::FaultCancelled { fault } => write!(f, "Fault {} cancelled", fault.name()),
             _ => Ok(()),
         }
     }

@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::abilities::AbilityId;
 use crate::flight::{AltitudeStep, Descent, Route, Segment};
-use crate::modules::FaultId;
 use crate::tuning::Tuning;
 
 pub use defs::{
@@ -21,6 +20,7 @@ pub use defs::{
 
 /// A playable scenario: the game's configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Scenario {
     /// Short identifier.
     pub id: String,
@@ -35,15 +35,18 @@ pub struct Scenario {
     /// Active modules.
     #[serde(default)]
     pub modules: Vec<ModuleTag>,
+    /// Turn the Wind ring over for headwind.
+    #[serde(default)]
+    pub wind_reverse: bool,
+    /// Steps skipped by Late Clearance; defaults to one.
+    #[serde(default = "defs::default_late_clearance_offset")]
+    pub late_clearance_offset: usize,
     /// How many special abilities are in play.
     #[serde(default)]
     pub abilities: u8,
     /// Abilities picked for this game (the rest of `abilities` is dealt at random).
     #[serde(default)]
     pub chosen: Vec<AbilityId>,
-    /// The fault tokens in play (System Faults; empty: all six).
-    #[serde(default)]
-    pub faults: Vec<FaultId>,
     /// Balance values.
     pub tuning: Tuning,
 }
@@ -59,6 +62,8 @@ pub struct ScenarioInfo {
     pub tier: Tier,
     /// Active modules.
     pub modules: Vec<ModuleTag>,
+    /// Whether the Wind ring is reversed.
+    pub wind_reverse: bool,
     /// How many special abilities are in play.
     pub abilities: u8,
     /// Why it cannot be played yet, if it cannot.
@@ -266,6 +271,7 @@ impl Catalogue {
                 name: def.name.clone(),
                 tier: self.route(&def.route).map_or(Tier::Routine, |r| r.tier),
                 modules: def.modules.clone(),
+                wind_reverse: def.wind_reverse,
                 abilities: def.abilities,
                 unsupported: self.scenario(&def.id).err().map(|e| e.to_string()),
             })
@@ -327,9 +333,10 @@ impl Catalogue {
                 current: 0,
             },
             modules: def.modules.clone(),
+            wind_reverse: def.wind_reverse,
+            late_clearance_offset: def.late_clearance_offset,
             abilities: def.abilities,
             chosen: Vec::new(),
-            faults: def.faults.clone(),
             tuning: self.tuning.clone(),
         })
     }

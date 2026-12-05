@@ -3,7 +3,6 @@
 use serde::{Deserialize, Serialize};
 
 use crate::abilities::{AbilityId, AbilityUse};
-use crate::modules::FaultId;
 use crate::outcome::Outcome;
 use crate::types::{DieId, Seat, SlotId};
 
@@ -15,19 +14,21 @@ pub enum Phase {
         /// Pilots who are ready.
         ready: Vec<Seat>,
     },
-    /// Engine Out: each pilot sets one die aside for the round.
-    SetAside {
-        /// Who places first once both have.
-        next: Seat,
-        /// Pilots who did.
-        done: Vec<Seat>,
-    },
     /// Pilots take turns placing dice.
     Placement {
         /// Whose turn it is.
         active: Seat,
         /// The active pilot already spent a Retry token this turn.
         retried: bool,
+    },
+    /// No die currently fits; pilots may use an ability or decline.
+    Stalled {
+        /// Preferred turn order if an ability makes placement possible.
+        order: [Seat; 2],
+        /// Whether the first pilot already spent a Retry.
+        retried: bool,
+        /// Pilots who declined.
+        passed: Vec<Seat>,
     },
     /// A pilot may react out of turn (an ability allows it).
     Window {
@@ -48,29 +49,86 @@ pub enum Phase {
 }
 
 /// A chance to react out of turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Window {
-    /// Cross-Check: after `by` placed on Gear or Flaps, the partner may place a die on Comms.
-    CrossCheck {
-        /// Who placed on Gear or Flaps; their turn goes on afterwards.
+    /// The co-pilot must place the newly rolled Traffic die.
+    Synchronisation {
+        /// Whose turn follows this placement.
         by: Seat,
+        /// The rolled Traffic value.
+        value: u8,
     },
-    /// Calm Voice: either pilot may cancel the fault just revealed.
-    CalmVoice {
-        /// The fault.
-        fault: FaultId,
-        /// Who places first this round.
-        first: Seat,
+    /// The other pilot must select a die to exchange.
+    WorkingTogether {
+        /// The pilot who offered a die.
+        by: Seat,
+        /// The offered die's identity.
+        die: DieId,
+        /// The offered face, visible to the other player.
+        value: u8,
+        /// The interrupted phase.
+        resume: Resume,
     },
 }
 
 impl Window {
     /// The ability that opened it.
     #[must_use]
-    pub const fn ability(self) -> AbilityId {
+    pub const fn ability(&self) -> AbilityId {
         match self {
-            Self::CrossCheck { .. } => AbilityId::CrossCheck,
-            Self::CalmVoice { .. } => AbilityId::CalmVoice,
+            Self::Synchronisation { .. } => AbilityId::Synchronisation,
+            Self::WorkingTogether { .. } => AbilityId::WorkingTogether,
+        }
+    }
+}
+
+/// A phase interrupted by Working Together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Resume {
+    /// Return to a placement turn.
+    Placement {
+        /// Active pilot.
+        active: Seat,
+        /// Whether that pilot has spent a Retry.
+        retried: bool,
+    },
+    /// Return to the opportunity to use abilities before ending the round.
+    Stalled {
+        /// Preferred turn order.
+        order: [Seat; 2],
+        /// Whether the first pilot has spent a Retry.
+        retried: bool,
+    },
+    /// Return to a Retry.
+    Reroll {
+        /// Pilot whose turn follows.
+        next: Seat,
+        /// Pilots who have already submitted.
+        done: Vec<Seat>,
+    },
+    /// Return to placing the Traffic die.
+    Synchronisation {
+        /// The pilot whose turn precedes the die.
+        by: Seat,
+        /// The rolled Traffic value.
+        value: u8,
+    },
+}
+
+impl Resume {
+    pub(super) fn restore(self) -> Phase {
+        match self {
+            Self::Placement { active, retried } => Phase::Placement { active, retried },
+            Self::Stalled { order, retried } => Phase::Stalled {
+                order,
+                retried,
+                passed: Vec::new(),
+            },
+            Self::Reroll { next, done } => Phase::Reroll { next, done },
+            Self::Synchronisation { by, value } => Phase::Window {
+                window: Window::Synchronisation { by, value },
+                waiting: vec![Seat::FirstOfficer],
+            },
         }
     }
 }
@@ -80,6 +138,8 @@ impl Window {
 pub enum Action {
     /// End the Briefing (both pilots).
     Ready,
+    /// Decline using an ability when no die can be placed.
+    DeclineAbility,
     /// Place a die, changing its value by `focus` with Focus tokens (`|focus|` tokens).
     PlaceDie {
         /// Which die.
@@ -89,15 +149,17 @@ pub enum Action {
         /// Net Focus adjustment.
         focus: i8,
     },
-    /// Tower Liaison: place a die on Comms that clears traffic `value` segments ahead (one
-    /// further than usual).
-    PlaceFar {
-        /// Which die.
-        die: DieId,
-        /// The Comms slot.
+    /// Place the extra Traffic die granted by Synchronisation.
+    PlaceTraffic {
+        /// Where to place it.
         slot: SlotId,
-        /// Net Focus adjustment.
+        /// Focus adjustment.
         focus: i8,
+    },
+    /// Select a die to exchange with the other pilot.
+    ExchangeDie {
+        /// The responding pilot's die.
+        die: DieId,
     },
     /// Trainee: put a die on your Training slot, then the next trainee token on `token_slot`.
     Train {
@@ -113,13 +175,6 @@ pub enum Action {
         /// The dice to reroll.
         dice: Vec<DieId>,
     },
-    /// Engine Out: set this die aside for the round (each pilot).
-    SetAside {
-        /// The die.
-        die: DieId,
-    },
     /// Use a special ability.
     UseAbility(AbilityUse),
-    /// Decline to react in a window.
-    Pass,
 }

@@ -248,6 +248,7 @@ fn traffic_dice_land_ahead_up_to_the_runway_while_tokens_last() {
         // the runway.
         assert_eq!(rolls.len(), 3);
         for (roll, segment) in rolls {
+            assert!((2..=5).contains(&roll));
             assert_eq!(segment, Some(usize::from(roll - 1).min(2)), "seed {seed}");
             clamped |= roll > 3;
         }
@@ -268,6 +269,36 @@ fn traffic_dice_land_ahead_up_to_the_runway_while_tokens_last() {
 }
 
 #[test]
+fn traffic_die_faces_match_the_picture() {
+    let faces: Vec<_> = (1..=6).map(round::traffic_face).collect();
+    assert_eq!(faces, vec![2, 3, 3, 4, 4, 5]);
+
+    let mut dicey = segment(0);
+    dicey.traffic_dice = 3;
+    let mut counts = std::collections::BTreeMap::<u8, usize>::new();
+    for seed in 0..500 {
+        let mut game = placing(core(vec![dicey.clone(), segment(0)], 3), &[], &[]);
+        for (roll, _) in traffic_rolls(&start(&mut game, seed)) {
+            *counts.entry(roll).or_default() += 1;
+        }
+    }
+    assert_eq!(counts.values().sum::<usize>(), 1500);
+    assert_eq!(counts.keys().copied().collect::<Vec<_>>(), vec![2, 3, 4, 5]);
+    for face in [2, 5] {
+        assert!(
+            (190..=310).contains(&counts.get(&face).copied().unwrap_or(0)),
+            "{counts:?}"
+        );
+    }
+    for face in [3, 4] {
+        assert!(
+            (420..=580).contains(&counts.get(&face).copied().unwrap_or(0)),
+            "{counts:?}"
+        );
+    }
+}
+
+#[test]
 fn a_fault_with_no_tokens_left_opens_no_window() -> Result<(), RuleError> {
     let mut faulty = scenario(vec![segment(0), segment(0)], 3);
     faulty.modules = vec![ModuleTag::SystemFaults];
@@ -279,7 +310,7 @@ fn a_fault_with_no_tokens_left_opens_no_window() -> Result<(), RuleError> {
         faults.hidden.clear();
     }
     game.core.abilities = Abilities {
-        in_play: vec![AbilityId::CalmVoice],
+        in_play: vec![AbilityId::Adaptation],
         ..Abilities::default()
     };
     let events = start(&mut game, 1);
@@ -349,21 +380,14 @@ fn what_can_be_taken_back() {
     let die = DieId(0);
     for never in [
         Action::SubmitReroll { dice: vec![die] },
-        Action::SetAside { die },
-        Action::UseAbility(AbilityUse::SecondLook { die }),
+        Action::UseAbility(AbilityUse::Anticipation { die }),
     ] {
         assert_eq!(game.reversal(CPT, &never), Reversal::Never, "{never:?}");
     }
     for consent in [
-        Action::Pass,
         Action::SpendRetry,
-        Action::UseAbility(AbilityUse::MirrorImage { die }),
-        Action::UseAbility(AbilityUse::SteadyHands),
-        Action::PlaceFar {
-            die,
-            slot: slot(Comms, 0),
-            focus: 0,
-        },
+        Action::UseAbility(AbilityUse::Adaptation { die }),
+        Action::UseAbility(AbilityUse::WorkingTogether { die }),
         Action::Train {
             die,
             token_slot: slot(Attitude, 0),

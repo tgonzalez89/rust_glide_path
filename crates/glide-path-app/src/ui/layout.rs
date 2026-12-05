@@ -6,7 +6,7 @@
 //! stations wrap in rows); `SkinLayout` (`ui/skin.rs`) takes the anchors of hand-drawn plates
 //! instead where they cover the board.
 
-use glide_path_rules::{Descent, ModuleTag, Panel, Route, StationKind};
+use glide_path_rules::{CockpitView, Descent, ModuleTag, Panel, Route, SlotId, StationKind};
 
 use super::art::Note;
 
@@ -102,8 +102,20 @@ impl BoardLayout {
 
 /// Gives the anchors of each board.
 pub(crate) trait Layout {
+    /// Optional combined main board, using the supplied view's live marker positions.
+    fn main(&self, _view: &CockpitView) -> Option<BoardLayout> {
+        None
+    }
+    /// Optional illustrated module board.
+    fn module_board(&self, _board: Board, _view: &CockpitView) -> Option<BoardLayout> {
+        None
+    }
+    /// The main board's track openings.
+    fn track_frame(&self) -> BoardLayout;
     /// The route track for `route`'s segments.
     fn route(&self, route: &Route) -> BoardLayout;
+    /// A compact overview of the whole route.
+    fn route_overview(&self, route: &Route) -> BoardLayout;
     /// The descent track for `descent`'s steps.
     fn descent(&self, descent: &Descent) -> BoardLayout;
     /// The panel with `panel`'s stations and slots.
@@ -147,8 +159,29 @@ const PAD: f32 = 8.0;
 /// Space between tiles or blocks.
 const GAP: f32 = 4.0;
 /// A route or descent tile.
-const TILE_W: f32 = 130.0;
-const TILE_H: f32 = 54.0;
+const TILE_W: f32 = 124.0;
+const TILE_H: f32 = 72.0;
+/// The top of the main board, scaled from the source image.
+pub(crate) const TRACK_FRAME_WIDTH: f32 = 485.6;
+pub(crate) const TRACK_FRAME_HEIGHT: f32 = 80.0;
+pub(crate) const MAIN_HEIGHT: f32 = 680.0;
+/// Four spaces ahead can be seen above the openings.
+pub(crate) const TRACK_PREVIEW_HEIGHT: f32 = 4.0 * (TILE_H + GAP);
+pub(crate) const TRACK_ROUTE_X: f32 = 90.0;
+pub(crate) const TRACK_DESCENT_X: f32 = 273.2;
+const TRACK_WINDOW_Y: f32 = 4.0;
+
+/// The board origin that places `current` in an opening.
+pub(crate) fn track_top(layout: &BoardLayout, current: Anchor) -> Option<f32> {
+    layout
+        .get(current)
+        .map(|rect| TRACK_PREVIEW_HEIGHT + TRACK_WINDOW_Y - rect.y)
+}
+
+/// The board origin that aligns its tiles with an opening.
+pub(crate) const fn track_left(window_x: f32) -> f32 {
+    window_x - PAD
+}
 /// A slot or a die.
 const SLOT: f32 = 46.0;
 const SLOT_GAP: f32 = 6.0;
@@ -171,8 +204,8 @@ const WIDGET_H: f32 = 58.0;
 const MODULE_CELL_H: f32 = 26.0;
 const BADGE_H: f32 = 26.0;
 const BADGES_PER_ROW: usize = 4;
-const CARD_H: f32 = 52.0;
-const CARDS_PER_ROW: usize = 3;
+const CARD_H: f32 = 145.0;
+const CARDS_PER_ROW: usize = 2;
 
 /// The widest a module's cells get.
 const fn cell_width(tag: ModuleTag) -> f32 {
@@ -206,6 +239,265 @@ fn grid(count: usize, per_row: usize, height: f32, top: f32) -> (Vec<Rect>, f32)
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct CodeLayout;
 
+/// Whether a station belongs on the common control panel rather than a module.
+pub(crate) const fn main_station(station: StationKind) -> bool {
+    matches!(
+        station,
+        StationKind::Attitude
+            | StationKind::Thrust
+            | StationKind::Comms
+            | StationKind::Gear
+            | StationKind::Flaps
+            | StationKind::Brakes
+            | StationKind::Focus
+    )
+}
+
+/// The main-board artwork is scaled uniformly from its 607 by 850 source.
+fn main_rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::new(x * 0.8, y * 0.8, w * 0.8, h * 0.8)
+}
+
+fn main_tokens(
+    layout: &mut BoardLayout,
+    count: u8,
+    area: Rect,
+    size: f32,
+    at: fn(usize) -> Anchor,
+) {
+    let count = usize::from(count);
+    let columns = count.clamp(1, 6);
+    let rows = count.div_ceil(columns).max(1);
+    let size = size.min(area.w / units(columns)).min(area.h / units(rows));
+    for n in 0..count {
+        layout.put(
+            at(n),
+            main_rect(
+                units(n % columns).mul_add(size, area.x),
+                units(n / columns).mul_add(size, area.y),
+                size * 0.9,
+                size * 0.9,
+            ),
+        );
+    }
+}
+
+impl CodeLayout {
+    pub(crate) fn module_board(board: Board, view: &CockpitView) -> Option<BoardLayout> {
+        use StationKind::{Fault, Fuel, IcyRung, Training};
+        let mut anchors = Vec::new();
+        let rect = |x, y, w, h| main_rect(x, y, w, h);
+        let (width, height) = match board {
+            Board::Fuel => {
+                let fuel = view.modules.fuel.as_ref()?;
+                if view.tuning.fuel > 20 {
+                    return None;
+                }
+                anchors.push((
+                    Anchor::Slot(SlotId::new(Fuel, 0)),
+                    rect(31.0, 27.0, 56.0, 56.0),
+                ));
+                let level = f32::from(fuel.level.clamp(-1, 20));
+                anchors.push((
+                    Anchor::FuelMarker,
+                    rect(75.0, 108.0 + (20.0 - level) * 21.8, 29.0, 40.0),
+                ));
+                (118.0, 637.0)
+            }
+            Board::Trainee => {
+                view.modules.trainee.as_ref()?;
+                for (n, x) in [18.0, 564.0].into_iter().enumerate() {
+                    anchors.push((
+                        Anchor::Slot(SlotId::new(Training, u8::try_from(n).ok()?)),
+                        rect(x, 17.0, 60.0, 60.0),
+                    ));
+                }
+                for n in 0..6 {
+                    anchors.push((
+                        Anchor::ModuleCell(ModuleTag::Trainee, n),
+                        rect(107.0 + units(n) * 77.0, 27.0, 40.0, 40.0),
+                    ));
+                }
+                (641.0, 95.0)
+            }
+            Board::Icy => {
+                let icy = view.modules.icy.as_ref()?;
+                if icy.rungs != [2, 3, 4, 5] || icy.final_rating != 6 {
+                    return None;
+                }
+                for n in 0..4 {
+                    for half in 0..2 {
+                        let index = u8::try_from(2 * n + half).ok()?;
+                        anchors.push((
+                            Anchor::Slot(SlotId::new(IcyRung, index)),
+                            rect(
+                                28.0 + units(n) * 95.0,
+                                if half == 0 { 17.0 } else { 151.0 },
+                                60.0,
+                                60.0,
+                            ),
+                        ));
+                    }
+                }
+                let x = [30.0, 107.0, 202.0, 297.0, 375.0]
+                    .get(icy.completed.min(4))
+                    .copied()?;
+                anchors.push((Anchor::BrakeMarker, rect(x - 9.0, 106.0, 18.0, 26.0)));
+                (402.0, 233.0)
+            }
+            Board::Faults => {
+                let faults = view.modules.faults.as_ref()?;
+                for n in 0..(faults.active.len() + faults.hidden.len()).min(6) {
+                    let y = 38.0 + units(n) * 83.0;
+                    anchors.push((
+                        Anchor::ModuleCell(ModuleTag::SystemFaults, n),
+                        rect(8.0, y, 138.0, 73.0),
+                    ));
+                    if let Some(fault) = faults.active.get(n) {
+                        anchors.push((
+                            Anchor::Slot(SlotId::new(Fault, fault.slot().index)),
+                            rect(80.0, y + 7.0, 58.0, 58.0),
+                        ));
+                    }
+                }
+                (155.0, 567.0)
+            }
+            Board::Wind => {
+                let wind = view.modules.wind.as_ref()?;
+                let expected = glide_path_rules::Tuning::default().wind_values;
+                let expected: Vec<i8> = expected
+                    .into_iter()
+                    .map(|value| if wind.reverse { -value } else { value })
+                    .collect();
+                if wind.values != expected {
+                    return None;
+                }
+                anchors.push((Anchor::WindPlane, rect(54.0, 53.0, 170.0, 170.0)));
+                (278.0, 276.0)
+            }
+            _ => return None,
+        };
+        Some(BoardLayout::plate(
+            board,
+            width * 0.8,
+            height * 0.8,
+            &anchors,
+        ))
+    }
+
+    pub(crate) fn main_board(view: &CockpitView) -> BoardLayout {
+        use StationKind::{Attitude, Brakes, Comms, Flaps, Focus, Gear, Thrust};
+        let mut layout = BoardLayout::new(Board::Main, TRACK_FRAME_WIDTH, MAIN_HEIGHT);
+        layout.put(Anchor::ApproachWindow, main_rect(112.5, 5.0, 155.0, 90.0));
+        layout.put(Anchor::DescentWindow, main_rect(341.5, 5.0, 155.0, 90.0));
+        let spaces: &[(StationKind, &[(f32, f32)])] = &[
+            (Attitude, &[(112.0, 126.0), (428.0, 126.0)]),
+            (Thrust, &[(176.0, 430.0), (365.0, 430.0)]),
+            (Comms, &[(20.0, 117.0), (527.0, 25.0), (527.0, 117.0)]),
+            (Gear, &[(20.0, 310.0), (20.0, 446.0), (20.0, 582.0)]),
+            (
+                Flaps,
+                &[
+                    (527.0, 310.0),
+                    (527.0, 446.0),
+                    (527.0, 582.0),
+                    (527.0, 717.0),
+                ],
+            ),
+            (Brakes, &[(183.0, 613.0), (275.0, 613.0), (367.0, 613.0)]),
+            (Focus, &[(183.0, 763.0), (275.0, 763.0), (367.0, 763.0)]),
+        ];
+        for (station, positions) in spaces {
+            for (index, (x, y)) in positions.iter().copied().enumerate() {
+                let Ok(index) = u8::try_from(index) else {
+                    continue;
+                };
+                let id = SlotId::new(*station, index);
+                layout.put(Anchor::Slot(id), main_rect(x, y, 60.0, 60.0));
+                if matches!(station, Gear | Flaps | Brakes) {
+                    let light_y = y + 75.0;
+                    layout.put(Anchor::SlotLight(id), main_rect(x, light_y, 64.0, 36.0));
+                    layout.put(
+                        Anchor::SlotSwitch(id, false),
+                        main_rect(x + 34.0, light_y + 5.0, 26.0, 26.0),
+                    );
+                    layout.put(
+                        Anchor::SlotSwitch(id, true),
+                        main_rect(x + 4.0, light_y + 5.0, 26.0, 26.0),
+                    );
+                }
+            }
+        }
+        layout.put(Anchor::Axis, main_rect(177.0, 120.0, 254.0, 254.0));
+        main_markers(&mut layout, view);
+        main_tokens(
+            &mut layout,
+            view.focus_tokens,
+            Rect::new(26.0, 726.0, 145.0, 96.0),
+            36.0,
+            Anchor::FocusToken,
+        );
+        main_tokens(
+            &mut layout,
+            view.retry,
+            Rect::new(12.0, 18.0, 94.0, 88.0),
+            30.0,
+            Anchor::RetryToken,
+        );
+        layout
+    }
+}
+
+fn main_markers(layout: &mut BoardLayout, view: &CockpitView) {
+    let speed = [
+        (133.0, 266.0),
+        (144.0, 313.0),
+        (174.0, 358.0),
+        (211.0, 389.0),
+        (256.0, 406.0),
+        (305.0, 414.0),
+        (352.0, 406.0),
+        (399.0, 389.0),
+        (433.0, 358.0),
+        (462.0, 315.0),
+        (474.0, 267.0),
+    ];
+    let point = |value: u8, high: bool| {
+        let index = usize::from(value.clamp(2, 12) - 2);
+        let (x, y) = speed.get(index).copied().unwrap_or((133.0, 266.0));
+        let neighbour = if high {
+            speed.get(index + 1)
+        } else {
+            index.checked_sub(1).and_then(|n| speed.get(n))
+        };
+        neighbour.map_or((x, y - 25.0), |(nx, ny)| ((x + nx) / 2.0, (y + ny) / 2.0))
+    };
+    for (anchor, value, high) in [
+        (Anchor::LowMarker, view.low, false),
+        (Anchor::HighMarker, view.high, true),
+    ] {
+        let (x, y) = point(value, high);
+        layout.put(anchor, main_rect(x - 9.0, y - 13.0, 18.0, 26.0));
+    }
+    let brake = [
+        (193.0, 539.0),
+        (193.0, 539.0),
+        (214.0, 553.0),
+        (260.0, 572.0),
+        (307.0, 579.0),
+        (353.0, 572.0),
+        (399.0, 553.0),
+    ];
+    let (x, y) = brake
+        .get(usize::from(view.brake_rating.min(6)))
+        .copied()
+        .unwrap_or((193.0, 539.0));
+    layout.put(
+        Anchor::BrakeMarker,
+        main_rect(x - 9.0, y - 13.0, 18.0, 26.0),
+    );
+}
+
 /// A count as a number of pixels' multiplier (boards never hold anywhere near `u16::MAX`).
 fn units(n: usize) -> f32 {
     f32::from(u16::try_from(n).unwrap_or(u16::MAX))
@@ -228,26 +520,61 @@ fn slot_left(x: f32, n: usize) -> f32 {
 }
 
 impl Layout for CodeLayout {
+    fn track_frame(&self) -> BoardLayout {
+        let mut layout = BoardLayout::new(Board::TrackFrame, TRACK_FRAME_WIDTH, TRACK_FRAME_HEIGHT);
+        layout.put(
+            Anchor::ApproachWindow,
+            Rect::new(TRACK_ROUTE_X, TRACK_WINDOW_Y, TILE_W, TILE_H),
+        );
+        layout.put(
+            Anchor::DescentWindow,
+            Rect::new(TRACK_DESCENT_X, TRACK_WINDOW_Y, TILE_W, TILE_H),
+        );
+        layout
+    }
+
     /// Segments in a column, the runway at the top (the plane flies up).
     fn route(&self, route: &Route) -> BoardLayout {
         let n = route.segments.len();
         let mut layout =
             BoardLayout::new(Board::Route, 2.0f32.mul_add(PAD, TILE_W), column_height(n));
-        for index in 0..n {
+        for (index, segment) in route.segments.iter().enumerate() {
             let (x, y) = (PAD, tile_top(n - 1 - index));
             layout.put(Anchor::Segment(index), Rect::new(x, y, TILE_W, TILE_H));
             layout.put(
                 Anchor::SegmentTraffic(index),
-                Rect::new(x + 6.0, y + 16.0, 40.0, TILE_H - 22.0),
+                Rect::new(x + 4.0, y + 18.0, 48.0, 44.0),
             );
+            let count = usize::from(segment.traffic);
+            let columns = count.clamp(1, 4);
+            let rows = count.div_ceil(columns).max(1);
+            let size = (44.0 / units(rows)).min(12.0);
+            for k in 0..count {
+                layout.put(
+                    Anchor::SegmentTrafficPiece(index, k),
+                    Rect::new(
+                        units(k % columns).mul_add(size, x + 4.0),
+                        units(k / columns).mul_add(size, y + 18.0),
+                        size,
+                        size,
+                    ),
+                );
+            }
             layout.put(
                 Anchor::SegmentDice(index),
-                Rect::new(x + 50.0, y + 6.0, 42.0, 20.0),
+                Rect::new(x + 62.0, y + 6.0, 56.0, 18.0),
             );
             layout.put(
                 Anchor::SegmentHeading(index),
-                Rect::new(x + 50.0, y + TILE_H - 26.0, 42.0, 20.0),
+                Rect::new(x + 62.0, y + 27.0, 56.0, 18.0),
             );
+            for k in 0..segment.events.len() {
+                let width = 56.0 / units(segment.events.len());
+                layout.put(
+                    Anchor::SegmentEvent(index, k),
+                    Rect::new(units(k).mul_add(width, x + 62.0), y + 48.0, width, 18.0),
+                );
+            }
             layout.put(
                 Anchor::PlaneSpot(index),
                 Rect::new(x + TILE_W - 34.0, y + 11.0, 28.0, TILE_H - 22.0),
@@ -256,7 +583,54 @@ impl Layout for CodeLayout {
         layout
     }
 
-    /// Steps in a column, the first at the top.
+    fn route_overview(&self, route: &Route) -> BoardLayout {
+        const WIDTH: f32 = 290.0;
+        const HEIGHT: f32 = 36.0;
+        let n = route.segments.len();
+        let mut layout = BoardLayout::new(
+            Board::RouteOverview,
+            WIDTH + 2.0 * PAD,
+            2.0 * PAD + units(n) * (HEIGHT + GAP) - GAP,
+        );
+        for (index, segment) in route.segments.iter().enumerate() {
+            let x = PAD;
+            let y = units(n - 1 - index).mul_add(HEIGHT + GAP, PAD);
+            layout.put(Anchor::Segment(index), Rect::new(x, y, WIDTH, HEIGHT));
+            let count = usize::from(segment.traffic);
+            let columns = count.clamp(1, 6);
+            let rows = count.div_ceil(columns).max(1);
+            let size = (28.0 / units(rows)).min(12.0);
+            for k in 0..count {
+                layout.put(
+                    Anchor::SegmentTrafficPiece(index, k),
+                    Rect::new(
+                        units(k % columns).mul_add(size, x + 36.0),
+                        units(k / columns).mul_add(size, y + 4.0),
+                        size,
+                        size,
+                    ),
+                );
+            }
+            layout.put(
+                Anchor::SegmentDice(index),
+                Rect::new(x + 112.0, y + 8.0, 40.0, 20.0),
+            );
+            layout.put(
+                Anchor::SegmentHeading(index),
+                Rect::new(x + 155.0, y + 8.0, 55.0, 20.0),
+            );
+            for k in 0..segment.events.len() {
+                let width = 72.0 / units(segment.events.len());
+                layout.put(
+                    Anchor::SegmentEvent(index, k),
+                    Rect::new(units(k).mul_add(width, x + 214.0), y + 8.0, width, 20.0),
+                );
+            }
+        }
+        layout
+    }
+
+    /// Steps in a column, the ground at the top, like the approach track.
     fn descent(&self, descent: &Descent) -> BoardLayout {
         let n = descent.steps.len();
         let mut layout = BoardLayout::new(
@@ -265,7 +639,7 @@ impl Layout for CodeLayout {
             column_height(n),
         );
         for (index, step) in descent.steps.iter().enumerate() {
-            let (x, y) = (PAD, tile_top(index));
+            let (x, y) = (PAD, tile_top(n - 1 - index));
             layout.put(Anchor::Step(index), Rect::new(x, y, TILE_W, TILE_H));
             layout.put(
                 Anchor::StepFirst(index),
@@ -435,6 +809,33 @@ impl Layout for CodeLayout {
                     let (rects, used) = grid(count, CARDS_PER_ROW, CARD_H, top);
                     for rect in rects {
                         anchors.push((Anchor::Card(cards), rect));
+                        anchors.push((
+                            Anchor::CardTitle(cards),
+                            Rect::new(
+                                rect.x + rect.w * 0.18,
+                                rect.y + rect.h * 0.04,
+                                rect.w * 0.64,
+                                rect.h * 0.18,
+                            ),
+                        ));
+                        anchors.push((
+                            Anchor::CardDescription(cards),
+                            Rect::new(
+                                rect.x + rect.w * 0.07,
+                                rect.y + rect.h * 0.26,
+                                rect.w * 0.86,
+                                rect.h * 0.52,
+                            ),
+                        ));
+                        anchors.push((
+                            Anchor::CardDie(cards),
+                            Rect::new(
+                                rect.x + rect.w * 0.4,
+                                rect.y + rect.h * 0.79,
+                                rect.w * 0.2,
+                                rect.h * 0.19,
+                            ),
+                        ));
                         cards += 1;
                     }
                     used
@@ -592,9 +993,25 @@ mod tests {
         for (anchor, rect) in layout.anchors().iter().skip(1) {
             assert!(rect.inside(&board), "{anchor:?} {rect:?}");
             // Plates hold their cells and readouts; the rest must not overlap.
-            if !matches!(anchor, Anchor::Module(_)) {
+            if !matches!(
+                anchor,
+                Anchor::Module(_)
+                    | Anchor::CardTitle(_)
+                    | Anchor::CardDescription(_)
+                    | Anchor::CardDie(_)
+            ) {
                 assert!(!placed.iter().any(|p| p.overlaps(rect)), "{anchor:?}");
                 placed.push(*rect);
+            }
+            if let Anchor::CardTitle(index)
+            | Anchor::CardDescription(index)
+            | Anchor::CardDie(index) = anchor
+            {
+                assert!(
+                    layout
+                        .get(Anchor::Card(*index))
+                        .is_some_and(|card| rect.inside(&card))
+                );
             }
         }
         assert!(

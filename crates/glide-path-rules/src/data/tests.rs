@@ -34,9 +34,10 @@ fn scenario(id: &str, route: &str, profile: &str) -> ScenarioDef {
         route: route.to_owned(),
         profile: profile.to_owned(),
         modules: Vec::new(),
+        wind_reverse: false,
+        late_clearance_offset: 1,
         abilities: 0,
         extra_traffic: Vec::new(),
-        faults: Vec::new(),
     }
 }
 
@@ -57,6 +58,59 @@ fn bundled_data_loads_and_every_scenario_resolves() -> Result<(), DataError> {
     let ids: Vec<String> = catalogue.scenarios().into_iter().map(|s| s.id).collect();
     let expected: Vec<String> = (0..=14).map(|n| format!("S{n:02}")).collect();
     assert_eq!(ids, expected);
+    Ok(())
+}
+
+#[test]
+fn altitude_profiles_match_the_six_track_images() -> Result<(), DataError> {
+    use crate::flight::Weather::{LowVisibility, Turbulence};
+
+    let catalogue = Catalogue::bundled()?;
+    // Image columns, from left to right. Bits: turbulence = 1, low visibility = 2.
+    let profiles = [
+        ("Calm", vec![6000, 2000], [0, 0, 0, 0, 0, 0, 0]),
+        ("Brisk", vec![6000], [0, 0, 0, 0, 0, 0, 0]),
+        ("Fogbank", vec![6000, 2000], [0, 0, 2, 2, 2, 2, 0]),
+        ("Turbulent", vec![6000, 2000], [0, 1, 1, 1, 1, 0, 0]),
+        ("Squall", vec![6000], [0, 1, 1, 2, 2, 2, 0]),
+        ("Tempest", vec![6000], [0, 1, 1, 3, 3, 0, 2]),
+    ];
+    for (id, retries, weather) in profiles {
+        let profile = catalogue.profile(id).ok_or_else(|| DataError::Unknown {
+            id: id.to_owned(),
+            what: "profile",
+            target: id.to_owned(),
+        })?;
+        assert_eq!(profile.steps.len(), 7, "{id}");
+        for (index, ((step, altitude), weather)) in profile
+            .steps
+            .iter()
+            .zip([6000, 5000, 4000, 3000, 2000, 1000, 0])
+            .zip(weather)
+            .enumerate()
+        {
+            let first = if index % 2 == 0 {
+                Seat::Captain
+            } else {
+                Seat::FirstOfficer
+            };
+            let mut expected = Vec::new();
+            if weather & 1 != 0 {
+                expected.push(Turbulence);
+            }
+            if weather & 2 != 0 {
+                expected.push(LowVisibility);
+            }
+            assert_eq!(step.altitude, altitude, "{id} step {index}");
+            assert_eq!(step.first, first, "{id} at {altitude}");
+            assert_eq!(
+                step.retry,
+                retries.contains(&altitude),
+                "{id} at {altitude}"
+            );
+            assert_eq!(step.weather, expected, "{id} at {altitude}");
+        }
+    }
     Ok(())
 }
 
@@ -84,11 +138,11 @@ fn games_refuse_scenarios_that_bundled_data_would_reject() -> Result<(), DataErr
         ("short route", |s| s.route.segments.truncate(1)),
         ("short descent", |s| s.descent.steps.truncate(1)),
         ("abilities", |s| s.abilities = 3),
-        ("chosen", |s| s.chosen = vec![AbilityId::CalmVoice]),
+        ("chosen", |s| s.chosen = vec![AbilityId::Adaptation]),
         ("clash", |s| {
-            s.modules = vec![ModuleTag::Crosswind, ModuleTag::Headwind];
+            s.modules = vec![ModuleTag::Fuel, ModuleTag::FuelLeak];
         }),
-        ("faults", |s| s.faults = vec![FaultId::F1]),
+        ("wind reverse without wind", |s| s.wind_reverse = true),
         ("engine out", |s| {
             s.route.segments.pop();
             s.modules = vec![ModuleTag::EngineOut];
@@ -100,7 +154,10 @@ fn games_refuse_scenarios_that_bundled_data_would_reject() -> Result<(), DataErr
         ("dice", |s| s.tuning.dice_per_seat = 40),
         ("low visibility", |s| s.tuning.low_visibility_hand = 0),
         ("tilt", |s| s.tuning.max_tilt = -1),
-        ("wind", |s| s.tuning.crosswind.clear()),
+        ("wind", |s| s.tuning.wind_values.clear()),
+        ("wind out of range", |s| {
+            s.tuning.wind_values = vec![i8::MIN];
+        }),
         ("rungs", |s| s.tuning.icy_rungs = vec![9]),
         ("timer", |s| s.tuning.round_seconds = 0),
     ];
@@ -136,10 +193,10 @@ fn every_module_is_in_a_bundled_scenario() -> Result<(), DataError> {
         ModuleTag::Fuel,
         ModuleTag::FuelLeak,
         ModuleTag::Trainee,
-        ModuleTag::Crosswind,
-        ModuleTag::Headwind,
+        ModuleTag::Wind,
         ModuleTag::IcyRunway,
         ModuleTag::SystemFaults,
+        ModuleTag::RadioSilence,
         ModuleTag::Timer,
         ModuleTag::StuckGear,
         ModuleTag::EngineOut,
@@ -150,10 +207,10 @@ fn every_module_is_in_a_bundled_scenario() -> Result<(), DataError> {
             ModuleTag::Fuel
             | ModuleTag::FuelLeak
             | ModuleTag::Trainee
-            | ModuleTag::Crosswind
-            | ModuleTag::Headwind
+            | ModuleTag::Wind
             | ModuleTag::IcyRunway
             | ModuleTag::SystemFaults
+            | ModuleTag::RadioSilence
             | ModuleTag::Timer
             | ModuleTag::StuckGear
             | ModuleTag::EngineOut
@@ -184,7 +241,6 @@ fn every_route_profile_and_extra_rule_is_in_a_bundled_scenario() -> Result<(), D
         );
     }
     assert!(defs.iter().any(|s| !s.extra_traffic.is_empty()));
-    assert!(defs.iter().any(|s| !s.faults.is_empty()));
     Ok(())
 }
 
@@ -336,10 +392,10 @@ fn broken_scenarios() -> Vec<Case> {
             invalid,
         ),
         (
-            "clashing modules",
+            "reversed wind without module",
             one_route(plain()),
             profiles(),
-            changed(|s| s.modules = vec![ModuleTag::Crosswind, ModuleTag::Headwind]),
+            changed(|s| s.wind_reverse = true),
             invalid,
         ),
         (
@@ -347,13 +403,6 @@ fn broken_scenarios() -> Vec<Case> {
             one_route(plain()),
             profiles(),
             changed(|s| s.abilities = 3),
-            invalid,
-        ),
-        (
-            "faults without System Faults",
-            one_route(plain()),
-            profiles(),
-            changed(|s| s.faults = vec![FaultId::F1]),
             invalid,
         ),
     ]
@@ -370,46 +419,388 @@ fn each_broken_definition_is_rejected() {
 }
 
 #[test]
+fn unused_profile_cannot_have_more_than_three_retry_tokens() {
+    let mut invalid = profile("P", 4);
+    for step in &mut invalid.steps {
+        step.retry = true;
+    }
+    let result = Catalogue::new(Vec::new(), vec![invalid], Vec::new());
+    assert!(matches!(result, Err(DataError::Invalid { .. })));
+}
+
+#[test]
 fn clashing_modules_are_rejected() -> Result<(), DataError> {
-    let mut both = scenario("S", "R", "P");
-    both.modules = vec![ModuleTag::Fuel, ModuleTag::FuelLeak];
-    let clash = Catalogue::new(vec![route("R", plain())], vec![profile("P", 2)], vec![both]);
-    assert!(matches!(clash, Err(DataError::Invalid { .. })));
+    let mut resolved = Catalogue::bundled()?.scenario("S00")?;
+    for pair in [
+        [ModuleTag::Fuel, ModuleTag::FuelLeak],
+        [ModuleTag::FuelLeak, ModuleTag::Fuel],
+        [ModuleTag::EngineOut, ModuleTag::Fuel],
+        [ModuleTag::Fuel, ModuleTag::EngineOut],
+        [ModuleTag::EngineOut, ModuleTag::FuelLeak],
+        [ModuleTag::FuelLeak, ModuleTag::EngineOut],
+        [ModuleTag::EngineOut, ModuleTag::Wind],
+        [ModuleTag::Wind, ModuleTag::EngineOut],
+    ] {
+        let mut both = scenario("S", "R", "P");
+        both.modules = pair.to_vec();
+        let clash = Catalogue::new(vec![route("R", plain())], vec![profile("P", 2)], vec![both]);
+        assert!(matches!(clash, Err(DataError::Invalid { .. })), "{pair:?}");
+        resolved.modules = pair.to_vec();
+        assert!(
+            resolved
+                .validate()
+                .is_err_and(|error| pair.iter().all(|tag| error.contains(&format!("{tag:?}")))),
+            "{pair:?}"
+        );
+        assert!(
+            matches!(
+                crate::state::Core::new(&resolved),
+                Err(crate::outcome::RuleError::BadScenario(_))
+            ),
+            "{pair:?}"
+        );
+    }
 
-    let mut stray = scenario("S", "R", "P");
-    stray.faults = vec![FaultId::F1];
-    let faults = Catalogue::new(
-        vec![route("R", plain())],
-        vec![profile("P", 2)],
-        vec![stray],
-    );
-    assert!(matches!(faults, Err(DataError::Invalid { .. })));
-
-    let mut fuel = scenario("S", "R", "P");
-    fuel.modules.push(ModuleTag::Fuel);
-    let catalogue = Catalogue::new(vec![route("R", plain())], vec![profile("P", 2)], vec![fuel])?;
-    assert_eq!(catalogue.scenario("S")?.modules, vec![ModuleTag::Fuel]);
-    assert!(matches!(
-        catalogue.scenario("X"),
-        Err(DataError::NoSuchScenario(_))
-    ));
+    for tag in [ModuleTag::Fuel, ModuleTag::FuelLeak, ModuleTag::EngineOut] {
+        let mut definition = scenario("S", "R", "P");
+        definition.modules.push(tag);
+        let catalogue = Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", 2)],
+            vec![definition],
+        )?;
+        assert_eq!(catalogue.scenario("S")?.modules, vec![tag]);
+        assert!(matches!(
+            catalogue.scenario("X"),
+            Err(DataError::NoSuchScenario(_))
+        ));
+    }
     Ok(())
 }
 
 #[test]
-fn engine_out_needs_a_route_as_long_as_its_rounds() {
-    let glide = |steps| {
+fn engine_out_requires_at_least_two_dice_per_pilot() -> Result<(), DataError> {
+    let mut resolved = Catalogue::bundled()?.scenario("S11")?;
+    resolved.modules = vec![ModuleTag::EngineOut];
+    resolved.tuning.dice_per_seat = 1;
+    resolved.tuning.low_visibility_hand = 1;
+    assert!(
+        resolved
+            .validate()
+            .is_err_and(|e| e.contains("at least two dice"))
+    );
+    resolved.tuning.dice_per_seat = 2;
+    assert_eq!(resolved.validate(), Ok(()));
+    Ok(())
+}
+
+#[test]
+fn route_events_and_modules_require_each_other() -> Result<(), DataError> {
+    use crate::flight::RouteEvent;
+
+    for event in RouteEvent::ALL {
+        let module = event.required_module();
+        let mut segments = plain();
+        if let Some(last) = segments.last_mut() {
+            last.events.push(event);
+        }
+        let mut definition = scenario("S", "R", "P");
+        let missing_module = Catalogue::new(
+            vec![route("R", segments.clone())],
+            vec![profile("P", 3)],
+            vec![definition.clone()],
+        );
+        assert!(
+            matches!(missing_module, Err(DataError::Invalid { ref problem, .. })
+                    if problem.contains(&format!("{event:?}")) && problem.contains(&format!("{module:?}")))
+        );
+        definition.modules.push(module);
+        let missing_event = Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", 3)],
+            vec![definition.clone()],
+        );
+        assert!(
+            matches!(missing_event, Err(DataError::Invalid { ref problem, .. })
+                    if problem.contains(&format!("{event:?}")) && problem.contains(&format!("{module:?}")))
+        );
+        let catalogue = Catalogue::new(
+            vec![route("R", segments)],
+            vec![profile("P", 3)],
+            vec![definition],
+        )?;
+        let mut resolved = catalogue.scenario("S")?;
+        assert!(crate::state::Core::new(&resolved).is_ok());
+        resolved.modules.clear();
+        assert!(resolved.validate().is_err());
+        assert!(crate::state::Core::new(&resolved).is_err());
+        resolved.modules.push(module);
+        for segment in &mut resolved.route.segments {
+            segment.events.clear();
+        }
+        assert!(resolved.validate().is_err());
+        assert!(crate::state::Core::new(&resolved).is_err());
+    }
+    let mut segments = plain();
+    if let Some(first) = segments.first_mut() {
+        first.events = RouteEvent::ALL.to_vec();
+    }
+    let mut definition = scenario("S", "R", "P");
+    definition.modules = vec![ModuleTag::SystemFaults, ModuleTag::RadioSilence];
+    assert!(
+        Catalogue::new(
+            vec![route("R", segments)],
+            vec![profile("P", 3)],
+            vec![definition],
+        )
+        .is_ok()
+    );
+    let catalogue = Catalogue::bundled()?;
+    assert!(
+        catalogue
+            .scenario("S10")?
+            .modules
+            .contains(&ModuleTag::SystemFaults)
+    );
+    for id in ["S09", "S14"] {
+        assert!(
+            catalogue
+                .scenario(id)?
+                .modules
+                .contains(&ModuleTag::RadioSilence)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn scenarios_reject_removed_fault_selection() -> Result<(), Box<dyn std::error::Error>> {
+    let definition = r#"(id: "X", name: "X", route: "R", profile: "P", faults: [F1])"#;
+    assert!(ron::from_str::<ScenarioDef>(definition).is_err());
+    let scenario = Catalogue::bundled()?.scenario("S12")?;
+    let encoded = ron::to_string(&scenario)?;
+    let old = format!("{},faults:[F1])", encoded.trim_end_matches(')'));
+    assert!(ron::from_str::<Scenario>(&old).is_err());
+    Ok(())
+}
+
+#[test]
+fn wind_orientation_is_configurable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [Wind])"#;
+    let mut definition: ScenarioDef = ron::from_str(source)?;
+    assert!(!definition.wind_reverse);
+    definition.wind_reverse = true;
+    let encoded = ron::to_string(&definition)?;
+    let definition: ScenarioDef = ron::from_str(&encoded)?;
+    let catalogue = Catalogue::new(
+        vec![route("R", plain())],
+        vec![profile("P", 3)],
+        vec![definition],
+    )?;
+    assert!(
+        catalogue
+            .scenarios()
+            .first()
+            .is_some_and(|s| s.wind_reverse)
+    );
+    let scenario = catalogue.scenario("X")?;
+    assert!(scenario.wind_reverse);
+    let encoded = ron::to_string(&scenario)?;
+    assert_eq!(ron::from_str::<Scenario>(&encoded)?, scenario);
+    let bundled = Catalogue::bundled()?;
+    for id in ["S05", "S10"] {
+        assert!(!bundled.scenario(id)?.wind_reverse);
+    }
+    assert!(bundled.scenario("S14")?.wind_reverse);
+    let old_tuning: Tuning = ron::from_str("(crosswind: [1, 0, -1])")?;
+    assert_eq!(old_tuning.wind_values, vec![1, 0, -1]);
+    Ok(())
+}
+
+#[test]
+fn late_clearance_offset_is_configurable() -> Result<(), Box<dyn std::error::Error>> {
+    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [LateClearance])"#;
+    let scenario: ScenarioDef = ron::from_str(source)?;
+    assert_eq!(scenario.modules, [ModuleTag::LateClearance]);
+    assert_eq!(scenario.late_clearance_offset, 1);
+    let serialized = ron::to_string(&scenario)?;
+    assert_eq!(ron::from_str::<ScenarioDef>(&serialized)?, scenario);
+    let source = r#"(id: "X", name: "X", route: "R", profile: "P", modules: [LateClearance], late_clearance_offset: 3)"#;
+    let scenario: ScenarioDef = ron::from_str(source)?;
+    let catalogue = Catalogue::new(
+        vec![route("R", plain())],
+        vec![profile("P", 5)],
+        vec![scenario],
+    )?;
+    assert_eq!(catalogue.scenario("X")?.late_clearance_offset, 3);
+    Ok(())
+}
+
+#[test]
+fn late_clearance_requires_two_remaining_steps_and_a_valid_offset() -> Result<(), DataError> {
+    let mut flight = Catalogue::bundled()?.scenario("S00")?;
+    flight.descent.steps.truncate(5);
+    flight.modules = vec![ModuleTag::LateClearance];
+    for offset in 1..=3 {
+        flight.late_clearance_offset = offset;
+        assert_eq!(flight.validate(), Ok(()), "offset {offset}");
+    }
+    for offset in [0, 4, 5, usize::MAX] {
+        flight.late_clearance_offset = offset;
+        assert!(flight.validate().is_err(), "offset {offset}");
+        assert!(crate::state::Core::new(&flight).is_err());
+    }
+    flight.modules.clear();
+    flight.late_clearance_offset = 2;
+    assert!(
+        flight
+            .validate()
+            .is_err_and(|error| error.contains("requires the Late Clearance module"))
+    );
+    Ok(())
+}
+
+#[test]
+fn engine_out_needs_matching_route_and_remaining_altitude_spaces() {
+    let glide = |segments, steps| {
         let mut dead_stick = scenario("S", "R", "P");
         dead_stick.modules = vec![ModuleTag::EngineOut];
         Catalogue::new(
-            vec![route("R", plain())],
+            vec![route("R", vec![SegmentDef::default(); segments])],
             vec![profile("P", steps)],
             vec![dead_stick],
         )
     };
     // Two segments: one round before the final one moves the plane onto the runway.
-    assert!(glide(2).is_ok());
-    assert!(matches!(glide(3), Err(DataError::Invalid { .. })));
+    assert!(glide(2, 2).is_ok());
+    assert!(glide(4, 4).is_ok());
+    assert!(matches!(glide(2, 3), Err(DataError::Invalid { .. })));
+    assert!(matches!(glide(3, 2), Err(DataError::Invalid { .. })));
+
+    let mut shortened = scenario("S", "R", "P");
+    shortened.modules = vec![ModuleTag::EngineOut, ModuleTag::LateClearance];
+    shortened.late_clearance_offset = 3;
+    assert!(
+        Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", 5)],
+            vec![shortened.clone()],
+        )
+        .is_ok()
+    );
+    shortened.late_clearance_offset = 2;
+    assert!(matches!(
+        Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", 5)],
+            vec![shortened],
+        ),
+        Err(DataError::Invalid { .. })
+    ));
+}
+
+#[test]
+fn trainee_requires_enough_rounds_even_with_late_clearance() -> Result<(), DataError> {
+    let make = |steps| {
+        let mut definition = scenario("S", "R", "P");
+        definition.modules.push(ModuleTag::Trainee);
+        Catalogue::new(
+            vec![route("R", plain())],
+            vec![profile("P", steps)],
+            vec![definition],
+        )
+    };
+    assert!(matches!(make(2), Err(DataError::Invalid { .. })));
+    assert!(make(3).is_ok());
+
+    let mut flight = make(5)?.scenario("S")?;
+    flight.modules.push(ModuleTag::LateClearance);
+    flight.late_clearance_offset = 3;
+    assert!(flight.validate().is_err_and(|e| e.contains("Trainee")));
+    assert!(crate::state::Core::new(&flight).is_err());
+    flight.late_clearance_offset = 2;
+    assert_eq!(flight.validate(), Ok(()));
+    Ok(())
+}
+
+#[test]
+fn icy_capacity_uses_dice_rungs_gear_and_engine_out() {
+    let cases: &[(&[ModuleTag], usize, u8, usize, bool)] = &[
+        (&[ModuleTag::IcyRunway], 3, 4, 4, false),
+        (&[ModuleTag::IcyRunway], 4, 4, 4, true),
+        (
+            &[ModuleTag::IcyRunway, ModuleTag::StuckGear],
+            2,
+            4,
+            4,
+            false,
+        ),
+        (&[ModuleTag::IcyRunway, ModuleTag::StuckGear], 3, 4, 4, true),
+        (
+            &[ModuleTag::IcyRunway, ModuleTag::EngineOut],
+            3,
+            4,
+            4,
+            false,
+        ),
+        (&[ModuleTag::IcyRunway, ModuleTag::EngineOut], 4, 4, 4, true),
+        (&[ModuleTag::IcyRunway, ModuleTag::Trainee], 3, 4, 4, false),
+        (&[ModuleTag::IcyRunway, ModuleTag::Trainee], 4, 4, 4, true),
+        (&[ModuleTag::IcyRunway], 2, 6, 4, true),
+        (&[ModuleTag::IcyRunway], 7, 3, 4, false),
+        (&[ModuleTag::IcyRunway], 8, 3, 4, true),
+        (&[ModuleTag::IcyRunway], 2, 4, 1, false),
+        (&[ModuleTag::IcyRunway], 3, 4, 1, true),
+    ];
+    for (modules, steps, dice, rungs, valid) in cases {
+        let mut flight = crate::testing::scenario(crate::testing::clear(*steps), *steps);
+        flight.modules = modules.to_vec();
+        flight.tuning.dice_per_seat = *dice;
+        flight.tuning.icy_rungs.truncate(*rungs);
+        assert_eq!(
+            flight.validate().is_ok(),
+            *valid,
+            "{modules:?}, {steps} steps, {dice} dice, {rungs} rungs"
+        );
+        assert_eq!(crate::state::Core::new(&flight).is_ok(), *valid);
+    }
+}
+
+#[test]
+fn icy_capacity_accounts_for_a_guaranteed_synchronisation() {
+    let mut flight = crate::testing::scenario(crate::testing::clear(3), 3);
+    flight.modules = vec![ModuleTag::IcyRunway];
+    flight.abilities = 1;
+    assert!(flight.validate().is_err());
+    flight.chosen = vec![AbilityId::Synchronisation];
+    assert!(flight.validate().is_ok());
+    flight.chosen = vec![AbilityId::Control];
+    assert!(flight.validate().is_err());
+}
+
+#[test]
+fn module_capacity_accounts_for_initial_traffic_and_late_clearance() {
+    let mut flight = crate::testing::scenario(crate::testing::clear(3), 5);
+    flight.modules = vec![
+        ModuleTag::IcyRunway,
+        ModuleTag::StuckGear,
+        ModuleTag::LateClearance,
+    ];
+    flight.late_clearance_offset = 2;
+    assert_eq!(flight.validate(), Ok(()));
+    if let Some(segment) = flight.route.segments.get_mut(1) {
+        segment.traffic = 1;
+    }
+    assert!(flight.validate().is_err_and(|e| e.contains("traffic")));
+    flight.late_clearance_offset = 1;
+    assert_eq!(flight.validate(), Ok(()));
+
+    let mut trainee = crate::testing::scenario(crate::testing::clear(2), 7);
+    trainee.modules.push(ModuleTag::Trainee);
+    trainee.tuning.dice_per_seat = 2;
+    assert!(trainee.validate().is_err_and(|e| e.contains("Trainee")));
+    trainee.tuning.dice_per_seat = 3;
+    assert_eq!(trainee.validate(), Ok(()));
 }
 
 #[test]

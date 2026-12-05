@@ -1,42 +1,47 @@
 //! Each board's elements.
 
-use glide_path_rules::{CockpitView, SeatRule, Slot, StationKind, Step};
+use glide_path_rules::{CockpitView, Panel, RouteEvent, Seat, SeatRule, Slot, StationKind, Step};
 
 use super::hints;
 use super::{BoardScene, Click, Element, Input, Look};
-use crate::ui::art::{Anchor, ArtKey, Note, Zone};
-use crate::ui::layout::{Layout, SPEEDS};
+use crate::ui::art::{Anchor, ArtKey, Board, Note, Zone};
+use crate::ui::layout::{BoardLayout, Layout, SPEEDS};
 
-/// The route: tiles, traffic, printed traffic dice and heading limits, and the plane. With
-/// Tower Liaison, the segments a Comms die may clear are clickable.
-pub(super) fn route(input: Input<'_>, layout: &impl Layout) -> BoardScene {
+/// The route: tiles, traffic, printed traffic dice, events and heading limits.
+pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> BoardScene {
     let route = &input.view.route;
-    let mut board = BoardScene::new(layout.route(route));
+    let mut board = BoardScene::new(if overview {
+        layout.route_overview(route)
+    } else {
+        layout.route(route)
+    });
     for (index, segment) in route.segments.iter().enumerate() {
-        let (art, label) = if index == route.runway() {
-            (ArtKey::Runway, "RWY")
+        let art = if index == route.runway() {
+            ArtKey::Runway
         } else {
-            (ArtKey::RouteSegment, "")
+            ArtKey::RouteSegment
         };
-        let ahead = index.checked_sub(route.current);
-        let pick = ahead.and_then(|ahead| {
-            input.find(|step| matches!(step, Step::Ahead(n) if usize::from(*n) == ahead))
-        });
-        let hint = match (pick, ahead) {
-            (Some(_), Some(ahead)) => format!("Clear one traffic token here ({ahead} ahead)."),
-            _ => hints::segment(index == route.runway()),
+        let label = if overview {
+            if index >= route.current {
+                format!("+{}", index - route.current)
+            } else {
+                format!("-{}", route.current - index)
+            }
+        } else if index == route.runway() {
+            "RWY".to_owned()
+        } else {
+            String::new()
         };
-        board.elements.push(
-            Element::new(art, label, Anchor::Segment(index))
-                .hint(hint)
-                .pick(pick),
-        );
-        if segment.traffic > 0 {
+        let hint = hints::segment(index == route.runway());
+        board
+            .elements
+            .push(Element::new(art, label, Anchor::Segment(index)).hint(hint));
+        for token in 0..usize::from(segment.traffic) {
             board.elements.push(
                 Element::new(
                     ArtKey::Traffic,
-                    segment.traffic.to_string(),
-                    Anchor::SegmentTraffic(index),
+                    "",
+                    Anchor::SegmentTrafficPiece(index, token),
                 )
                 .hint(hints::traffic(segment.traffic)),
             );
@@ -62,11 +67,24 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout) -> BoardScene {
                 .hint(hints::heading(&tilts)),
             );
         }
+        for (k, event) in segment.events.iter().enumerate() {
+            let (label, hint) = match event {
+                RouteEvent::Fault => ("FAULT", "Reveal a fault at the start of the round."),
+                RouteEvent::RadioSilence => (
+                    "MUTE",
+                    "Skip the next briefing if this is the current segment.",
+                ),
+            };
+            board.elements.push(
+                Element::new(
+                    ArtKey::RouteEvent(*event),
+                    label,
+                    Anchor::SegmentEvent(index, k),
+                )
+                .hint(hint),
+            );
+        }
     }
-    board.elements.push(
-        Element::new(ArtKey::Plane, "", Anchor::PlaneSpot(route.current))
-            .hint("The plane. Thrust moves it toward the runway."),
-    );
     board
 }
 
@@ -80,14 +98,8 @@ pub(super) fn descent(view: &CockpitView, layout: &impl Layout) -> BoardScene {
         } else {
             ArtKey::DescentStep
         };
-        let look = if index == descent.current {
-            Look::Selected
-        } else {
-            Look::Idle
-        };
         board.elements.push(
             Element::new(art, format!("{} ft", step.altitude), Anchor::Step(index))
-                .look(look)
                 .hint(hints::step(step, index == descent.ground())),
         );
         board.elements.push(
@@ -99,7 +111,7 @@ pub(super) fn descent(view: &CockpitView, layout: &impl Layout) -> BoardScene {
             .hint(format!("{} places first this round.", step.first)),
         );
         // A step's retry token is collected when the plane reaches it.
-        if step.retry && index > descent.current {
+        if step.retry {
             board.elements.push(
                 Element::new(ArtKey::Retry, "R", Anchor::StepRetry(index))
                     .hint("A Retry token, collected when the plane reaches this step."),
@@ -137,15 +149,54 @@ fn values_label(slot: &Slot) -> String {
     }
 }
 
+fn placed_piece(slot: &Slot, at: Anchor) -> Option<Element> {
+    let placed = slot.occupant?;
+    let (art, kind) = if placed.trainee_token {
+        (ArtKey::TraineeToken(placed.value), "trainee token")
+    } else if placed.traffic_die {
+        (ArtKey::TrafficFace(placed.value), "Traffic die")
+    } else {
+        (ArtKey::Die(placed.seat, placed.value), "die")
+    };
+    let look = if placed.live {
+        Look::Idle
+    } else {
+        Look::Disabled
+    };
+    Some(
+        Element::new(art, placed.value.to_string(), at)
+            .look(look)
+            .hint(if placed.traffic_die {
+                format!(
+                    "{}: the First Officer placed a {} {kind}.",
+                    slot.id, placed.value
+                )
+            } else {
+                format!(
+                    "{}: {} placed a {} {kind}.",
+                    slot.id, placed.seat, placed.value
+                )
+            }),
+    )
+}
+
 /// The panel: station plates, slots (clickable for a die or a trainee token), dice on them,
 /// blockers and lights.
-pub(super) fn panel(input: Input<'_>, layout: &impl Layout) -> BoardScene {
+pub(super) fn panel(input: Input<'_>, layout: &impl Layout, panel: &Panel) -> BoardScene {
+    panel_elements(input, BoardScene::new(layout.panel(panel)), panel, false)
+}
+
+fn panel_elements(
+    input: Input<'_>,
+    mut board: BoardScene,
+    panel: &Panel,
+    main: bool,
+) -> BoardScene {
     let view = input.view;
-    let mut board = BoardScene::new(layout.panel(&view.panel));
     let mut stations: Vec<StationKind> = Vec::new();
-    for slot in &view.panel.slots {
+    for slot in &panel.slots {
         let station = slot.id.station;
-        if !stations.contains(&station) {
+        if !main && !stations.contains(&station) {
             stations.push(station);
             board.elements.push(
                 Element::new(
@@ -162,53 +213,228 @@ pub(super) fn panel(input: Input<'_>, layout: &impl Layout) -> BoardScene {
             SeatRule::Either => None,
         };
         let disabled = slot.blocked || view.disabled(slot.id);
-        let look = if disabled {
-            Look::Disabled
-        } else if input.steps.contains(&Step::Slot(slot.id)) {
+        let id = slot.id;
+        let pick = input.find(|step| *step == Step::Slot(id) || *step == Step::Token(id));
+        let look = if input.steps.contains(&Step::Slot(slot.id)) {
             Look::Selected
+        } else if disabled && pick.is_none() {
+            Look::Disabled
         } else {
             Look::Idle
         };
-        let id = slot.id;
         let values = values_label(slot);
         board.elements.push(
-            Element::new(ArtKey::Slot(seat), values.clone(), at)
-                .look(look)
-                .hint(hints::slot(slot, &values, disabled))
-                .pick(input.find(|step| *step == Step::Slot(id) || *step == Step::Token(id))),
+            Element::new(
+                if main {
+                    ArtKey::MainSlot(seat)
+                } else {
+                    ArtKey::Slot(seat)
+                },
+                values.clone(),
+                at,
+            )
+            .look(look)
+            .hint(hints::slot(slot, &values, disabled))
+            .pick(pick),
         );
-        if let Some(placed) = &slot.occupant {
-            let look = if placed.live {
-                Look::Idle
+        if disabled {
+            let (art, hint) = if slot.blocked {
+                (
+                    if board.layout.board == Board::Fuel {
+                        ArtKey::FuelLeakMarker
+                    } else {
+                        ArtKey::Blocker
+                    },
+                    format!("{}: blocked, it cannot be used.", slot.id),
+                )
             } else {
-                Look::Disabled
+                (
+                    ArtKey::Blocker,
+                    format!("{}: an active fault suppresses its effect.", slot.id),
+                )
             };
+            board.elements.push(Element::new(art, "X", at).hint(hint));
+        }
+        if let Some(piece) = placed_piece(slot, at) {
+            board.elements.push(piece);
+        }
+        if has_lights(station) && board.layout.board != Board::Icy {
+            let state = if slot.deployed { "on" } else { "off" };
             board.elements.push(
                 Element::new(
-                    ArtKey::Die(placed.seat, placed.value),
-                    placed.value.to_string(),
-                    at,
+                    if main {
+                        ArtKey::MainLight(slot.deployed)
+                    } else {
+                        ArtKey::Light(slot.deployed)
+                    },
+                    "",
+                    Anchor::SlotLight(slot.id),
                 )
-                .look(look)
-                .hint(format!(
-                    "{}: {} placed a {}.",
-                    slot.id, placed.seat, placed.value
+                .hint(format!("{}: light {state}.", slot.id)),
+            );
+            if main {
+                board.elements.push(
+                    Element::new(
+                        ArtKey::Switch,
+                        "",
+                        Anchor::SlotSwitch(slot.id, slot.deployed),
+                    )
+                    .hint(format!("{}: light {state}.", slot.id)),
+                );
+            }
+        }
+    }
+    board
+}
+
+/// Illustrated module with its interactive spaces and live pieces.
+pub(super) fn module_board(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> BoardScene {
+    let view = input.view;
+    let kind = layout.board;
+    let mut board = BoardScene::new(layout);
+    if kind == Board::Wind
+        && view.modules.wind.as_ref().is_some_and(|wind| wind.reverse)
+        && let Some(plate) = board.elements.first_mut()
+    {
+        plate.turn = 180.0;
+    }
+    if kind == Board::Faults
+        && let Some(faults) = &view.modules.faults
+    {
+        for (n, fault) in faults.active.iter().enumerate() {
+            board.elements.push(
+                Element::new(
+                    ArtKey::Fault(Some(*fault)),
+                    fault.name(),
+                    Anchor::ModuleCell(glide_path_rules::ModuleTag::SystemFaults, n),
+                )
+                .hint(fault.to_string()),
+            );
+        }
+        for n in faults.active.len()..faults.active.len() + faults.hidden.len() {
+            board.elements.push(
+                Element::new(
+                    ArtKey::Fault(None),
+                    "?",
+                    Anchor::ModuleCell(glide_path_rules::ModuleTag::SystemFaults, n),
+                )
+                .hint("A face-down fault, revealed during the flight."),
+            );
+        }
+    }
+    board = panel_elements(input, board, panel, true);
+    match kind {
+        Board::Fuel => {
+            if let Some(fuel) = &view.modules.fuel {
+                board.elements.push(
+                    Element::new(ArtKey::FuelMarker, fuel.level_label(), Anchor::FuelMarker).hint(
+                        format!("Fuel: {}. X means the flight is lost.", fuel.level_label()),
+                    ),
+                );
+            }
+        }
+        Board::Trainee => {
+            if let Some(trainee) = &view.modules.trainee {
+                for (n, value) in trainee.row.iter().enumerate() {
+                    board.elements.push(
+                        Element::new(
+                            ArtKey::TraineeToken(*value),
+                            value.to_string(),
+                            Anchor::ModuleCell(
+                                glide_path_rules::ModuleTag::Trainee,
+                                trainee.taken_left + n,
+                            ),
+                        )
+                        .hint(format!(
+                            "Trainee token {value}; each pilot takes from their end."
+                        )),
+                    );
+                }
+            }
+        }
+        Board::Icy => {
+            board.elements.push(
+                Element::new(ArtKey::BrakeMarker, "", Anchor::BrakeMarker).hint(format!(
+                    "Icy brakes: {} rungs completed.",
+                    view.modules.icy.as_ref().map_or(0, |icy| icy.completed)
                 )),
             );
         }
-        if slot.blocked {
+        Board::Wind => {
+            if let Some(wind) = &view.modules.wind {
+                let mut plane = Element::new(ArtKey::WindPlane, "", Anchor::WindPlane)
+                    .hint(format!("Wind: {:+} to speed.", wind.modifier()));
+                plane.turn = f32::from(u16::try_from(wind.position).unwrap_or(0)) * 18.0;
+                board.elements.push(plane);
+            }
+        }
+        _ => {}
+    }
+    board
+}
+
+/// Common controls drawn over the combined artwork, with modules kept on their own panel.
+pub(super) fn main(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> BoardScene {
+    let view = input.view;
+    let mut board = panel_elements(input, BoardScene::new(layout), panel, true);
+    // Icy Brakes replaces the ordinary brake spaces; cover their printed lights and values.
+    for slot in Panel::base().station(StationKind::Brakes) {
+        if panel.slot(slot.id).is_none() {
             board.elements.push(
-                Element::new(ArtKey::Blocker, "X", at)
-                    .hint(format!("{}: blocked, it cannot be used.", slot.id)),
+                Element::new(
+                    ArtKey::MainSlot(Some(Seat::Captain)),
+                    "X",
+                    Anchor::Slot(slot.id),
+                )
+                .look(Look::Disabled)
+                .hint("Ordinary brakes are replaced by Icy Brakes."),
+            );
+            board.elements.push(
+                Element::new(ArtKey::MainLight(false), "", Anchor::SlotLight(slot.id))
+                    .hint("Ordinary brakes are replaced by Icy Brakes."),
+            );
+            board.elements.push(
+                Element::new(ArtKey::Switch, "", Anchor::SlotSwitch(slot.id, false))
+                    .hint("Ordinary brakes are replaced by Icy Brakes."),
             );
         }
-        if has_lights(station) {
-            let state = if slot.deployed { "on" } else { "off" };
-            board.elements.push(
-                Element::new(ArtKey::Light(slot.deployed), "", Anchor::SlotLight(slot.id))
-                    .hint(format!("{}: light {state}.", slot.id)),
-            );
-        }
+    }
+    let mut axis = Element::new(ArtKey::Axis, "", Anchor::Axis)
+        .hint(hints::tilt(view.tilt, view.tuning.max_tilt));
+    axis.turn = horizon_turn(view.tilt, view.tuning.max_tilt);
+    board.elements.push(axis);
+    board.elements.push(
+        Element::new(ArtKey::DragMarker(Seat::Captain), "", Anchor::LowMarker)
+            .hint(format!("Low drag threshold: {}.", view.low)),
+    );
+    board.elements.push(
+        Element::new(
+            ArtKey::DragMarker(Seat::FirstOfficer),
+            "",
+            Anchor::HighMarker,
+        )
+        .hint(format!("High drag threshold: {}.", view.high)),
+    );
+    board.elements.push(
+        Element::new(ArtKey::BrakeMarker, "", Anchor::BrakeMarker)
+            .hint(format!("Brake rating: {}.", view.brake_rating)),
+    );
+    for n in 0..usize::from(view.focus_tokens) {
+        board.elements.push(
+            Element::new(ArtKey::Focus, "F", Anchor::FocusToken(n))
+                .hint(format!("{} Focus tokens held.", view.focus_tokens)),
+        );
+    }
+    let retry_pick = input.find(|step| *step == Step::SpendRetry);
+    for n in 0..usize::from(view.retry) {
+        board.elements.push(
+            Element::new(ArtKey::Retry, "R", Anchor::RetryToken(n))
+                .hint(format!(
+                    "{} Retry tokens held; click to reroll when offered.",
+                    view.retry
+                ))
+                .pick(retry_pick),
+        );
     }
     board
 }
@@ -242,8 +468,7 @@ pub(super) fn hand(input: Input<'_>, layout: &impl Layout) -> BoardScene {
                 .any(|step| matches!(step, Step::Die(d) if d.id == die.id));
             let look = if chosen { Look::Selected } else { Look::Idle };
             // Dice of one value are a single choice: any of them makes it.
-            let pick = input
-                .find(|step| matches!(step, Step::Die(d) | Step::SetAside(d) if d.value == value));
+            let pick = input.find(|step| matches!(step, Step::Die(d) if d.value == value));
             let hint = if pick.is_some() {
                 format!("Your {value}: click to choose it.")
             } else {

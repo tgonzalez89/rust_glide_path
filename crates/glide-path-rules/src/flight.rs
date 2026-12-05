@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::data::ModuleTag;
 use crate::outcome::LossReason;
 use crate::types::Seat;
 
@@ -12,6 +13,20 @@ pub enum RouteEvent {
     Fault,
     /// At the end of the round: the next round has no Briefing.
     RadioSilence,
+}
+
+impl RouteEvent {
+    /// The route events that need a module.
+    pub const ALL: [Self; 2] = [Self::Fault, Self::RadioSilence];
+
+    /// The module that supplies this event's rules.
+    #[must_use]
+    pub const fn required_module(self) -> ModuleTag {
+        match self {
+            Self::Fault => ModuleTag::SystemFaults,
+            Self::RadioSilence => ModuleTag::RadioSilence,
+        }
+    }
 }
 
 /// Weather at an altitude step (rules §8.10).
@@ -124,7 +139,7 @@ pub struct AltitudeStep {
     pub altitude: u16,
     /// Who places first in this round.
     pub first: Seat,
-    /// A Retry token becomes available when this step is reached.
+    /// A Retry token is still on this step.
     pub retry: bool,
     /// The weather during this round.
     #[serde(default)]

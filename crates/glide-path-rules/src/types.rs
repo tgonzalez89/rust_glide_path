@@ -98,7 +98,7 @@ pub struct Die {
 }
 
 impl Die {
-    /// The die turned to its opposite face (Mirror Image: `7 - value`).
+    /// The die turned to its opposite face (`7 - value`).
     pub const fn flipped(self) -> Self {
         Self {
             id: self.id,

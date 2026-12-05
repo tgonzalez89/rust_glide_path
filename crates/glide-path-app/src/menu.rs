@@ -194,9 +194,19 @@ fn pilot_options() -> Vec<Pilot> {
         .collect()
 }
 
-/// "S05 Mountain Gusts (Challenging: Crosswind)".
+/// "S05 Mountain Gusts (Challenging: Wind)".
 fn scenario_label(info: &ScenarioInfo) -> String {
-    let modules: Vec<String> = info.modules.iter().map(|m| format!("{m:?}")).collect();
+    let modules: Vec<String> = info
+        .modules
+        .iter()
+        .map(|m| {
+            if *m == glide_path_rules::ModuleTag::Wind && info.wind_reverse {
+                "Wind (reversed)".to_owned()
+            } else {
+                format!("{m:?}")
+            }
+        })
+        .collect();
     if modules.is_empty() {
         format!("{} {} ({})", info.id, info.name, info.tier)
     } else {
@@ -746,12 +756,12 @@ mod tests {
         assert_eq!(menu.spec().items(Screen::Local).len(), 5);
         menu.handle(MenuInput::Choose { item: 0, option: 4 }); // S04: one ability
         assert_eq!(menu.spec().items(Screen::Local).len(), 6);
-        menu.handle(MenuInput::Choose { item: 3, option: 8 }); // Calm Voice
+        menu.handle(MenuInput::Choose { item: 3, option: 2 }); // Adaptation
         let Launch::Local { scenario, .. } = menu.spec().settings.launch(GameKind::Local)? else {
             return Err("expected a local game".to_owned());
         };
         assert_eq!(scenario.id, "S04");
-        assert_eq!(scenario.chosen, vec![AbilityId::CalmVoice]);
+        assert_eq!(scenario.chosen, vec![AbilityId::Adaptation]);
         Ok(())
     }
 

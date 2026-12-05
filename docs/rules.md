@@ -41,7 +41,7 @@ relates*, not how anything looks. Visual layout and art are up to each front end
 | **Traffic** | Tokens on route segments representing other aircraft that block progress. |
 | **Focus token** | Shared resource: spend to change a die's value by ±1 when placing it. |
 | **Retry token** | Shared resource: spend to let both players reroll unplaced dice. |
-| **Module** | Optional rule package activated by a scenario (fuel, trainee, crosswind, …). |
+| **Module** | Optional rule package activated by a scenario (fuel, trainee, wind, …). |
 | **Scenario** | A full game setup: route + descent profile + modules + abilities count + extra setup. |
 
 ---
@@ -56,10 +56,10 @@ Everything the engine must model, where each thing may be placed, and how many t
 |---|---|---|---|
 | CPT die (blue d6) | 4 | CPT hand (hidden) → any slot allowed to CPT → returned at end of round | |
 | FO die (orange d6) | 4 | FO hand (hidden) → any slot allowed to FO → returned at end of round | |
-| Traffic die (neutral d6) | 1 | rolled only, never stays on the panel (except via abilities) | Standard 1–6 faces. **(tunable)** |
+| Traffic die (neutral d6) | 1 | rolled only, never stays on the panel (except via abilities) | Faces 2, 3, 3, 4, 4, 5. |
 | Traffic token | 12 | supply ↔ route segments | Limited supply. If supply is empty, no more traffic is added. |
 | Focus token | 3 | supply ↔ Focus Bank (max 3 on the panel) | Shared by both players. |
-| Retry token | 2 | descent-profile steps → Retry Bank → supply (spent) | |
+| Retry token | 3 | descent-profile steps → Retry Bank → supply; supply → Retry Bank (Mastery) | |
 | Tilt indicator | 1 | integer `tilt` | Starts at 0. |
 | Low Drag marker | 1 | integer `low` | Starts at 5 **(tunable)**. |
 | High Drag marker | 1 | integer `high` | Starts at 8 **(tunable)**. |
@@ -72,12 +72,12 @@ Everything the engine must model, where each thing may be placed, and how many t
 
 | Component | Module | Qty | Possible locations |
 |---|---|---|---|
-| Fuel gauge (integer) | Fuel / Fuel Leak | 1 | Starts at 20 **(tunable)**; loss at ≤ 0. |
+| Fuel gauge (integer) | Fuel / Fuel Leak | 1 | Starts at 20 **(tunable)**; loss below 0 (X). |
 | Fuel slot | Fuel | 1 | Panel; either seat, any value. |
 | Trainee board | Trainee | 1 | Row of 6 token positions, plus 1 CPT training slot and 1 FO training slot at the ends. |
 | Trainee tokens (values 1–6) | Trainee | 6 | Trainee board → taken by a player → placed on a slot as a die-substitute → discarded at end of round. |
 | Blocker marker | various | ≥ 6 | Placed on a slot to make it unusable (e.g. disabled Fuel slot, stuck gear, dead engines). |
-| Crosswind dial (integer position) | Crosswind | 1 | Ring of 8 positions; starts at 0. |
+| Wind ring (integer position) | Wind | 1 | Ring of 20 positions; starts at +3, or −3 when reversed. |
 | Icy Brake ladder | Icy Runway | 1 | Replaces the Brakes station: 4 rungs × 2 slots. |
 | Fault tokens | System Faults | 6 | Hidden on the Fault board → revealed (active) → cleared. |
 | Round timer | Timer | 1 | 60 s per round **(tunable)**. |
@@ -119,7 +119,7 @@ Otherwise `tilt` moves by `|cpt − fo|` toward the seat that played the higher 
 (CPT higher → `tilt -= diff`; FO higher → `tilt += diff`). Tilt is never reset between rounds.
 If `|tilt| > 2` **(tunable: max_tilt)** → **immediate loss (Stall)**.
 
-**Thrust.** Resolve when the second die is placed. `speed = cpt + fo + modifiers` (e.g. crosswind).
+**Thrust.** Resolve when the second die is placed. `speed = cpt + fo + modifiers` (e.g. wind).
 - Normal round: `speed < low` → advance 0; `low ≤ speed ≤ high` → advance 1; `speed > high` → advance 2.
 - Final round (see §5.4): the plane does not advance. Record `final_speed = speed` for the
   win check instead.
@@ -148,11 +148,11 @@ and persist across rounds. The *modified* value is what is checked against the s
 
 ### 3.4 Retry tokens
 
-At the start of a round, if the current altitude step shows a Retry icon, move one Retry token from
-the supply to the Retry Bank. During the Placement phase, the player whose turn it is may spend one
-Retry token (before placing). Then **each** player may reroll any subset of their unplaced dice,
-once. Engine note: this is a two-player sub-step — both players must submit their reroll choice
-before play continues.
+At setup, place one Retry token on each marked altitude step and leave the rest in the general
+supply. A profile may have at most three such steps. At the start of a round, move the token on
+the current step, if any, to the Retry Bank. During Placement, the active player may spend a
+banked token (before placing), returning it to the supply. Then **each** player may reroll any
+subset of their unplaced dice, once. Both players submit their reroll choice before play continues.
 
 ---
 
@@ -170,6 +170,10 @@ Each segment has:
 | `heading` | `Option<set of tilt values>` | If present, the plane may only **leave** this segment while `tilt` is in the set (§5.2). |
 | `events` | list | Symbols triggered when this is the current segment: `Fault`, `RadioSilence`. |
 | `is_runway` | bool | True only for the last segment. |
+
+`Fault` events require System Faults, and `RadioSilence` events require Radio Silence. Each of
+these modules also requires at least one matching event on the route; scenarios with either
+side missing are rejected. Traffic dice, traffic and headings are intrinsic route fields.
 
 Traffic placed on the runway segment must also be cleared before landing (it counts as traffic on
 the route).
@@ -211,7 +215,9 @@ Each round has three phases.
 - On a turn, the active player places exactly **one** die (or trainee token) on a legal slot, and
   its effect resolves immediately. Before placing, they may spend Retry and/or Focus tokens.
 - If the active player has no dice left but the partner does, the partner keeps taking turns.
-- The phase ends when all dice are placed (or the Timer runs out — §8.8).
+- If neither pilot can place a die, eligible pilots may use an available ability or decline.
+  If an ability makes a placement possible, play resumes; otherwise the round ends after all
+  eligible pilots decline. The Timer can still end the round (§8.8).
 - **Mandatory slots** need not be filled first, but must be filled by the end of the round.
 
 **Advancing the route** (triggered by Thrust). Move one segment at a time. For **each** single step:
@@ -229,7 +235,7 @@ An advance of 0 performs no checks.
 In order:
 1. **Mandatory check:** if either Attitude or Thrust slot is empty (and not exempt by scenario)
    → **loss (Controls Neglected)**.
-2. **Module end-of-round steps** (e.g. Fuel penalty, unresolved Icy Brake dice returned).
+2. **Module end-of-round steps** (e.g. unresolved Icy Brake dice returned).
 3. **RadioSilence:** if the current segment has `RadioSilence`, flag the next round to skip the Briefing.
 4. **Descend:** `step += 1`.
 5. Return all dice; discard placed trainee tokens; clear all slot occupants (persistent lights stay).
@@ -238,6 +244,8 @@ In order:
    - ground step reached but runway **not** reached → **loss (Short Landing)**.
    - runway reached early → keep playing (holding pattern; any further advance is an Overshoot).
    - otherwise → next round.
+7. **Fuel:** if the Fuel module is active and its slot was empty, burn the end-of-round penalty.
+   This also applies in the final round, before checking the landing.
 
 ### 5.4 Final Round
 
@@ -249,8 +257,8 @@ At the end of the round (after the Mandatory check), the crew **wins** if all of
 | W1 | No traffic tokens remain anywhere on the route. |
 | W2 | All Gear legs and all Flap stages are deployed (unless the scenario exempts them). |
 | W3 | `tilt == 0`. |
-| W4 | `final_speed ≤ brake_rating`. |
-| W5 | Every active module's win condition holds (e.g. all trainee tokens taken, icy ladder complete, fuel > 0). |
+| W4 | `final_speed ≤ brake_rating`; with Icy Brakes, speed must be strictly below the marker. |
+| W5 | Every active module's win condition holds (e.g. all trainee tokens taken, icy ladder complete, fuel not at X). |
 
 Otherwise → **loss (Rough Landing)**, with the failed conditions reported.
 
@@ -262,7 +270,7 @@ Otherwise → **loss (Rough Landing)**, with the failed conditions reported.
 | `Collision` | immediately | Leaving a segment that holds traffic. |
 | `Overshoot` | immediately | Leaving the runway segment. |
 | `OffCourse` | immediately | Leaving a segment with a heading window while tilt is outside it. |
-| `OutOfFuel` | immediately | Fuel ≤ 0 (Fuel / Fuel Leak modules). |
+| `OutOfFuel` | immediately | The Fuel marker reaches X (below 0). |
 | `ControlsNeglected` | end of round | Attitude or Thrust not fully filled. |
 | `ShortLanding` | end of round | Ground reached before the runway. |
 | `RoughLanding` | end of final round | Any of W1–W5 fails. |
@@ -280,22 +288,32 @@ Otherwise → **loss (Rough Landing)**, with the failed conditions reported.
 
 ---
 
-## 7. Special Abilities (original set)
+## 7. Special Abilities
 
 Each scenario lists how many abilities are in play (0–2). Abilities are shared by the crew unless
-stated otherwise. Abilities are used on your turn and don't use up the turn; each has its own
-usage counter.
+stated otherwise. Using an ability does not consume a placement.
 
 | # | Name | Timing / limit | Effect |
 |---|---|---|---|
-| A1 | **Steady Hands** | Once per round | When Attitude resolves, reduce the tilt change by 1 (minimum 0). Used before the pair resolves; spent when used. |
-| A2 | **Second Look** | Once per game per player | Reroll one of your own unplaced dice. |
-| A3 | **Mirror Image** | Once per game (crew) | Before placing, turn one of your dice to its opposite face (value becomes 7 − value). |
-| A4 | **Tower Liaison** | Passive | A Comms die may target either `value − 1` or `value` segments ahead (chosen when placing). |
-| A5 | **Spare Thermos** | Passive | Focus Bank capacity becomes 4; start the game with 1 Focus token. |
-| A6 | **Feathered Throttle** | Once per round | If the two Thrust dice differ by exactly 1, you may advance one segment less than normal. Used before the pair resolves; spent when used. |
-| A7 | **Cross-Check** | Once per round | After a player places on Gear or Flaps, the partner may immediately place a die on Comms out of turn. Declining doesn't use it up. |
-| A8 | **Calm Voice** | Once per game | Cancel the effect of a just-revealed Fault token (it is removed without effect). |
+| A1 | **Anticipation** | Once per round | Before placing their first die, the first player may reroll one die in hand. |
+| A2 | **Adaptation** | Once per game per player | Turn one unplayed die to its opposite face (`7 − value`). |
+| A3 | **Mastery** | Automatic | Equal Thrust dice gain one Retry token if one remains in the supply. |
+| A4 | **Synchronisation** | Once per round | Once Gear and Flaps each hold a die, the First Officer rolls and places an extra Traffic die on the control panel. |
+| A5 | **Working Together** | Once per round | Either pilot offers a die and the partner chooses one; exchange their values and return both dice to their owners. |
+| A6 | **Control** | Automatic | Equal Attitude dice gain one Focus token, up to the bank's capacity. |
+
+Synchronisation ignores slot colour, but the Traffic die must obey value, order, occupancy and
+blocker restrictions. Focus may adjust it normally. It may fill a mandatory space, but not a
+separate module-board space. Disabled spaces cannot be used. If no legal space exists,
+discard the extra die. It is not taken from a pilot's hand: it neither uses a placement nor
+draws a Low Visibility reserve die or triggers Turbulence. Trainee tokens do not count as dice
+for triggering Synchronisation, Mastery or Control.
+
+Working Together can interrupt placement, a Retry, a Synchronisation choice or the
+no-placement ability opportunity. The offered die's value is visible to the other player. If the partner
+has no die in hand there is no exchange, so the action is not offered. Reserve dice are not in
+hand; an unused Engine Out die still is. Each pilot sees the value received, but it is not
+announced publicly. In hot-seat play, switch pilots to use an out-of-turn ability.
 
 ---
 
@@ -305,14 +323,15 @@ Each module is described as: **Setup**, **Rules**, **Engine** (where it plugs in
 
 ### 8.1 Fuel
 - **Setup:** fuel gauge = 20. Add the Fuel slot (Either, any value).
-- **Rules:** placing a die on Fuel reduces fuel by the die's value. At end of round, if no die was
-  placed on Fuel this round, reduce fuel by 6 **(tunable)**, also in the final round. Fuel ≤ 0 at
-  any time → `OutOfFuel`.
+- **Rules:** placing a die on Fuel reduces fuel by the die's value. At the end of the round, if no
+  die was placed on Fuel, reduce fuel by 6 **(tunable)**, including in the final round. Zero is
+  safe; moving below 0 reaches X and immediately loses the game. There is no refuelling action.
 - **Engine:** new slot; end-of-round step; immediate loss check.
 
 ### 8.2 Fuel Leak
 - **Setup:** as Fuel, but the Fuel slot is blocked.
 - **Rules:** when Thrust resolves, reduce fuel by `|cpt − fo| + 1`. No end-of-round penalty.
+- **Compatibility:** Fuel and Fuel Leak are alternatives and cannot both be active.
 - **Engine:** blocks a slot; post-Thrust step.
 
 ### 8.3 Trainee
@@ -323,64 +342,77 @@ Each module is described as: **Setup**, **Rules**, **Engine** (where it plugs in
   the value). Resolve normally. Trainee tokens cannot be modified by Focus and cannot go on Focus
   slots. Each Training slot holds one die per round.
 - **Win condition (W5):** the row must be empty at the end of the final round.
+- Scenario validation requires enough remaining rounds to use all six tokens and enough dice
+  for mandatory controls, landing equipment and initial traffic.
 - **Engine:** new slots; a compound action (place die + place token); win condition.
 
-### 8.4 Crosswind
-- **Setup:** dial at position 0 on an 8-position ring. Values by position:
-  `[+2, +1, 0, −1, −2, −1, 0, +1]` **(tunable)**.
+### 8.4 Wind
+- **Setup:** the plane points at +3 on the white central space. The 20 positions clockwise are
+  `[+3, +3, +2, +2, +1, 0, −1, −2, −2, −3, −3, −3, −2, −2, −1, 0, +1, +2, +2, +3]`
+  **(tunable)**.
 - **Rules:** right after Attitude resolves (even if tilt didn't change), rotate the dial by `tilt`
-  positions (negative = one direction, positive = the other; wraps). When Thrust resolves, add the
+  positions (toward CPT = counterclockwise, toward FO = clockwise; wraps). When Thrust resolves, add the
   dial's current value to Speed — this also applies in the final round.
-- **Variant — Headwind:** same, but values are negated.
+- **Reversed (`wind_reverse: true`):** turn the ring 180 degrees; at a given plane orientation
+  its values are negated, so the initial modifier is −3. The setting defaults to `false` and
+  requires the Wind module.
 - **Engine:** post-Attitude step; Speed modifier.
 
 ### 8.5 Icy Runway
 - **Setup:** replace the Brakes station with the Icy Brake ladder: 4 rungs with values 2, 3, 4, 5.
-  Each rung has one CPT slot and one FO slot.
+  Each rung has one CPT-only slot and one slot open to either pilot.
 - **Rules:** a rung is completed when, in the same round, both its slots hold dice showing the
   rung's value. Completing a rung sets `brake_rating` to the rung value (and 6 after the last rung
   **(tunable)**). Rungs must be completed in order. You may not play on rungs that are already
   completed. Several rungs may be completed in one round. A die on a half-filled rung at end of
   round is wasted.
 - **Win condition (W5):** all 4 rungs completed.
+- Scenario validation checks that the remaining rounds and usable dice can cover the ladder,
+  mandatory controls, landing equipment and initial traffic, accounting for Stuck Gear,
+  Engine Out and custom dice and rung counts.
+- The final speed must be strictly below the marker; the marker past 5 permits speed at most 5.
 - **Engine:** replaces a station; pair-completion check; end-of-round cleanup; win condition.
 
 ### 8.6 Stuck Gear (scenario rule)
-- Block all Gear slots. W2 only requires Flaps. `low` stays at its start value.
+- Block all Gear slots. W2 only requires Flaps. `low` stays at its start value. With System
+  Faults, use only tokens clearable by the Captain: F1, F4 and F6.
 
 ### 8.7 Engine Out (scenario rule)
-- Block both Thrust slots. Thrust is no longer mandatory. After rolling, each player sets aside 1
-  die (only 3 are used). At end of round, the plane automatically advances 1 segment (with the
+- Block both Thrust slots. Thrust is no longer mandatory. Each player rolls normally and may
+  use any 3 of their 4 dice, leaving the last unused. At end of round, the plane advances 1 segment (with the
   normal per-step checks) and descends as usual, except in the final round. The final-round
   Speed is treated as 0.
-- With Low Visibility, the set-aside step is skipped and each player has one reserve die fewer.
-- The plane moves exactly one segment per round, so the route must have one segment per round
-  before the final one (the data loader checks this).
+- Low Visibility uses the normal hand and reserve: replacement dice are drawn as usual.
+- With a custom dice count, each player can use all but one die; at least two dice are required.
+- Engine Out cannot be combined with Fuel, Fuel Leak or Wind.
+- The approach track must have the same number of spaces as the remaining altitude track.
+  Scenario validation checks this, including any spaces skipped by Late Clearance.
 
 ### 8.8 Timer
-- **Rules:** placement ends when a timer (60 s) runs out. The timer keeps running during a
-  Reroll and a Cross-Check window. Unplaced dice are ignored, then the Mandatory check applies
+- **Rules:** start the timer (60 s) immediately after rolling. It runs during setup choices,
+  Rerolls and ability windows; placement ends when it runs out. Unplaced dice are ignored, then the Mandatory check applies
   as usual.
 - **Engine:** a deadline in game time (the engine passes the time in, so tests stay
   deterministic and the timer stops while the game is paused).
 
 ### 8.9 System Faults
-- **Setup:** 6 fault tokens shuffled face down. Each targets a station and requires a die to clear:
+- **Setup:** 6 fault tokens shuffled face down, except with Stuck Gear (§8.6). Each targets a
+  station and requires a die to clear:
 
   | Token | Disables | Cleared by |
   |---|---|---|
-  | F1 | Focus | FO die, value 2 |
-  | F2 | Brakes (or the Icy ladder) | CPT die, value 5 |
-  | F3 | Gear | FO die, value 4 |
-  | F4 | Flaps | CPT die, value 3 |
-  | F5 | CPT Comms | FO die, value 6 |
-  | F6 | FO Comms | CPT die, value 1 |
+  | F1 | Focus | Either pilot, value 1 |
+  | F2 | Brakes (or the Icy ladder) | FO die, value 2 |
+  | F3 | Gear | FO die, value 3 |
+  | F4 | Flaps | CPT die, value 4 |
+  | F5 | CPT Comms | FO die, value 5 |
+  | F6 | FO Comms | CPT die, value 6 |
 
 - **Rules:** when a `Fault` event triggers (§5.1), reveal one random hidden token. While active,
-  dice placed on the targeted station have no effect. A player may place a die matching the token's
+  the targeted spaces cannot be used. A player may place a die matching the token's
   seat and value onto the token: the token is removed, and the die is out of play for the rest of
   the round with no other effect. Active faults do not prevent winning.
-- **Engine:** route event; slot-effect suppression; new temporary slot.
+- **Engine:** route event; placement restriction; new temporary slot.
 
 ### 8.10 Weather (altitude effects)
 Applies during the round in which the current altitude step has the symbol.
@@ -392,10 +424,18 @@ Applies during the round in which the current altitude step has the symbol.
 - **Engine:** roll-phase modifier; post-placement step.
 
 ### 8.11 Late Clearance
-- Start at descent step 1 instead of 0 (skipping its Retry token and one round).
+- Start the number of spaces specified by the scenario below the profile's first space. Skip all
+  earlier spaces and their effects; their Retry tokens remain in the general supply. Apply the starting space's own
+  Retry, first-player and weather effects normally. Each skipped space removes one round.
+- Scenario data uses `LateClearance`. Set `late_clearance_offset: 2` (for example) to skip
+  two spaces; the default is 1. The offset
+  must be positive and leave at least two spaces: one regular round and the final landing round.
+  A non-default offset requires the module. Engine Out's route-length check uses the remaining
+  rounds.
 
 ### 8.12 Radio Silence
-- Route event: if present on the current segment at end of round, the next round has no Briefing.
+- **Setup:** the route must have at least one `RadioSilence` event.
+- **Rules:** if the event is present on the current segment at end of round, the next round has no Briefing.
   The crew goes straight from the end of the round to the roll.
 
 ---
@@ -465,19 +505,19 @@ Unlisted fields are zero/none.
 | S02 | Coastal Approach | MRB | Calm | — | 1 | |
 | S03 | Fuel Watch | RVK | Calm | Fuel | 2 | |
 | S04 | Training Flight | MRB | Calm | Trainee | 1 | |
-| S05 | Mountain Gusts | HLV | Brisk | Crosswind, Late Clearance | 1 | |
+| S05 | Mountain Gusts | HLV | Brisk | Wind, Late Clearance | 1 | |
 | S06 | Warning Lights | PNT | Brisk | System Faults | 2 | |
 | S07 | Running on Fumes | HLV | Calm | Fuel | 2 | |
 | S08 | Black Ice | TVL | Calm | Icy Runway | 2 | |
-| S09 | Leaking Tank | KRS | Squall | Fuel Leak, Timer | 1 | |
-| S10 | Ridge Instructor | ODN | Fogbank | Trainee, Crosswind | 0 | |
+| S09 | Leaking Tank | KRS | Squall | Fuel Leak, Timer, Radio Silence | 1 | |
+| S10 | Ridge Instructor | ODN | Fogbank | Trainee, Wind, System Faults | 0 | |
 | S11 | Dead Stick | HLV | Calm | Engine Out, Icy Runway | 2 | |
 | S12 | Jammed Wheels | ODN | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
 | S13 | Holding Over Saltmere | SLT | Tempest | Fuel, Timer | 2 | |
-| S14 | Glacier Checkride | GLC | Calm | Headwind, Icy Runway, Trainee | 2 | |
+| S14 | Glacier Checkride | GLC | Calm | Wind (reversed), Icy Runway, Trainee, Radio Silence | 2 | |
 
-Every module, route and profile is used by at least one scenario, and so are extra traffic and
-a fault selection (data tests check this). Abilities are dealt
+Every module, route and profile is used by at least one scenario, as is extra traffic (data tests
+check this). Abilities are dealt
 at random, so every ability turns up over time in the scenarios that have them.
 
 ---
@@ -497,33 +537,32 @@ returns an error and changes nothing.
 
 ### 10.3 Randomness and hidden information
 - All randomness goes through an injected seeded RNG (reproducible tests, replay, network sync).
-- The engine knows all dice; each player's **view** hides the partner's unplaced dice.
+- The engine knows all dice; each player's **view** hides the partner's unplaced dice except a
+  die offered through Working Together.
   Network/AI players receive views, never the full state.
 
 ### 10.4 Rule clarifications
 1. Heading windows check the segment being **left** (and any segment passed through).
 2. Comms beyond the runway has no effect.
 3. A player with no die that fits any slot (or no dice left) skips their turn; the partner
-   continues. If neither can place, the leftover dice are ignored and the round ends.
+   continues. If neither can place, eligible pilots may use an ability or decline before the
+   leftover dice are ignored and the round ends.
 4. Retry is spent by the active player before placing; both players then reroll once.
 5. Trainee tokens can fill mandatory slots.
-6. Traffic dice use a standard d6.
+6. Traffic die faces are 2, 3, 3, 4, 4 and 5, with equal probability.
 7. The Briefing is an explicit step: both players confirm they are ready (in any order) before
    the round starts and the dice are rolled.
 8. A player leaving the game for good loses it for the crew, unless the host lets the computer
    take the seat.
 9. Engine Out: the plane does not auto-advance at the end of the final round.
-10. Cross-Check: the partner's Comms placement is extra; whose turn it is does not change.
-11. Calm Voice: when a fault is revealed, either player may use it (the first one to do so).
-12. Abilities are used on the player's own turn and don't use up the turn. Steady Hands and
-    Feathered Throttle apply to the next resolution of their pair.
+10. Synchronisation's Traffic die is extra and does not change whose turn follows.
+11. Working Together restores the interrupted phase after the exchange.
+12. Ability use does not consume a die placement.
 13. Fault F2 also disables the Icy Brake ladder.
 14. The Fuel penalty also applies at the end of the final round.
-15. The Timer covers the whole placement phase, including a Reroll and a Cross-Check window.
-    It does not run during the Briefing, Engine Out's set-aside step or a Calm Voice window.
-16. A die placed on a station a fault disables never counts, even after the fault is cleared
-    that round: an Icy rung with one such die is not completed when the partner adds theirs.
-17. When a revealed fault has no tokens left to draw, nothing is revealed and no Calm Voice
-    window opens.
-18. Under Low Visibility with Engine Out, the die that would be set aside is the reserve's last,
-    so there is no set-aside step.
+15. The Timer starts after rolling and covers placement, Rerolls and ability windows. It does
+    not run during the Briefing.
+16. A fault-disabled space cannot accept dice or Trainee tokens until the fault is cleared.
+17. When a revealed fault has no tokens left to draw, nothing is revealed.
+18. Under Low Visibility with Engine Out, players draw replacements normally and leave one die
+    unused after their allowed placements.

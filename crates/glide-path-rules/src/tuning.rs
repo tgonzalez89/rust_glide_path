@@ -24,8 +24,9 @@ pub struct Tuning {
     pub fuel: i16,
     /// Fuel burnt at the end of a round with nothing on the Fuel slot.
     pub fuel_penalty: i16,
-    /// The Crosswind dial's speed modifier at each position (Headwind negates them).
-    pub crosswind: Vec<i8>,
+    /// The Wind ring's speed modifier at each position (reversing it negates them).
+    #[serde(alias = "crosswind")]
+    pub wind_values: Vec<i8>,
     /// The Icy Brake ladder's rung values, in order.
     pub icy_rungs: Vec<u8>,
     /// The brake rating once every rung is completed.
@@ -57,16 +58,20 @@ impl Tuning {
                 "the low drag threshold is above the high one",
             ),
             ((0..=6).contains(&self.max_tilt), "max tilt must be 0 to 6"),
+            (
+                self.retry_tokens <= 3,
+                "there can be at most 3 Retry tokens",
+            ),
             (self.focus_capacity <= 6, "Focus capacity must be at most 6"),
             (self.fuel > 0, "fuel must start above 0"),
             (self.fuel_penalty >= 0, "the fuel penalty can't be negative"),
             (
-                !self.crosswind.is_empty(),
-                "the crosswind dial needs a position",
+                !self.wind_values.is_empty(),
+                "the Wind ring needs a position",
             ),
             (
-                self.crosswind.iter().all(|v| v.abs() <= 6),
-                "crosswind values must be -6 to 6",
+                self.wind_values.iter().all(|v| (-6..=6).contains(v)),
+                "Wind values must be -6 to 6",
             ),
             (
                 (1..=6).contains(&self.icy_rungs.len()),
@@ -93,11 +98,13 @@ impl Default for Tuning {
             start_high: 8,
             max_tilt: 2,
             traffic_tokens: 12,
-            retry_tokens: 2,
+            retry_tokens: 3,
             focus_capacity: 3,
             fuel: 20,
             fuel_penalty: 6,
-            crosswind: vec![2, 1, 0, -1, -2, -1, 0, 1],
+            wind_values: vec![
+                3, 3, 2, 2, 1, 0, -1, -2, -2, -3, -3, -3, -2, -2, -1, 0, 1, 2, 2, 3,
+            ],
             icy_rungs: vec![2, 3, 4, 5],
             icy_final: 6,
             round_seconds: 60,

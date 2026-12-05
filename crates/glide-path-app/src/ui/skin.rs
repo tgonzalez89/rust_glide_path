@@ -4,7 +4,8 @@
 //! and, for hand-drawn plates, the anchors on them. Anything the skin does not name stays
 //! code-drawn. A plate's anchors replace the code layout of its board only when they cover
 //! every anchor the code layout has for the data at hand; otherwise the board falls back to
-//! the code layout (and the tests name the missing anchors).
+//! the code layout (and the tests name the missing anchors). Sliding track plates must also
+//! match the code geometry so the spaces stay aligned with the frame.
 //!
 //! ```ron
 //! Skin(
@@ -22,7 +23,7 @@
 
 use std::path::Path;
 
-use glide_path_rules::{Descent, Panel, Route};
+use glide_path_rules::{CockpitView, Descent, Panel, Route};
 use serde::Deserialize;
 
 use super::art::{Anchor, ArtKey, Board};
@@ -211,15 +212,46 @@ impl SkinLayout<'_> {
             _ => code,
         }
     }
+
+    fn choose_track(self, code: BoardLayout) -> BoardLayout {
+        match self.0.plate(code.board) {
+            Some(plate)
+                if (plate.width - code.width).abs() < 0.001
+                    && (plate.height - code.height).abs() < 0.001
+                    && code
+                        .anchors()
+                        .iter()
+                        .all(|(anchor, rect)| plate.get(*anchor) == Some(*rect)) =>
+            {
+                plate
+            }
+            _ => code,
+        }
+    }
 }
 
 impl Layout for SkinLayout<'_> {
+    fn main(&self, view: &CockpitView) -> Option<BoardLayout> {
+        self.0.art(ArtKey::Plate(Board::Main))?;
+        Some(CodeLayout::main_board(view))
+    }
+    fn module_board(&self, board: Board, view: &CockpitView) -> Option<BoardLayout> {
+        self.0.art(ArtKey::Plate(board))?;
+        CodeLayout::module_board(board, view)
+    }
+    fn track_frame(&self) -> BoardLayout {
+        self.choose_track(CodeLayout.track_frame())
+    }
+
     fn route(&self, route: &Route) -> BoardLayout {
-        self.choose(CodeLayout.route(route))
+        self.choose_track(CodeLayout.route(route))
+    }
+    fn route_overview(&self, route: &Route) -> BoardLayout {
+        self.choose(CodeLayout.route_overview(route))
     }
 
     fn descent(&self, descent: &Descent) -> BoardLayout {
-        self.choose(CodeLayout.descent(descent))
+        self.choose_track(CodeLayout.descent(descent))
     }
 
     fn panel(&self, panel: &Panel) -> BoardLayout {
@@ -291,6 +323,27 @@ mod tests {
         let skin = bundled()?;
         assert_ne!(skin.art, Vec::<ArtDef>::new());
         Ok(())
+    }
+
+    #[test]
+    fn sliding_track_plates_cannot_change_window_geometry() {
+        let code = CodeLayout.track_frame();
+        let anchors = code
+            .anchors()
+            .iter()
+            .skip(1)
+            .map(|(anchor, rect)| (*anchor, (rect.x + 1.0, rect.y, rect.w, rect.h)))
+            .collect();
+        let skin = Skin {
+            plates: vec![PlateDef {
+                board: Board::TrackFrame,
+                width: code.width,
+                height: code.height,
+                anchors,
+            }],
+            ..Skin::default()
+        };
+        assert_eq!(SkinLayout(&skin).track_frame(), code);
     }
 
     #[test]
@@ -389,6 +442,37 @@ mod tests {
             .ok_or("accepted")?;
         assert!(missing.contains("no file"), "{missing}");
         assert_eq!(Skin::from_files(&[]), Ok(Skin::default()));
+        Ok(())
+    }
+
+    #[cfg(feature = "embed-assets")]
+    #[test]
+    fn prepared_images_decode_and_match_embedded_files() -> Result<(), String> {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
+
+        let files: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/embedded_skin.rs"));
+        assert_eq!(bundled()?, Skin::from_files(files)?);
+        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/skin");
+        let mut count = 0;
+        for (name, embedded) in files {
+            if !name.starts_with("prepared/") {
+                continue;
+            }
+            count += 1;
+            let external = std::fs::read(assets.join(name)).map_err(|error| error.to_string())?;
+            assert_eq!(external, *embedded, "{name}");
+            Image::from_buffer(
+                embedded,
+                ImageType::Extension("png"),
+                CompressedImageFormats::NONE,
+                true,
+                ImageSampler::Default,
+                RenderAssetUsages::default(),
+            )
+            .map_err(|error| format!("{name}: {error}"))?;
+        }
+        assert!(count > 0, "no prepared images were embedded");
         Ok(())
     }
 

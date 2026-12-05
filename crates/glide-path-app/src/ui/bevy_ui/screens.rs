@@ -226,7 +226,12 @@ fn spawn_scenario_card(parent: &mut ChildSpawnerCommands, briefing: &Briefing) {
                     chips.spawn(note("No modules".to_owned()));
                 }
                 for tag in &info.modules {
-                    chips.spawn(chip(module_name(*tag).to_owned(), module_color(*tag)));
+                    let name = if *tag == glide_path_rules::ModuleTag::Wind && info.wind_reverse {
+                        "Wind (reversed)"
+                    } else {
+                        module_name(*tag)
+                    };
+                    chips.spawn(chip(name.to_owned(), module_color(*tag)));
                 }
                 let abilities = match info.abilities {
                     0 => "no special abilities".to_owned(),

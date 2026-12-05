@@ -1,6 +1,5 @@
 //! The round: briefing, the roll, the end of the round and the landing.
 
-use crate::abilities::AbilityId;
 use crate::events::Event;
 use crate::flight::{RouteEvent, Weather};
 use crate::outcome::{LossReason, Outcome, RuleError, WinFailure};
@@ -8,6 +7,16 @@ use crate::state::{Flow, Fx};
 use crate::types::{Die, DieId, Seat, StationKind};
 
 use super::{GlidePath, Phase, Window};
+
+/// Map the six equally likely physical faces to their printed traffic values.
+pub(super) const fn traffic_face(face: u8) -> u8 {
+    match face {
+        1 => 2,
+        2 | 3 => 3,
+        4 | 5 => 4,
+        _ => 5,
+    }
+}
 
 impl GlidePath {
     /// The weather this round.
@@ -40,14 +49,16 @@ impl GlidePath {
             return;
         };
         let core = &mut self.core;
-        if step.retry && core.retry_supply > 0 {
-            core.retry_supply -= 1;
+        if step.retry {
+            if let Some(current) = core.descent.steps.get_mut(core.descent.current) {
+                current.retry = false;
+            }
             core.retry += 1;
             fx.emit(Event::RetryCollected);
         }
         let here = core.route.here().cloned();
         for _ in 0..here.as_ref().map_or(0, |s| s.traffic_dice) {
-            let roll = fx.roll();
+            let roll = traffic_face(fx.roll());
             let target = (core.route.current + usize::from(roll - 1)).min(core.route.runway());
             let segment = match core.route.segments.get_mut(target) {
                 Some(segment) if core.traffic_supply > 0 => {
@@ -59,43 +70,16 @@ impl GlidePath {
             };
             fx.emit(Event::TrafficRolled { roll, segment });
         }
-        let revealed = if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
-            core.reveal_fault(fx)
-        } else {
-            None
-        };
+        if here.is_some_and(|s| s.has(RouteEvent::Fault)) {
+            core.reveal_fault(fx);
+        }
         self.roll(fx);
+        self.core.placement_started = fx.ctx.now;
         fx.emit(Event::RoundStarted {
             round: self.core.round,
             first: step.first,
         });
-        let calm = Seat::ALL
-            .into_iter()
-            .any(|seat| self.core.abilities.available(AbilityId::CalmVoice, seat));
-        match revealed {
-            Some(fault) if calm => self.open(
-                Window::CalmVoice {
-                    fault,
-                    first: step.first,
-                },
-                Seat::ALL.to_vec(),
-                fx,
-            ),
-            _ => self.after_roll(step.first, fx),
-        }
-    }
-
-    /// Once the dice are rolled: Engine Out's set-aside step (with Low Visibility the die
-    /// comes from the reserve, so there is nothing to choose), then placement.
-    pub(super) fn after_roll(&mut self, first: Seat, fx: &Fx<'_, '_>) {
-        if self.core.modules.engine_out && !self.weather(Weather::LowVisibility) {
-            self.phase = Phase::SetAside {
-                next: first,
-                done: Vec::new(),
-            };
-        } else {
-            self.start_placement(first, fx);
-        }
+        self.start_placement(step.first, fx);
     }
 
     pub(super) fn open(&mut self, window: Window, waiting: Vec<Seat>, fx: &mut Fx<'_, '_>) {
@@ -117,11 +101,7 @@ impl GlidePath {
             dice
         };
         for seat in Seat::ALL {
-            let mut reserve = dice - in_hand;
-            if low_visibility && core.modules.engine_out {
-                reserve = reserve.saturating_sub(1);
-            }
-            *core.reserve.get_mut(seat) = reserve;
+            *core.reserve.get_mut(seat) = dice - in_hand;
             let hand: Vec<Die> = (0..in_hand)
                 .map(|id| Die {
                     id: DieId(id),
@@ -145,30 +125,22 @@ impl GlidePath {
         if !core.panel.filled(StationKind::Attitude) || !core.panel.filled(StationKind::Thrust) {
             return Err(LossReason::ControlsNeglected);
         }
-        // Module steps: the Fuel penalty, then Engine Out's own advance (not in the final
-        // round, whose speed counts as 0).
-        if let Some(fuel) = &mut core.modules.fuel {
-            let starved = !fuel.leak && !fuel.fed;
-            fuel.fed = false;
-            if starved {
-                let penalty = core.tuning.fuel_penalty;
-                core.burn(penalty, fx)?;
-            }
-        }
         if core.descent.is_final() {
             if core.modules.engine_out {
                 core.final_speed = Some(0);
             }
+            core.end_fuel(fx)?;
             self.land(fx);
             return Ok(());
         }
         if core.modules.engine_out {
             core.advance(1, fx)?;
         }
-        let silence = core
-            .route
-            .here()
-            .is_some_and(|s| s.has(RouteEvent::RadioSilence));
+        let silence = core.modules.radio_silence
+            && core
+                .route
+                .here()
+                .is_some_and(|s| s.has(RouteEvent::RadioSilence));
         fx.emit(Event::RoundEnded { round: core.round });
         core.abilities.new_round();
         core.descent.current += 1;
@@ -178,6 +150,7 @@ impl GlidePath {
         if core.descent.is_final() && !core.route.at_runway() {
             return Err(LossReason::ShortLanding);
         }
+        core.end_fuel(fx)?;
         core.round = core.round.saturating_add(1);
         let round = core.round;
         let altitude = core.descent.step().map_or(0, |s| s.altitude);
@@ -219,7 +192,7 @@ impl GlidePath {
             failures.push(WinFailure::NotLevel { tilt: core.tilt });
         }
         let speed = core.final_speed.unwrap_or(u8::MAX);
-        if speed > core.brake_rating {
+        if speed > core.brake_rating || (core.modules.icy.is_some() && speed == core.brake_rating) {
             failures.push(WinFailure::TooFast {
                 speed,
                 brakes: core.brake_rating,

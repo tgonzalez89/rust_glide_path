@@ -9,19 +9,14 @@ use crate::abilities::{Abilities, AbilityId};
 use crate::data::Scenario;
 use crate::events::Event;
 use crate::flight::{Descent, Route};
-use crate::formulas::{
-    Reach, comms_reach, feathers, focus_capacity, leak_burn, speed_to_advance, thrust_speed,
-    tilt_change,
-};
+use crate::formulas::{comms_reach, leak_burn, speed_to_advance, thrust_speed, tilt_change};
 use crate::game::GlidePath;
 use crate::modules::{FaultId, Modules, Trainee};
 use crate::outcome::{LossReason, RuleError};
 use crate::panel::{Panel, Placed, Slot};
 use crate::placing::Placing;
 use crate::tuning::Tuning;
-use crate::types::{
-    Die, DieId, MAX_FACE, MIN_FACE, Seat, SeatMap, SeatRule, SlotId, StationKind, ValueSet,
-};
+use crate::types::{Die, DieId, MAX_FACE, MIN_FACE, Seat, SeatMap, SlotId, StationKind, ValueSet};
 
 /// An immediate loss, or nothing.
 pub(crate) type Flow = Result<(), LossReason>;
@@ -97,7 +92,7 @@ pub(crate) struct Core {
     pub(crate) round: u16,
     pub(crate) modules: Modules,
     pub(crate) abilities: Abilities,
-    /// Game time when this round's placement began (Timer).
+    /// Game time when this round's dice were rolled (Timer).
     pub(crate) placement_started: Duration,
     pub(crate) tuning: Tuning,
 }
@@ -109,7 +104,6 @@ pub(crate) struct Placement {
     pub(crate) slot: SlotId,
     /// Net Focus adjustment (costs its size in tokens).
     pub(crate) focus: i8,
-    pub(crate) reach: Reach,
 }
 
 impl Core {
@@ -117,8 +111,12 @@ impl Core {
     pub(crate) fn new(scenario: &Scenario) -> Result<Self, RuleError> {
         let bad = |why: &str| RuleError::BadScenario(why.to_owned());
         scenario.validate().map_err(RuleError::BadScenario)?;
-        let modules = Modules::new(&scenario.modules, &scenario.faults, &scenario.tuning);
-        let start = usize::from(modules.late_clearance);
+        let modules = Modules::new(&scenario.modules, &scenario.tuning, scenario.wind_reverse);
+        let start = if modules.late_clearance {
+            scenario.late_clearance_offset
+        } else {
+            0
+        };
         let tuning = scenario.tuning.clone();
         let placed = u8::try_from(scenario.route.traffic()).map_err(|_| bad("too much traffic"))?;
         let traffic_supply = tuning
@@ -129,6 +127,15 @@ impl Core {
         route.current = 0;
         let mut descent = scenario.descent.clone();
         descent.current = start;
+        for step in descent.steps.iter_mut().take(start) {
+            step.retry = false;
+        }
+        let track_retry = u8::try_from(descent.steps.iter().filter(|step| step.retry).count())
+            .map_err(|_| bad("too many Retry tokens on the altitude track"))?;
+        let retry_supply = tuning
+            .retry_tokens
+            .checked_sub(track_retry)
+            .ok_or_else(|| bad("more Retry tokens on the altitude track than available"))?;
         let mut panel = Panel::base();
         modules.adapt(&mut panel);
         Ok(Self {
@@ -143,10 +150,11 @@ impl Core {
             brake_rating: 0,
             focus: 0,
             retry: 0,
-            retry_supply: tuning.retry_tokens,
+            retry_supply,
             traffic_supply,
             final_speed: None,
-            round: u16::try_from(start + 1).unwrap_or(1),
+            round: u16::try_from(start + 1)
+                .map_err(|_| bad("Late Clearance offset exceeds the round counter"))?,
             modules,
             abilities: Abilities::default(),
             placement_started: Duration::ZERO,
@@ -177,26 +185,23 @@ impl Core {
         Placing {
             panel: &self.panel,
             modules: &self.modules,
-            abilities: &self.abilities,
             focus: self.focus,
         }
     }
 
     /// The most Focus tokens the crew may hold.
     pub(crate) fn focus_capacity(&self) -> u8 {
-        focus_capacity(&self.tuning, &self.abilities)
+        self.tuning.focus_capacity
     }
 
     /// The value `seat`'s die would have once placed, if the placement is legal.
     pub(crate) fn check_place(&self, seat: Seat, placement: Placement) -> Result<u8, RuleError> {
-        let Placement {
-            die,
-            slot,
-            focus,
-            reach,
-        } = placement;
+        if self.placements_left(seat) == 0 {
+            return Err(RuleError::NotNow);
+        }
+        let Placement { die, slot, focus } = placement;
         let die = self.die(seat, die)?;
-        self.placing().value(seat, die, slot, focus, reach)
+        self.placing().value(seat, die, slot, focus)
     }
 
     /// Place `seat`'s die and resolve the slot's effect.
@@ -207,22 +212,43 @@ impl Core {
         fx: &mut Fx<'_, '_>,
     ) -> Result<Flow, RuleError> {
         let value = self.check_place(seat, placement)?;
-        let Placement {
-            die,
-            slot,
-            focus,
-            reach,
-        } = placement;
+        let Placement { die, slot, focus } = placement;
         self.hands.get_mut(seat).retain(|d| d.id != die);
         self.focus = self.focus.saturating_sub(focus.unsigned_abs());
-        self.occupy(seat, slot, value)?;
+        self.occupy(seat, slot, value, false)?;
         fx.emit(Event::DiePlaced {
             seat,
             slot,
             value,
             focus,
         });
-        Ok(self.effect(slot, value, reach, fx))
+        Ok(self.effect(slot, value, fx))
+    }
+
+    pub(crate) fn place_traffic(
+        &mut self,
+        value: u8,
+        slot: SlotId,
+        focus: i8,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let (owner, value) = self.placing().traffic_value(value, slot, focus)?;
+        self.focus -= focus.unsigned_abs();
+        self.occupy(owner, slot, value, false)?;
+        let target = self
+            .panel
+            .slot_mut(slot)
+            .ok_or(RuleError::Internal("checked slot vanished"))?;
+        if let Some(piece) = &mut target.occupant {
+            piece.traffic_die = true;
+        }
+        fx.emit(Event::DiePlaced {
+            seat: Seat::FirstOfficer,
+            slot,
+            value,
+            focus,
+        });
+        Ok(self.effect(slot, value, fx))
     }
 
     /// The die value and the token, if `seat` may put `die` on their Training slot and the
@@ -233,6 +259,9 @@ impl Core {
         die: DieId,
         token_slot: SlotId,
     ) -> Result<(u8, u8), RuleError> {
+        if self.placements_left(seat) == 0 {
+            return Err(RuleError::NotNow);
+        }
         let die = self.die(seat, die)?;
         self.placing().train(seat, die, token_slot)
     }
@@ -249,7 +278,7 @@ impl Core {
         let (value, token) = self.check_train(seat, die, token_slot)?;
         self.hands.get_mut(seat).retain(|d| d.id != die);
         let training = Trainee::slot(seat);
-        self.occupy(seat, training, value)?;
+        self.occupy(seat, training, value, false)?;
         fx.emit(Event::DiePlaced {
             seat,
             slot: training,
@@ -259,29 +288,36 @@ impl Core {
         if let Some(trainee) = &mut self.modules.trainee {
             trainee.take(seat);
         }
-        self.occupy(seat, token_slot, token)?;
+        self.occupy(seat, token_slot, token, true)?;
         fx.emit(Event::TokenPlaced {
             seat,
             slot: token_slot,
             value: token,
         });
-        Ok(self.effect(token_slot, token, Reach::Near, fx))
+        Ok(self.effect(token_slot, token, fx))
     }
 
-    fn occupy(&mut self, seat: Seat, slot: SlotId, value: u8) -> Result<(), RuleError> {
+    fn occupy(
+        &mut self,
+        seat: Seat,
+        slot: SlotId,
+        value: u8,
+        trainee_token: bool,
+    ) -> Result<(), RuleError> {
         let target = self
             .panel
             .slot_mut(slot)
             .ok_or(RuleError::Internal("checked slot vanished"))?;
         target.occupant = Some(Placed {
             live: !self.modules.disabled(slot),
+            trainee_token,
             ..Placed::new(seat, value)
         });
         Ok(())
     }
 
     /// The effect of `value` placed on `slot` (rules §3.2, §8).
-    fn effect(&mut self, slot: SlotId, value: u8, reach: Reach, fx: &mut Fx<'_, '_>) -> Flow {
+    fn effect(&mut self, slot: SlotId, value: u8, fx: &mut Fx<'_, '_>) -> Flow {
         if self.modules.disabled(slot) {
             fx.emit(Event::Disabled { slot });
             return Ok(());
@@ -290,7 +326,7 @@ impl Core {
             StationKind::Attitude => self.attitude(fx),
             StationKind::Thrust => self.thrust(fx),
             StationKind::Comms => {
-                self.comms(comms_reach(value, reach), fx);
+                self.comms(comms_reach(value), fx);
                 Ok(())
             }
             StationKind::Gear => {
@@ -367,15 +403,20 @@ impl Core {
         let Some((cpt, fo)) = self.panel.pair(StationKind::Attitude) else {
             return Ok(());
         };
-        let steady = self.abilities.disarm(AbilityId::SteadyHands);
-        if steady {
+        if cpt == fo
+            && self.abilities.has(AbilityId::Control)
+            && self.station_has_two_dice(StationKind::Attitude)
+            && self.focus < self.focus_capacity()
+        {
+            self.focus += 1;
             fx.emit(Event::AbilityApplied {
-                ability: AbilityId::SteadyHands,
+                ability: AbilityId::Control,
             });
+            fx.emit(Event::FocusGained { total: self.focus });
         }
         if cpt != fo {
             let from = self.tilt;
-            self.tilt = clamp_i8(i16::from(from) + tilt_change(cpt, fo, steady));
+            self.tilt = clamp_i8(i16::from(from) + tilt_change(cpt, fo));
             fx.emit(Event::TiltChanged {
                 from,
                 to: self.tilt,
@@ -400,18 +441,24 @@ impl Core {
         let Some((cpt, fo)) = self.panel.pair(StationKind::Thrust) else {
             return Ok(());
         };
+        if cpt == fo
+            && self.abilities.has(AbilityId::Mastery)
+            && self.station_has_two_dice(StationKind::Thrust)
+            && self.retry_supply > 0
+        {
+            self.retry_supply -= 1;
+            self.retry += 1;
+            fx.emit(Event::AbilityApplied {
+                ability: AbilityId::Mastery,
+            });
+            fx.emit(Event::RetryCollected);
+        }
         let speed = thrust_speed(cpt, fo, self.modules.wind_modifier());
         if self.descent.is_final() {
             self.final_speed = Some(speed);
             fx.emit(Event::FinalSpeed { speed });
         } else {
-            let mut advance = speed_to_advance(speed, self.low, self.high);
-            if self.abilities.disarm(AbilityId::FeatheredThrottle) && feathers(cpt, fo, advance) {
-                advance -= 1;
-                fx.emit(Event::AbilityApplied {
-                    ability: AbilityId::FeatheredThrottle,
-                });
-            }
+            let advance = speed_to_advance(speed, self.low, self.high);
             fx.emit(Event::SpeedResolved { speed, advance });
             self.advance(advance, fx)?;
         }
@@ -421,15 +468,39 @@ impl Core {
         Ok(())
     }
 
+    fn station_has_two_dice(&self, station: StationKind) -> bool {
+        self.panel
+            .station(station)
+            .filter(|slot| {
+                slot.occupant
+                    .is_some_and(|piece| piece.live && !piece.trainee_token)
+            })
+            .count()
+            == 2
+    }
+
     /// Burn `amount` fuel; running out loses (rules §8.1).
     pub(crate) fn burn(&mut self, amount: i16, fx: &mut Fx<'_, '_>) -> Flow {
         let Some(fuel) = &mut self.modules.fuel else {
             return Ok(());
         };
-        fuel.level = fuel.level.saturating_sub(amount);
+        fuel.level = fuel.level.saturating_sub(amount).max(-1);
         fx.emit(Event::FuelChanged { level: fuel.level });
-        if fuel.level <= 0 {
+        if fuel.level < 0 {
             return Err(LossReason::OutOfFuel);
+        }
+        Ok(())
+    }
+
+    /// Apply the unfed Fuel penalty at the end of the round.
+    pub(crate) fn end_fuel(&mut self, fx: &mut Fx<'_, '_>) -> Flow {
+        let starved = self.modules.fuel.as_mut().is_some_and(|fuel| {
+            let starved = !fuel.leak && !fuel.fed;
+            fuel.fed = false;
+            starved
+        });
+        if starved {
+            self.burn(self.tuning.fuel_penalty, fx)?;
         }
         Ok(())
     }
@@ -475,33 +546,25 @@ impl Core {
         self.panel.slots.push(Slot::new(
             id.station,
             id.index,
-            SeatRule::Only(seat),
+            seat,
             ValueSet::of(&[value]),
         ));
         fx.emit(Event::FaultRevealed { fault });
         Some(fault)
     }
 
-    /// Cancel `fault` as it is revealed (Calm Voice): it and its token go.
-    pub(crate) fn cancel_fault(&mut self, fault: FaultId, fx: &mut Fx<'_, '_>) {
-        if let Some(faults) = &mut self.modules.faults {
-            faults.active.retain(|f| *f != fault);
-        }
-        self.panel.slots.retain(|s| s.id != fault.slot());
-        fx.emit(Event::FaultCancelled { fault });
-    }
-
-    /// Whether `seat` could put any die on Comms now (for Cross-Check).
-    pub(crate) fn can_use_comms(&self, seat: Seat) -> bool {
-        self.placing().any_fits(seat, self.hands.get(seat), |slot| {
-            slot.station == StationKind::Comms
-        })
+    /// How many dice `seat` may still place, including future reserve dice.
+    pub(crate) fn placements_left(&self, seat: Seat) -> usize {
+        let dice = self.hands.get(seat).len() + usize::from(*self.reserve.get(seat));
+        dice.saturating_sub(usize::from(self.modules.engine_out))
     }
 
     /// Whether `seat` could place any die at all now (with some Focus, or by training).
     pub(crate) fn can_place(&self, seat: Seat) -> bool {
-        self.placing()
-            .any_fits(seat, self.hands.get(seat), |_| true)
+        self.placements_left(seat) > 0
+            && self
+                .placing()
+                .any_fits(seat, self.hands.get(seat), |_| true)
     }
 
     /// Fly `steps` segments, checking each segment as it is left (rules §5.2).
@@ -552,7 +615,6 @@ mod tests {
                 die: DieId(die),
                 slot,
                 focus: 0,
-                reach: Reach::Near,
             },
             &mut fx,
         )
@@ -751,7 +813,6 @@ mod tests {
                     die: DieId(3),
                     slot: slot(Comms, 1),
                     focus: 2,
-                    reach: Reach::Near
                 }
             ),
             Ok(6)
@@ -762,7 +823,6 @@ mod tests {
                 die: DieId(3),
                 slot: slot(Comms, 1),
                 focus: -2,
-                reach: Reach::Near,
             },
             &mut fx,
         )?
@@ -775,7 +835,6 @@ mod tests {
                     die: DieId(3),
                     slot: slot(Comms, 2),
                     focus: 0,
-                    reach: Reach::Near
                 }
             ),
             Err(RuleError::NoSuchDie(DieId(3)))

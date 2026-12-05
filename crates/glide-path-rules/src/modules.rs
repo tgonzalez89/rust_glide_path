@@ -16,32 +16,38 @@ use crate::tuning::Tuning;
 use crate::types::{Seat, SeatRule, SlotId, StationKind, ValueSet};
 
 /// The active modules and their state.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent scenario modules can be combined"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Modules {
     /// Fuel or Fuel Leak.
     pub fuel: Option<Fuel>,
     /// Trainee.
     pub trainee: Option<Trainee>,
-    /// Crosswind or Headwind.
+    /// Wind.
     pub wind: Option<Wind>,
     /// Icy Runway.
     pub icy: Option<Icy>,
     /// System Faults.
     pub faults: Option<Faults>,
+    /// Radio Silence: a marked route space skips the following briefing.
+    pub radio_silence: bool,
     /// Timer: placement time per round.
     pub timer: Option<Duration>,
-    /// Engine Out: Thrust is blocked, each pilot sets a die aside, the plane advances by itself.
+    /// Engine Out: Thrust is blocked, each pilot leaves one die unused, the plane advances.
     pub engine_out: bool,
     /// Stuck Gear: the gear is blocked.
     pub stuck_gear: bool,
-    /// Late Clearance: the game starts one step lower.
+    /// Late Clearance: the game starts below the first step.
     pub late_clearance: bool,
 }
 
 /// The fuel gauge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fuel {
-    /// Fuel left; at 0 or below the crew loses.
+    /// Fuel left; 0 is safe and -1 represents the X space.
     pub level: i16,
     /// Fuel Leak: the Fuel slot is blocked and uneven Thrust burns fuel instead.
     pub leak: bool,
@@ -49,14 +55,31 @@ pub struct Fuel {
     pub fed: bool,
 }
 
+impl Fuel {
+    /// The displayed track position, including X after running out.
+    #[must_use]
+    pub fn level_label(&self) -> String {
+        if self.level < 0 {
+            "X".to_owned()
+        } else {
+            self.level.to_string()
+        }
+    }
+}
+
 /// The Trainee board.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Trainee {
     /// Token values left in the row: the Captain's end first, the First Officer's last.
     pub row: Vec<u8>,
+    /// Number of tokens taken from the Captain's end.
+    #[serde(default)]
+    pub taken_left: usize,
 }
 
 impl Trainee {
+    pub(crate) const TOKEN_VALUES: [u8; 6] = [1, 2, 3, 4, 5, 6];
+
     /// The token nearest `seat`'s end of the row.
     #[must_use]
     pub fn next_for(&self, seat: Seat) -> Option<u8> {
@@ -69,7 +92,10 @@ impl Trainee {
     /// Take the token nearest `seat`'s end.
     pub(crate) fn take(&mut self, seat: Seat) -> Option<u8> {
         match seat {
-            Seat::Captain if !self.row.is_empty() => Some(self.row.remove(0)),
+            Seat::Captain if !self.row.is_empty() => {
+                self.taken_left += 1;
+                Some(self.row.remove(0))
+            }
             Seat::Captain => None,
             Seat::FirstOfficer => self.row.pop(),
         }
@@ -88,11 +114,13 @@ impl Trainee {
     }
 }
 
-/// The Crosswind (or Headwind) dial.
+/// The Wind ring.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wind {
     /// The dial's position.
     pub position: usize,
+    /// Whether the ring is reversed.
+    pub reverse: bool,
     /// The speed modifier at each position.
     pub values: Vec<i8>,
 }
@@ -145,17 +173,17 @@ impl Icy {
 /// A fault token (rules §8.9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum FaultId {
-    /// Disables Focus; cleared by an FO 2.
+    /// Disables Focus; cleared by either pilot's 1.
     F1,
-    /// Disables Brakes; cleared by a CPT 5.
+    /// Disables Brakes; cleared by an FO 2.
     F2,
-    /// Disables Gear; cleared by an FO 4.
+    /// Disables Gear; cleared by an FO 3.
     F3,
-    /// Disables Flaps; cleared by a CPT 3.
+    /// Disables Flaps; cleared by a CPT 4.
     F4,
-    /// Disables the Captain's Comms; cleared by an FO 6.
+    /// Disables the Captain's Comms; cleared by an FO 5.
     F5,
-    /// Disables the First Officer's Comms; cleared by a CPT 1.
+    /// Disables the First Officer's Comms; cleared by a CPT 6.
     F6,
 }
 
@@ -165,14 +193,14 @@ impl FaultId {
 
     /// The seat and value that clear it.
     #[must_use]
-    pub const fn cleared_by(self) -> (Seat, u8) {
+    pub const fn cleared_by(self) -> (SeatRule, u8) {
         match self {
-            Self::F1 => (Seat::FirstOfficer, 2),
-            Self::F2 => (Seat::Captain, 5),
-            Self::F3 => (Seat::FirstOfficer, 4),
-            Self::F4 => (Seat::Captain, 3),
-            Self::F5 => (Seat::FirstOfficer, 6),
-            Self::F6 => (Seat::Captain, 1),
+            Self::F1 => (SeatRule::Either, 1),
+            Self::F2 => (SeatRule::Only(Seat::FirstOfficer), 2),
+            Self::F3 => (SeatRule::Only(Seat::FirstOfficer), 3),
+            Self::F4 => (SeatRule::Only(Seat::Captain), 4),
+            Self::F5 => (SeatRule::Only(Seat::FirstOfficer), 5),
+            Self::F6 => (SeatRule::Only(Seat::Captain), 6),
         }
     }
 
@@ -247,6 +275,11 @@ impl FaultId {
 impl fmt::Display for FaultId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (seat, value) = self.cleared_by();
+        let seat = match seat {
+            SeatRule::Only(Seat::Captain) => "CPT",
+            SeatRule::Only(Seat::FirstOfficer) => "FO",
+            SeatRule::Either => "either pilot",
+        };
         write!(
             f,
             "{} ({} out; {seat} {value} clears it)",
@@ -290,12 +323,8 @@ impl Modules {
         self.wind.as_ref().map_or(0, Wind::modifier)
     }
 
-    pub(crate) fn new(tags: &[ModuleTag], faults: &[FaultId], tuning: &Tuning) -> Self {
+    pub(crate) fn new(tags: &[ModuleTag], tuning: &Tuning, wind_reverse: bool) -> Self {
         let has = |tag| tags.contains(&tag);
-        let wind = |sign: i8| Wind {
-            position: 0,
-            values: tuning.crosswind.iter().map(|v| v * sign).collect(),
-        };
         Self {
             fuel: (has(ModuleTag::Fuel) || has(ModuleTag::FuelLeak)).then(|| Fuel {
                 level: tuning.fuel,
@@ -303,28 +332,33 @@ impl Modules {
                 fed: false,
             }),
             trainee: has(ModuleTag::Trainee).then(|| Trainee {
-                row: (1..=6).collect(),
+                row: Trainee::TOKEN_VALUES.to_vec(),
+                taken_left: 0,
             }),
-            wind: if has(ModuleTag::Crosswind) {
-                Some(wind(1))
-            } else if has(ModuleTag::Headwind) {
-                Some(wind(-1))
-            } else {
-                None
-            },
+            wind: has(ModuleTag::Wind).then(|| Wind {
+                position: 0,
+                reverse: wind_reverse,
+                values: tuning
+                    .wind_values
+                    .iter()
+                    .map(|value| if wind_reverse { -*value } else { *value })
+                    .collect(),
+            }),
             icy: has(ModuleTag::IcyRunway).then(|| Icy {
                 rungs: tuning.icy_rungs.clone(),
                 completed: 0,
                 final_rating: tuning.icy_final,
             }),
             faults: has(ModuleTag::SystemFaults).then(|| Faults {
-                hidden: if faults.is_empty() {
-                    FaultId::ALL.to_vec()
-                } else {
-                    faults.to_vec()
-                },
+                hidden: FaultId::ALL
+                    .into_iter()
+                    .filter(|fault| {
+                        !has(ModuleTag::StuckGear) || fault.cleared_by().0.allows(Seat::Captain)
+                    })
+                    .collect(),
                 active: Vec::new(),
             }),
+            radio_silence: has(ModuleTag::RadioSilence),
             timer: has(ModuleTag::Timer).then(|| Duration::from_secs(tuning.round_seconds)),
             engine_out: has(ModuleTag::EngineOut),
             stuck_gear: has(ModuleTag::StuckGear),
@@ -353,7 +387,7 @@ impl Modules {
             panel.slots.retain(|s| s.id.station != StationKind::Brakes);
             let mut index = 0;
             for (rung, value) in (0..).zip(&icy.rungs) {
-                for seat in [cpt, fo] {
+                for seat in [cpt, SeatRule::Either] {
                     let mut slot =
                         Slot::new(StationKind::IcyRung, index, seat, ValueSet::of(&[*value]));
                     // Rungs go in order: a rung needs the one before completed.
@@ -414,19 +448,23 @@ mod tests {
     fn the_wind_dial_wraps() {
         let mut wind = Wind {
             position: 0,
-            values: Tuning::default().crosswind,
+            reverse: false,
+            values: Tuning::default().wind_values,
         };
         wind.turn(-1);
-        assert_eq!((wind.position, wind.modifier()), (7, 1));
+        assert_eq!((wind.position, wind.modifier()), (19, 3));
         wind.turn(2);
-        assert_eq!((wind.position, wind.modifier()), (1, 1));
+        assert_eq!((wind.position, wind.modifier()), (1, 3));
         wind.turn(2);
-        assert_eq!(wind.modifier(), -1);
+        assert_eq!(wind.modifier(), 2);
     }
 
     #[test]
     fn trainee_tokens_come_from_each_end() {
-        let mut trainee = Trainee { row: vec![4, 1, 6] };
+        let mut trainee = Trainee {
+            row: vec![4, 1, 6],
+            taken_left: 0,
+        };
         assert_eq!(trainee.next_for(Seat::Captain), Some(4));
         assert_eq!(trainee.next_for(Seat::FirstOfficer), Some(6));
         assert_eq!(trainee.take(Seat::FirstOfficer), Some(6));
@@ -451,7 +489,7 @@ mod tests {
             ModuleTag::StuckGear,
             ModuleTag::Trainee,
         ];
-        let modules = Modules::new(&tags, &[], &Tuning::default());
+        let modules = Modules::new(&tags, &Tuning::default(), false);
         let mut panel = Panel::base();
         modules.adapt(&mut panel);
         assert_eq!(panel.station(StationKind::Brakes).count(), 0);

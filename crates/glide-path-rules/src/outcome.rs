@@ -69,9 +69,6 @@ pub enum RuleError {
     /// The ability is not in play or is used up.
     #[error("{0} is not available")]
     NotAvailable(AbilityId),
-    /// Cross-Check only allows a die on Comms.
-    #[error("Cross-Check only allows a die on Comms")]
-    CommsOnly,
     /// No Retry token to spend.
     #[error("there is no Retry token")]
     NoRetry,

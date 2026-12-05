@@ -96,6 +96,10 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
             println!("  The game is paused ('p' goes on).");
             continue;
         }
+        if line.eq_ignore_ascii_case("c") && flight.switch_actor() {
+            prompted = 0;
+            continue;
+        }
         if line.eq_ignore_ascii_case("b") {
             if flight.back() {
                 prompted = 0;
@@ -104,21 +108,23 @@ pub(crate) fn play(table: &Table, keyboard: &Keyboard) -> std::io::Result<Option
             }
             continue;
         }
-        let picked = line
-            .parse::<usize>()
-            .ok()
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|index| flight.pick(index));
-        match picked {
-            Some(Picked::Action(action)) => flight.submit(table, action),
-            Some(Picked::Deeper) => prompted = 0,
-            None if choices.is_empty() => {
-                println!("  Nothing to do right now. ('q' leaves the game)");
-            }
-            None => {
-                println!("  Type a number from 1 to {}.", choices.len());
-                prompted = 0;
-            }
+        pick_choice(table, &mut flight, &line, choices.len(), &mut prompted);
+    }
+}
+
+fn pick_choice(table: &Table, flight: &mut Flight, line: &str, count: usize, prompted: &mut u64) {
+    let picked = line
+        .parse::<usize>()
+        .ok()
+        .and_then(|n| n.checked_sub(1))
+        .and_then(|index| flight.pick(index));
+    match picked {
+        Some(Picked::Action(action)) => flight.submit(table, action),
+        Some(Picked::Deeper) => *prompted = 0,
+        None if count == 0 => println!("  Nothing to do right now. ('q' leaves the game)"),
+        None => {
+            println!("  Type a number from 1 to {count}.");
+            *prompted = 0;
         }
     }
 }
@@ -179,7 +185,7 @@ fn intro(table: &Table, crew: &Crew) {
         ),
         _ => println!(
             "\nBoth pilots are at this computer. Type the number of a choice; 'b' goes back a \
-             step, 'q' leaves the game."
+             step, 'c' switches pilots, 'q' leaves the game."
         ),
     }
     if table.is_local() {

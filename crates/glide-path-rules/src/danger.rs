@@ -71,14 +71,28 @@ impl CockpitView {
     #[must_use]
     pub fn danger(&self, action: &Action) -> Option<Danger> {
         let filled = match action {
-            Action::PlaceDie { slot, .. } | Action::PlaceFar { slot, .. } => Some(*slot),
+            Action::PlaceDie { slot, .. } => Some(*slot),
             Action::Train { token_slot, .. } => Some(*token_slot),
-            Action::SetAside { .. } => None,
             _ => return None,
         };
         let after = self.try_out(action)?;
         if let Phase::Finished(outcome) = &after.phase {
             return (!outcome.is_win()).then(|| Danger::Ends(outcome.clone()));
+        }
+        // An extra Traffic die may fill a mandatory space or another landing requirement.
+        if after
+            .core
+            .abilities
+            .available(crate::AbilityId::Synchronisation, Seat::FirstOfficer)
+            || matches!(
+                after.phase,
+                Phase::Window {
+                    window: crate::Window::Synchronisation { .. },
+                    ..
+                }
+            )
+        {
+            return None;
         }
         let open: Vec<StationKind> = [StationKind::Attitude, StationKind::Thrust]
             .into_iter()
@@ -87,7 +101,8 @@ impl CockpitView {
             .filter(|s| Some(s.id) != filled)
             .map(|s| s.id.station)
             .collect();
-        let left = (self.hand.len() + usize::from(self.reserve)).saturating_sub(1);
+        let left = (self.hand.len() + usize::from(self.reserve))
+            .saturating_sub(1 + usize::from(self.modules.engine_out));
         if left < open.len() {
             return Some(Danger::Strands { open, left });
         }
@@ -125,13 +140,7 @@ fn doomed(game: &GlidePath) -> Vec<WinFailure> {
         failures.push(WinFailure::NotLevel { tilt: core.tilt });
     }
     let needs = needs(core, &mut failures);
-    let dice = |seat: Seat| {
-        let held = core.hands.get(seat).len() + usize::from(*core.reserve.get(seat));
-        match &game.phase {
-            Phase::SetAside { done, .. } if !done.contains(&seat) => held.saturating_sub(1),
-            _ => held,
-        }
-    };
+    let dice = |seat: Seat| core.placements_left(seat);
     let fixed = |seat: Seat| needs.iter().filter(|(s, _)| *s == seat).count();
     for seat in Seat::ALL {
         if dice(seat) < fixed(seat) {
@@ -224,7 +233,9 @@ fn needs(core: &Core, failures: &mut Vec<WinFailure>) -> Vec<Need> {
             }
         }
     }
-    let Some(speed) = core.final_speed.filter(|speed| *speed > core.brake_rating) else {
+    let Some(speed) = core.final_speed.filter(|speed| {
+        *speed > core.brake_rating || (core.modules.icy.is_some() && *speed == core.brake_rating)
+    }) else {
         return needs;
     };
     let too_fast = WinFailure::TooFast {
@@ -233,7 +244,7 @@ fn needs(core: &Core, failures: &mut Vec<WinFailure>) -> Vec<Need> {
     };
     if let Some(icy) = &core.modules.icy {
         // The finished ladder (needed anyway) gives the final rating.
-        if speed > icy.final_rating {
+        if speed >= icy.final_rating {
             failures.push(too_fast);
         }
         return needs;
@@ -347,7 +358,28 @@ mod tests {
         );
         assert_eq!(view.danger(&place(1, StationKind::Attitude)), None);
         assert_eq!(view.danger(&place(1, StationKind::Thrust)), None);
-        assert_eq!(view.danger(&Action::Pass), None);
+        Ok(())
+    }
+
+    #[test]
+    fn engine_out_unused_die_cannot_save_an_empty_control() -> Result<(), crate::outcome::RuleError>
+    {
+        let mut scenario = crate::testing::scenario(clear(3), 3);
+        scenario.modules.push(crate::data::ModuleTag::EngineOut);
+        let mut game = placing(Core::new(&scenario)?, &[3, 1, 1, 1], &[3, 1]);
+        put(&mut game, CPT, 0, slot(StationKind::Attitude, 0))?;
+        let view = game.view(FO);
+        assert_eq!(
+            view.danger(&Action::PlaceDie {
+                die: DieId(1),
+                slot: slot(StationKind::Comms, 1),
+                focus: 0,
+            }),
+            Some(Danger::Strands {
+                open: vec![StationKind::Attitude],
+                left: 0,
+            })
+        );
         Ok(())
     }
 

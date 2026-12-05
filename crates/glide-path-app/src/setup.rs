@@ -517,8 +517,20 @@ pub(crate) mod tests {
 
     /// A local game of S00 for two people at this computer, started.
     pub(crate) fn two_people(seed: u64) -> Result<Table, String> {
+        two_people_with_ability(seed, None)
+    }
+
+    pub(crate) fn two_people_with_ability(
+        seed: u64,
+        ability: Option<glide_path_rules::AbilityId>,
+    ) -> Result<Table, String> {
+        let mut scenario = scenario()?;
+        if let Some(ability) = ability {
+            scenario.abilities = 1;
+            scenario.chosen = vec![ability];
+        }
         let pending = spawn(Launch::Local {
-            scenario: Box::new(scenario()?),
+            scenario: Box::new(scenario),
             pilots: SeatMap {
                 captain: Pilot::Human,
                 first_officer: Pilot::Human,

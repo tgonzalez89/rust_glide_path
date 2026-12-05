@@ -1,15 +1,20 @@
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::time::Duration;
 
 use glide_path_rules::{
-    AbilityId, Action, Catalogue, CockpitView, DieId, GlidePath, ModuleTag, Seat, StationKind, Step,
+    AbilityId, Action, Catalogue, CockpitView, DieId, GlidePath, ModuleTag, Seat, SlotId,
+    StationKind, Step,
 };
 use tabletop_core::choice::{ActionTree, Choice, all_actions};
 use tabletop_core::{Engine, Status};
 
 use super::{BoardScene, Click, Element, Input, Look, Prompt, Scene, build};
-use crate::ui::art::{Anchor, ArtKey, Note, Zone};
-use crate::ui::layout::CodeLayout;
+use crate::ui::art::{Anchor, ArtKey, Board, Note, Zone};
+use crate::ui::layout::{
+    CodeLayout, TRACK_DESCENT_X, TRACK_PREVIEW_HEIGHT, TRACK_ROUTE_X, track_left,
+};
+use crate::ui::skin::{Skin, SkinLayout};
 
 const CPT: Seat = Seat::Captain;
 const FO: Seat = Seat::FirstOfficer;
@@ -54,6 +59,20 @@ fn scene_for(view: &CockpitView, steps: &[Step]) -> Scene {
     scene_with(view, &view.options(steps), steps, &[])
 }
 
+fn main_scene(view: &CockpitView, steps: &[Step]) -> Result<Scene, String> {
+    let skin = Skin::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))?;
+    let options = view.options(steps);
+    Ok(build(
+        Input {
+            view,
+            choices: &options,
+            steps,
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    ))
+}
+
 /// Choices whose actions do not matter to the scene.
 fn choices(steps: impl IntoIterator<Item = Step>) -> Vec<Choice<Step, Action>> {
     steps
@@ -89,24 +108,32 @@ fn every_element_sits_on_an_anchor_of_its_board() -> Result<(), String> {
 }
 
 #[test]
-fn the_route_shows_the_plane_runway_and_traffic() -> Result<(), String> {
-    let view = engine("S00")?.view(CPT);
+fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), String> {
+    let mut view = engine("S00")?.view(CPT);
+    view.route.segments.first_mut().ok_or("no segment")?.traffic = 3;
     let scene = scene_for(&view, &[]);
-    let route = &scene.route;
-    let plane = route
-        .elements
+    let traffic: usize = view
+        .route
+        .segments
         .iter()
-        .find(|e| e.art == ArtKey::Plane)
-        .ok_or("no plane")?;
-    assert_eq!(plane.at, Anchor::PlaneSpot(view.route.current));
-    assert_eq!(count(route, |e| e.art == ArtKey::Runway), 1);
-    let traffic: usize = view.route.segments.iter().filter(|s| s.traffic > 0).count();
-    assert_eq!(count(route, |e| e.art == ArtKey::Traffic), traffic);
+        .map(|s| usize::from(s.traffic))
+        .sum();
+    for route in [&scene.route, &scene.route_overview] {
+        assert_eq!(count(route, |e| e.art == ArtKey::Plane), 0);
+        assert_eq!(count(route, |e| e.art == ArtKey::Runway), 1);
+        assert_eq!(count(route, |e| e.art == ArtKey::Traffic), traffic);
+        for token in 0..3 {
+            assert_eq!(
+                element(route, Anchor::SegmentTrafficPiece(0, token))?.art,
+                ArtKey::Traffic
+            );
+        }
+    }
     Ok(())
 }
 
 #[test]
-fn the_briefing_offers_ready_and_marks_the_current_step() -> Result<(), String> {
+fn the_briefing_offers_ready_without_highlighting_the_current_step() -> Result<(), String> {
     let view = engine("S00")?.view(CPT);
     let scene = scene_for(&view, &[]);
     assert_eq!(count(&scene.hand, |e| e.click.is_some()), 0);
@@ -116,13 +143,10 @@ fn the_briefing_offers_ready_and_marks_the_current_step() -> Result<(), String> 
         Some("Ready")
     );
     assert!(scene.guide.contains("Ready"), "{}", scene.guide);
-    let current = scene
-        .descent
-        .elements
-        .iter()
-        .find(|e| e.look == Look::Selected)
-        .ok_or("no current step")?;
-    assert_eq!(current.at, Anchor::Step(view.descent.current));
+    assert_eq!(
+        element(&scene.descent, Anchor::Step(view.descent.current))?.look,
+        Look::Idle
+    );
     Ok(())
 }
 
@@ -148,6 +172,325 @@ fn a_picked_die_lights_up_the_slots_it_fits() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String> {
+    let mut view = placing("S00")?.view(CPT);
+    let initial = main_scene(&view, &[])?;
+    let main = initial.main.as_ref().ok_or("no main board")?;
+    for window in [Anchor::ApproachWindow, Anchor::DescentWindow] {
+        assert_eq!(
+            main.layout.get(window),
+            initial.track_frame.layout.get(window)
+        );
+    }
+    assert_eq!(initial.panel.elements.len(), 1);
+    for slot in &view.panel.slots {
+        let spot = element(main, Anchor::Slot(slot.id))?;
+        assert!(matches!(spot.art, ArtKey::MainSlot(_)));
+        assert!(
+            main.rect(spot)
+                .ok_or("slot rect")?
+                .inside(&main.layout.get(Anchor::Board).ok_or("board rect")?)
+        );
+    }
+    let flap = SlotId::new(StationKind::Flaps, 2);
+    assert_eq!(element(main, Anchor::Slot(flap))?.label, "3/4");
+    let gear = SlotId::new(StationKind::Gear, 0);
+    let before = main.layout.get(Anchor::LowMarker).ok_or("low marker")?;
+    let off = main
+        .layout
+        .get(Anchor::SlotSwitch(gear, false))
+        .ok_or("off switch")?;
+    view.panel
+        .slots
+        .iter_mut()
+        .find(|s| s.id == gear)
+        .ok_or("gear")?
+        .deployed = true;
+    view.low += 1;
+    view.high += 1;
+    view.brake_rating = 4;
+    view.tilt = 1;
+    view.focus_tokens = 2;
+    view.retry = 1;
+    let changed = main_scene(&view, &[])?;
+    let main = changed.main.as_ref().ok_or("no main board")?;
+    assert_eq!(
+        element(main, Anchor::SlotLight(gear))?.art,
+        ArtKey::MainLight(true)
+    );
+    let on = main
+        .layout
+        .get(Anchor::SlotSwitch(gear, true))
+        .ok_or("on switch")?;
+    assert!(on.x < off.x);
+    assert_ne!(
+        before,
+        main.layout.get(Anchor::LowMarker).ok_or("low marker")?
+    );
+    assert_ne!(
+        initial
+            .main
+            .as_ref()
+            .and_then(|b| b.layout.get(Anchor::HighMarker)),
+        main.layout.get(Anchor::HighMarker)
+    );
+    assert_ne!(
+        initial
+            .main
+            .as_ref()
+            .and_then(|b| b.layout.get(Anchor::BrakeMarker)),
+        main.layout.get(Anchor::BrakeMarker)
+    );
+    assert!(element(main, Anchor::Axis)?.turn > 0.0);
+    assert!(
+        crate::ui::motion::changes(&initial, &changed)
+            .arrive
+            .iter()
+            .any(|(board, _, motion)| *board == Board::Main
+                && matches!(motion, crate::ui::motion::Motion::Turn { .. }))
+    );
+    assert_eq!(count(main, |e| e.art == ArtKey::Focus), 2);
+    assert_eq!(count(main, |e| e.art == ArtKey::Retry), 1);
+    view.focus_tokens = 1;
+    view.retry = 0;
+    let spent = main_scene(&view, &[])?;
+    let main = spent.main.as_ref().ok_or("no main board")?;
+    assert_eq!(count(main, |e| e.art == ArtKey::Focus), 1);
+    assert_eq!(count(main, |e| e.art == ArtKey::Retry), 0);
+    Ok(())
+}
+
+#[test]
+fn main_board_fits_large_token_supplies() -> Result<(), String> {
+    let mut view = placing("S00")?.view(CPT);
+    view.focus_tokens = 7;
+    view.retry = 8;
+    let many = main_scene(&view, &[])?;
+    let main = many.main.as_ref().ok_or("no main board")?;
+    for (count, anchor) in [
+        (7, Anchor::FocusToken as fn(usize) -> Anchor),
+        (8, Anchor::RetryToken as fn(usize) -> Anchor),
+    ] {
+        let rects = (0..count)
+            .map(|n| main.layout.get(anchor(n)).ok_or("token rect"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (index, rect) in rects.iter().enumerate() {
+            assert!(rect.inside(&main.layout.get(Anchor::Board).ok_or("board rect")?));
+            assert!(
+                rects
+                    .iter()
+                    .skip(index + 1)
+                    .all(|other| !rect.overlaps(other))
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn main_board_keeps_both_pilots_choices_and_module_slots_reachable() -> Result<(), String> {
+    for id in [
+        "S00",
+        &scenario_with(ModuleTag::IcyRunway)?,
+        &scenario_with(ModuleTag::Fuel)?,
+    ] {
+        let game = placing(id)?;
+        for seat in [CPT, FO] {
+            let view = game.view(seat);
+            let Some(die) = view.hand.first() else {
+                continue;
+            };
+            let steps = [Step::Die(*die)];
+            let options = view.options(&steps);
+            let scene = main_scene(&view, &steps)?;
+            let main = scene.main.as_ref().ok_or("no main board")?;
+            for (index, choice) in options.iter().enumerate() {
+                if let Step::Slot(slot) | Step::Token(slot) = choice.step() {
+                    assert!(
+                        scene
+                            .boards()
+                            .iter()
+                            .any(|board| board.elements.iter().any(|element| {
+                                element.at == Anchor::Slot(*slot)
+                                    && element.click == Some(Click::Pick(index))
+                            })),
+                        "{id} {seat}: {slot}"
+                    );
+                }
+            }
+            for board in scene.boards() {
+                for piece in &board.elements {
+                    assert!(board.rect(piece).is_some(), "{id} {seat}: {piece:?}");
+                }
+            }
+            if id != "S00" && view.panel.station(StationKind::IcyRung).next().is_some() {
+                let brake = SlotId::new(StationKind::Brakes, 0);
+                assert_eq!(element(main, Anchor::Slot(brake))?.look, Look::Disabled);
+                assert!(
+                    element(
+                        scene.module_board(Board::Icy).ok_or("no icy board")?,
+                        Anchor::Slot(SlotId::new(StationKind::IcyRung, 0))
+                    )
+                    .is_ok()
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn placed_trainee_tokens_are_not_drawn_as_dice() -> Result<(), String> {
+    let mut view = placing(&scenario_with(ModuleTag::Trainee)?)?.view(CPT);
+    let slot = SlotId::new(StationKind::Attitude, 0);
+    let target = view
+        .panel
+        .slots
+        .iter_mut()
+        .find(|target| target.id == slot)
+        .ok_or("no attitude slot")?;
+    let mut piece = glide_path_rules::Placed::new(CPT, 4);
+    piece.trainee_token = true;
+    target.occupant = Some(piece);
+    for scene in [scene_for(&view, &[]), main_scene(&view, &[])?] {
+        let board = scene.main.as_ref().unwrap_or(&scene.panel);
+        assert!(
+            board
+                .elements
+                .iter()
+                .any(|e| { e.at == Anchor::Slot(slot) && e.art == ArtKey::TraineeToken(4) })
+        );
+        assert!(
+            !board
+                .elements
+                .iter()
+                .any(|e| { e.at == Anchor::Slot(slot) && matches!(e.art, ArtKey::Die(..)) })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn current_track_spaces_stay_in_the_openings_as_the_tracks_advance() -> Result<(), String> {
+    let mut view = engine("S00")?.view(CPT);
+    let initial = scene_for(&view, &[]);
+    let mut previous_route_top = initial.track_top(Board::Route).ok_or("route top")?;
+    let mut previous_descent_top = initial.track_top(Board::Descent).ok_or("descent top")?;
+    for index in 0..view.descent.steps.len().min(view.route.segments.len()) {
+        view.route.current = index;
+        view.descent.current = index;
+        let scene = scene_for(&view, &[]);
+        for (board, layout, anchor, window, x) in [
+            (
+                Board::Route,
+                &scene.route.layout,
+                Anchor::Segment(index),
+                Anchor::ApproachWindow,
+                TRACK_ROUTE_X,
+            ),
+            (
+                Board::Descent,
+                &scene.descent.layout,
+                Anchor::Step(index),
+                Anchor::DescentWindow,
+                TRACK_DESCENT_X,
+            ),
+        ] {
+            let top = scene.track_top(board).ok_or("track top")?;
+            let cell = layout.get(anchor).ok_or("current cell")?;
+            let opening = scene.track_frame.layout.get(window).ok_or("opening")?;
+            assert!((top + cell.y - (TRACK_PREVIEW_HEIGHT + opening.y)).abs() < 0.01);
+            assert!((track_left(x) + cell.x - opening.x).abs() < 0.01);
+            assert_eq!((cell.w, cell.h), (opening.w, opening.h));
+        }
+        let route_top = scene.track_top(Board::Route).ok_or("route top")?;
+        let descent_top = scene.track_top(Board::Descent).ok_or("descent top")?;
+        if index > 0 {
+            assert!((route_top - previous_route_top - 76.0).abs() < 0.01);
+            assert!((descent_top - previous_descent_top - 76.0).abs() < 0.01);
+        }
+        previous_route_top = route_top;
+        previous_descent_top = descent_top;
+    }
+    Ok(())
+}
+
+#[test]
+fn traffic_and_track_details_fit_without_overlapping() -> Result<(), String> {
+    use glide_path_rules::RouteEvent;
+    let mut view = engine("S00")?.view(CPT);
+    let segment = view.route.segments.first_mut().ok_or("no segment")?;
+    segment.traffic = 6;
+    segment.traffic_dice = 1;
+    segment.heading = Some(vec![-1, 0, 1]);
+    segment.events = vec![RouteEvent::Fault, RouteEvent::RadioSilence];
+    let scene = scene_for(&view, &[]);
+    for board in [&scene.route, &scene.route_overview] {
+        let tile = board.layout.get(Anchor::Segment(0)).ok_or("tile")?;
+        let anchors = (0..6)
+            .map(|k| Anchor::SegmentTrafficPiece(0, k))
+            .chain([Anchor::SegmentDice(0), Anchor::SegmentHeading(0)])
+            .chain((0..2).map(|k| Anchor::SegmentEvent(0, k)));
+        let rects: Vec<_> = anchors
+            .map(|anchor| board.layout.get(anchor).ok_or("detail anchor"))
+            .collect::<Result<_, _>>()?;
+        for (index, rect) in rects.iter().enumerate() {
+            assert!(rect.inside(&tile), "{rect:?} outside {tile:?}");
+            for other in rects.iter().skip(index + 1) {
+                assert!(!rect.overlaps(other), "{rect:?} overlaps {other:?}");
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn route_overview_keeps_distant_traffic_and_events_visible() -> Result<(), String> {
+    use glide_path_rules::RouteEvent;
+    let mut view = engine("S00")?.view(CPT);
+    let index = 5;
+    let segment = view
+        .route
+        .segments
+        .get_mut(index)
+        .ok_or("no distant segment")?;
+    segment.traffic = 2;
+    segment.traffic_dice = 1;
+    segment.heading = Some(vec![-1, 0, 1]);
+    segment.events = vec![RouteEvent::Fault, RouteEvent::RadioSilence];
+    let scene = scene_for(&view, &[]);
+    let overview = &scene.route_overview;
+    assert_eq!(element(overview, Anchor::Segment(index))?.click, None);
+    assert_eq!(
+        element(overview, Anchor::SegmentTrafficPiece(index, 1))?.art,
+        ArtKey::Traffic
+    );
+    assert_eq!(
+        element(overview, Anchor::SegmentDice(index))?.art,
+        ArtKey::TrafficDie
+    );
+    assert_eq!(
+        element(overview, Anchor::SegmentHeading(index))?.art,
+        ArtKey::Heading
+    );
+    for (k, event) in [RouteEvent::Fault, RouteEvent::RadioSilence]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            element(overview, Anchor::SegmentEvent(index, k))?.art,
+            ArtKey::RouteEvent(event)
+        );
+    }
+    assert!(
+        scene
+            .prompts
+            .iter()
+            .any(|prompt| prompt.click == Click::Pick(0) && !prompt.fallback)
+    );
+    Ok(())
+}
 #[test]
 fn focus_is_offered_as_the_value_placed() -> Result<(), String> {
     let mut view = placing("S00")?.view(CPT);
@@ -184,25 +527,6 @@ fn focus_is_offered_as_the_value_placed() -> Result<(), String> {
 }
 
 #[test]
-fn tower_liaison_picks_a_segment() -> Result<(), String> {
-    let view = placing("S00")?.view(CPT);
-    let options = choices([Step::Ahead(1), Step::Ahead(2)]);
-    let scene = scene_with(&view, &options, &[], &[]);
-    let current = view.route.current;
-    assert_eq!(
-        element(&scene.route, Anchor::Segment(current + 1))?.click,
-        Some(Click::Pick(0))
-    );
-    assert_eq!(
-        element(&scene.route, Anchor::Segment(current + 2))?.click,
-        Some(Click::Pick(1))
-    );
-    assert_eq!(element(&scene.route, Anchor::Segment(current))?.click, None);
-    assert_eq!(scene.prompts, Vec::<Prompt>::new());
-    Ok(())
-}
-
-#[test]
 fn a_reroll_marks_dice_then_confirms() -> Result<(), String> {
     let view = placing("S00")?.view(CPT);
     let first = view.hand.first().ok_or("no dice")?.id;
@@ -235,22 +559,10 @@ fn a_reroll_marks_dice_then_confirms() -> Result<(), String> {
 }
 
 #[test]
-fn set_aside_and_retry_are_picked_on_the_boards() -> Result<(), String> {
+fn retry_is_picked_on_the_board() -> Result<(), String> {
     let mut view = placing("S00")?.view(CPT);
     view.retry = 1;
-    // The rules offer one die per value.
-    let mut steps: Vec<Step> = Vec::new();
-    for die in &view.hand {
-        if !steps
-            .iter()
-            .any(|s| matches!(s, Step::SetAside(d) if d.value == die.value))
-        {
-            steps.push(Step::SetAside(*die));
-        }
-    }
-    steps.push(Step::SpendRetry);
-    let scene = scene_with(&view, &choices(steps), &[], &[]);
-    assert_eq!(count(&scene.hand, |e| e.click.is_some()), view.hand.len());
+    let scene = scene_with(&view, &choices(vec![Step::SpendRetry]), &[], &[]);
     assert!(
         element(&scene.instruments, Anchor::RetryToken(0))?
             .click
@@ -280,15 +592,25 @@ fn stuck_gear_shows_blockers() -> Result<(), String> {
 fn retry_tokens_leave_the_steps_already_reached() -> Result<(), String> {
     let view = engine("S00")?.view(CPT);
     let scene = scene_for(&view, &[]);
-    let ahead = view
-        .descent
-        .steps
-        .iter()
-        .enumerate()
-        .filter(|(index, step)| step.retry && *index > view.descent.current)
-        .count();
+    let remaining = view.descent.steps.iter().filter(|step| step.retry).count();
     assert!(view.descent.steps.iter().any(|s| s.retry));
-    assert_eq!(count(&scene.descent, |e| e.art == ArtKey::Retry), ahead);
+    assert_eq!(count(&scene.descent, |e| e.art == ArtKey::Retry), remaining);
+    assert!(
+        scene
+            .descent
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::StepRetry(view.descent.current))
+    );
+    let view = placing("S00")?.view(CPT);
+    let scene = scene_for(&view, &[]);
+    assert!(
+        !scene
+            .descent
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::StepRetry(view.descent.current))
+    );
     Ok(())
 }
 
@@ -382,13 +704,11 @@ const fn kind(step: &Step) -> &'static str {
         Step::Die(_) => "die",
         Step::Slot(_) => "slot",
         Step::Focus(_) => "focus",
-        Step::Ahead(_) => "ahead",
         Step::SpendRetry => "retry",
         Step::Reroll(_) => "reroll",
         Step::Token(_) => "token",
-        Step::SetAside(_) => "set aside",
         Step::Ability(_) => "ability",
-        Step::Pass => "pass",
+        Step::DeclineAbility => "decline ability",
     }
 }
 
@@ -399,6 +719,7 @@ fn check_tree(
     path: &mut Vec<Step>,
     budget: &mut usize,
     seen: &mut BTreeSet<&'static str>,
+    skin: &Skin,
 ) -> Result<(), String> {
     if *budget == 0 {
         return Ok(());
@@ -409,8 +730,33 @@ fn check_tree(
     if let Some(prompt) = scene.prompts.iter().find(|p| p.fallback) {
         return Err(format!("{path:?}: only the list offers {}", prompt.label));
     }
+    let main_scene = build(
+        Input {
+            view,
+            choices: &options,
+            steps: path,
+            marked: &[],
+        },
+        &SkinLayout(skin),
+    );
+    let visible = main_scene.boards();
     for (index, choice) in options.iter().enumerate() {
         seen.insert(kind(choice.step()));
+        if !matches!(choice.step(), Step::Reroll(_))
+            && !visible
+                .iter()
+                .flat_map(|board| &board.elements)
+                .any(|e| e.picks() == Some(index))
+            && !main_scene
+                .prompts
+                .iter()
+                .any(|prompt| prompt.click == Click::Pick(index) && !prompt.fallback)
+        {
+            return Err(format!(
+                "{path:?}: combined panel has no visible choice for {}",
+                choice.step()
+            ));
+        }
         if let Step::Reroll(dice) = choice.step() {
             let marked = scene_with(view, &options, path, dice);
             let confirms = marked
@@ -423,7 +769,7 @@ fn check_tree(
         }
         if let Choice::More(step) = choice {
             path.push(step.clone());
-            check_tree(view, path, budget, seen)?;
+            check_tree(view, path, budget, seen, skin)?;
             path.pop();
         }
     }
@@ -433,6 +779,7 @@ fn check_tree(
 #[test]
 fn every_choice_has_a_place_on_the_boards_or_a_prompt() -> Result<(), String> {
     let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let skin = Skin::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))?;
     let mut seen = BTreeSet::new();
     for info in catalogue.scenarios() {
         let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
@@ -443,7 +790,7 @@ fn every_choice_has_a_place_on_the_boards_or_a_prompt() -> Result<(), String> {
             };
             for seat in &seats {
                 let view = engine.view(*seat);
-                check_tree(&view, &mut Vec::new(), &mut 300, &mut seen)
+                check_tree(&view, &mut Vec::new(), &mut 300, &mut seen, &skin)
                     .map_err(|e| format!("{} turn {turn}, {seat}: {e}", info.id))?;
             }
             let seat = *seats.get(turn % seats.len().max(1)).ok_or("no seat")?;
@@ -490,6 +837,7 @@ fn every_module_in_play_shows_on_the_modules_board() -> Result<(), String> {
                 ModuleTag::Timer
                 | ModuleTag::EngineOut
                 | ModuleTag::StuckGear
+                | ModuleTag::RadioSilence
                 | ModuleTag::LateClearance => {
                     board.elements.iter().any(|e| e.art == ArtKey::Badge(*tag))
                 }
@@ -506,7 +854,7 @@ fn every_module_in_play_shows_on_the_modules_board() -> Result<(), String> {
         );
     }
     // Every module appears in some bundled scenario.
-    assert_eq!(met.len(), 11, "{met:?}");
+    assert_eq!(met.len(), crate::ui::art::MODULES.len(), "{met:?}");
     Ok(())
 }
 
@@ -531,12 +879,12 @@ fn the_fuel_gauge_and_wind_dial_follow_the_state() -> Result<(), String> {
     });
     assert_eq!(full, 5);
 
-    let mut view = engine(&scenario_with(ModuleTag::Crosswind)?)?.view(CPT);
+    let mut view = engine(&scenario_with(ModuleTag::Wind)?)?.view(CPT);
     let wind = view.modules.wind.as_mut().ok_or("no wind")?;
     wind.position = 2;
     let scene = scene_for(&view, &[]);
     assert_eq!(
-        element(&scene.modules, Anchor::ModuleCell(ModuleTag::Crosswind, 2))?.look,
+        element(&scene.modules, Anchor::ModuleCell(ModuleTag::Wind, 2))?.look,
         Look::Selected
     );
     Ok(())
@@ -565,23 +913,218 @@ fn faults_show_face_down_until_revealed() -> Result<(), String> {
 }
 
 #[test]
+fn illustrated_modules_follow_state_and_remain_interactive() -> Result<(), String> {
+    let normal = placing("S05")?.view(CPT);
+    let scene = main_scene(&normal, &[])?;
+    let wind = scene.module_board(Board::Wind).ok_or("no wind board")?;
+    assert_eq!(element(wind, Anchor::Board)?.turn, 0.0);
+    let mut view = placing("S14")?.view(CPT);
+    let wind = view.modules.wind.as_mut().ok_or("no wind")?;
+    wind.position = 2;
+    let trainee = view.modules.trainee.as_mut().ok_or("no trainee")?;
+    trainee.row.remove(0);
+    trainee.taken_left = 1;
+    let scene = main_scene(&view, &[])?;
+    let trainee = scene
+        .module_board(Board::Trainee)
+        .ok_or("no trainee board")?;
+    assert!(element(trainee, Anchor::ModuleCell(ModuleTag::Trainee, 0)).is_err());
+    assert!(matches!(
+        element(trainee, Anchor::ModuleCell(ModuleTag::Trainee, 1))?.art,
+        ArtKey::TraineeToken(_)
+    ));
+    let wind = scene.module_board(Board::Wind).ok_or("no wind board")?;
+    assert_eq!(element(wind, Anchor::Board)?.turn, 180.0);
+    assert_eq!(element(wind, Anchor::WindPlane)?.turn, 36.0);
+    let icy = scene.module_board(Board::Icy).ok_or("no icy board")?;
+    assert_eq!(
+        count(icy, |element| matches!(element.art, ArtKey::MainLight(_))),
+        0
+    );
+    for board in scene.boards() {
+        for element in &board.elements {
+            assert!(
+                board.rect(element).is_some(),
+                "{:?}: {element:?}",
+                board.layout.board
+            );
+        }
+    }
+
+    let mut fuel_view = engine(&scenario_with(ModuleTag::FuelLeak)?)?.view(CPT);
+    let fuel = fuel_view.modules.fuel.as_mut().ok_or("no fuel")?;
+    fuel.level = 0;
+    let scene = main_scene(&fuel_view, &[])?;
+    let board = scene.module_board(Board::Fuel).ok_or("no fuel board")?;
+    assert_eq!(element(board, Anchor::FuelMarker)?.label, "0");
+    assert!(
+        board
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::FuelLeakMarker)
+    );
+    Ok(())
+}
+
+#[test]
+fn illustrated_faults_block_choices_until_cleared() -> Result<(), String> {
+    let mut view = placing(&scenario_with(ModuleTag::SystemFaults)?)?.view(CPT);
+    let fault = glide_path_rules::FaultId::F3;
+    let faults = view.modules.faults.as_mut().ok_or("no faults")?;
+    faults.hidden.retain(|f| *f != fault);
+    faults.active.push(fault);
+    let slot = SlotId::new(StationKind::Gear, 0);
+    let die = view.hand.first_mut().ok_or("no die")?;
+    die.value = 1;
+    let steps = [Step::Die(*die)];
+    let scene = main_scene(&view, &steps)?;
+    let main = scene.main.as_ref().ok_or("no main board")?;
+    assert!(
+        main.elements
+            .iter()
+            .any(|e| e.at == Anchor::Slot(slot) && e.art == ArtKey::Blocker)
+    );
+    assert!(
+        main.elements
+            .iter()
+            .all(|e| e.at != Anchor::Slot(slot) || e.click.is_none())
+    );
+    let board = scene.module_board(Board::Faults).ok_or("no fault board")?;
+    assert_eq!(
+        element(board, Anchor::ModuleCell(ModuleTag::SystemFaults, 0))?.art,
+        ArtKey::Fault(Some(fault))
+    );
+    view.modules
+        .faults
+        .as_mut()
+        .ok_or("no faults")?
+        .active
+        .clear();
+    let cleared = main_scene(&view, &steps)?;
+    assert!(
+        !cleared
+            .main
+            .as_ref()
+            .ok_or("no main board")?
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::Slot(slot) && e.art == ArtKey::Blocker)
+    );
+    assert!(
+        cleared
+            .main
+            .as_ref()
+            .ok_or("no main board")?
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::Slot(slot) && e.click.is_some())
+    );
+    assert!(
+        !cleared
+            .module_board(Board::Faults)
+            .ok_or("no fault board")?
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::Fault(Some(fault)))
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_module_tracks_use_the_fallback() -> Result<(), String> {
+    let mut view = placing("S14")?.view(CPT);
+    view.tuning.wind_values = vec![0, 0, 0];
+    view.modules.wind.as_mut().ok_or("no wind")?.values = vec![0, 0, 0];
+    view.modules.icy.as_mut().ok_or("no icy brakes")?.rungs = vec![2, 4, 6];
+    let scene = main_scene(&view, &[])?;
+    assert!(scene.module_board(Board::Wind).is_none());
+    assert!(scene.module_board(Board::Icy).is_none());
+    assert!(
+        scene
+            .modules
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::Module(ModuleTag::Wind))
+    );
+    assert!(
+        scene
+            .panel
+            .elements
+            .iter()
+            .any(|e| matches!(e.at, Anchor::Slot(id) if id.station == StationKind::IcyRung))
+    );
+    let mut fuel_view = engine(&scenario_with(ModuleTag::Fuel)?)?.view(CPT);
+    fuel_view.tuning.fuel = 30;
+    fuel_view.modules.fuel.as_mut().ok_or("no fuel")?.level = 30;
+    let scene = main_scene(&fuel_view, &[])?;
+    assert!(scene.module_board(Board::Fuel).is_none());
+    assert!(
+        scene
+            .modules
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::Module(ModuleTag::Fuel))
+    );
+    Ok(())
+}
+
+#[test]
 fn ability_cards_show_their_state_and_can_be_used() -> Result<(), String> {
     let mut view = placing("S00")?.view(CPT);
-    view.abilities.in_play = vec![AbilityId::SecondLook, AbilityId::TowerLiaison];
-    let options = choices([Step::Ability(AbilityId::SecondLook)]);
+    view.abilities.in_play = vec![AbilityId::Adaptation, AbilityId::Mastery];
+    let options = choices([Step::Ability(AbilityId::Adaptation)]);
     let scene = scene_with(&view, &options, &[], &[]);
     let card = element(&scene.modules, Anchor::Card(0))?;
-    assert_eq!(card.art, ArtKey::Ability(AbilityId::SecondLook));
+    assert_eq!(card.art, ArtKey::Ability(AbilityId::Adaptation));
     assert_eq!(card.click, Some(Click::Pick(0)));
     let passive = element(&scene.modules, Anchor::Card(1))?;
     assert!(passive.label.contains("always on"), "{}", passive.label);
     assert_eq!(passive.click, None);
-    view.abilities.used.push(AbilityId::SecondLook);
-    view.abilities.second_look.push(CPT);
+    view.abilities.adapted.push(CPT);
     let scene = scene_for(&view, &[]);
     assert_eq!(
         element(&scene.modules, Anchor::Card(0))?.look,
         Look::Disabled
     );
+    Ok(())
+}
+
+#[test]
+fn ability_windows_make_slots_and_dice_clickable() -> Result<(), String> {
+    use glide_path_rules::{Phase, Resume, Window};
+    let mut view = placing("S00")?.view(FO);
+    view.phase = Phase::Window {
+        window: Window::Synchronisation { by: CPT, value: 3 },
+        waiting: vec![FO],
+    };
+    let target = SlotId::new(StationKind::Attitude, 0);
+    let scene = main_scene(&view, &[])?;
+    assert!(
+        element(
+            scene.main.as_ref().ok_or("no main board")?,
+            Anchor::Slot(target)
+        )?
+        .click
+        .is_some()
+    );
+
+    view.phase = Phase::Window {
+        window: Window::WorkingTogether {
+            by: CPT,
+            die: DieId(0),
+            value: 3,
+            resume: Resume::Placement {
+                active: CPT,
+                retried: false,
+            },
+        },
+        waiting: vec![FO],
+    };
+    view.abilities.in_play = vec![AbilityId::WorkingTogether];
+    let scene = scene_for(&view, &[]);
+    assert!(element(&scene.hand, Anchor::HandDie(0))?.click.is_some());
+    let offered = element(&scene.modules, Anchor::CardDie(0))?;
+    assert_eq!(offered.art, ArtKey::Die(CPT, 3));
+    assert_eq!(offered.label, "3");
     Ok(())
 }

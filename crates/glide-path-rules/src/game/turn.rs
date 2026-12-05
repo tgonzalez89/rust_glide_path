@@ -1,4 +1,4 @@
-//! Turns: placing, passing, setting aside, retries and rerolls.
+//! Turns: placing, passing, retries and rerolls.
 
 use crate::abilities::AbilityId;
 use crate::events::Event;
@@ -10,39 +10,11 @@ use crate::types::{Die, DieId, Seat, SlotId, StationKind};
 use super::{GlidePath, Phase, Window};
 
 impl GlidePath {
-    pub(super) fn start_placement(&mut self, active: Seat, fx: &Fx<'_, '_>) {
-        self.core.placement_started = fx.ctx.now;
+    pub(super) fn start_placement(&mut self, active: Seat, _fx: &Fx<'_, '_>) {
         self.phase = Phase::Placement {
             active,
             retried: false,
         };
-    }
-
-    pub(super) fn set_aside(
-        &mut self,
-        seat: Seat,
-        die: DieId,
-        fx: &mut Fx<'_, '_>,
-    ) -> Result<Flow, RuleError> {
-        let Phase::SetAside { next, done } = &mut self.phase else {
-            return Err(RuleError::NotNow);
-        };
-        if done.contains(&seat) {
-            return Err(RuleError::AlreadyDone);
-        }
-        let hand = self.core.hands.get_mut(seat);
-        if !hand.iter().any(|d| d.id == die) {
-            return Err(RuleError::NoSuchDie(die));
-        }
-        hand.retain(|d| d.id != die);
-        done.push(seat);
-        let first = *next;
-        let all = done.len() == Seat::ALL.len();
-        fx.emit(Event::SetAside { seat });
-        if all {
-            self.start_placement(first, fx);
-        }
-        Ok(Ok(()))
     }
 
     pub(super) fn active(&self, seat: Seat) -> Result<(), RuleError> {
@@ -59,29 +31,6 @@ impl GlidePath {
         fx: &mut Fx<'_, '_>,
     ) -> Result<Flow, RuleError> {
         let slot = placement.slot;
-        if let Phase::Window {
-            window: Window::CrossCheck { by },
-            waiting,
-        } = &self.phase
-        {
-            if !waiting.contains(&seat) {
-                return Err(RuleError::NotNow);
-            }
-            if slot.station != StationKind::Comms {
-                return Err(RuleError::CommsOnly);
-            }
-            let by = *by;
-            if let Err(loss) = self.core.place(seat, placement, fx)? {
-                return Ok(Err(loss));
-            }
-            self.core.abilities.spend(AbilityId::CrossCheck, seat);
-            fx.emit(Event::AbilityUsed {
-                seat,
-                ability: AbilityId::CrossCheck,
-            });
-            self.after_placement(seat, fx);
-            return Ok(self.next_turn(by, fx));
-        }
         self.active(seat)?;
         if let Err(loss) = self.core.place(seat, placement, fx)? {
             return Ok(Err(loss));
@@ -90,45 +39,84 @@ impl GlidePath {
         Ok(self.after_turn(seat, slot, fx))
     }
 
-    /// After `seat`'s placement on `slot`: a Cross-Check window if Gear or Flaps got a die and
-    /// the partner can use Comms, else the next turn.
-    pub(super) fn after_turn(&mut self, seat: Seat, slot: SlotId, fx: &mut Fx<'_, '_>) -> Flow {
-        let partner = seat.partner();
-        let cross_check = matches!(slot.station, StationKind::Gear | StationKind::Flaps)
-            && self
-                .core
+    pub(super) fn after_turn(&mut self, seat: Seat, _slot: SlotId, fx: &mut Fx<'_, '_>) -> Flow {
+        if self.synchronisation_ready() {
+            self.core
                 .abilities
-                .available(AbilityId::CrossCheck, partner)
-            && self.core.can_use_comms(partner);
-        if cross_check {
-            self.open(Window::CrossCheck { by: seat }, vec![partner], fx);
-            return Ok(());
+                .spend(AbilityId::Synchronisation, Seat::FirstOfficer);
+            let value = super::round::traffic_face(fx.roll());
+            fx.emit(Event::SynchronisationRolled { value });
+            let possible = self.core.panel.slots.iter().any(|slot| {
+                !self
+                    .core
+                    .placing()
+                    .traffic_focus_choices(value, slot.id)
+                    .is_empty()
+            });
+            if possible {
+                self.open(
+                    Window::Synchronisation { by: seat, value },
+                    vec![Seat::FirstOfficer],
+                    fx,
+                );
+                return Ok(());
+            }
+            fx.emit(Event::SynchronisationDiscarded);
         }
         self.next_turn(seat, fx)
     }
 
-    /// Decline a window.
-    pub(super) fn pass(&mut self, seat: Seat, fx: &mut Fx<'_, '_>) -> Result<Flow, RuleError> {
-        let Phase::Window { window, waiting } = &mut self.phase else {
+    fn synchronisation_ready(&self) -> bool {
+        self.core
+            .abilities
+            .available(AbilityId::Synchronisation, Seat::FirstOfficer)
+            && [StationKind::Gear, StationKind::Flaps]
+                .iter()
+                .all(|station| {
+                    self.core
+                        .panel
+                        .station(*station)
+                        .any(|slot| slot.occupant.is_some_and(|p| !p.trainee_token))
+                })
+    }
+
+    pub(super) fn may_roll_synchronisation(&self, slot: SlotId) -> bool {
+        let other = match slot.station {
+            StationKind::Gear => StationKind::Flaps,
+            StationKind::Flaps => StationKind::Gear,
+            _ => return false,
+        };
+        self.core
+            .abilities
+            .available(AbilityId::Synchronisation, Seat::FirstOfficer)
+            && self
+                .core
+                .panel
+                .station(other)
+                .any(|s| s.occupant.is_some_and(|p| !p.trainee_token))
+    }
+
+    pub(super) fn place_traffic(
+        &mut self,
+        seat: Seat,
+        slot: SlotId,
+        focus: i8,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let Phase::Window {
+            window: Window::Synchronisation { by, value },
+            ref waiting,
+        } = self.phase
+        else {
             return Err(RuleError::NotNow);
         };
-        if !waiting.contains(&seat) {
+        if seat != Seat::FirstOfficer || !waiting.contains(&seat) {
             return Err(RuleError::NotNow);
         }
-        waiting.retain(|s| *s != seat);
-        let done = waiting.is_empty();
-        let window = *window;
-        fx.emit(Event::Passed { seat });
-        if !done {
-            return Ok(Ok(()));
+        if let Err(loss) = self.core.place_traffic(value, slot, focus, fx)? {
+            return Ok(Err(loss));
         }
-        Ok(match window {
-            Window::CrossCheck { by } => self.next_turn(by, fx),
-            Window::CalmVoice { first, .. } => {
-                self.after_roll(first, fx);
-                Ok(())
-            }
-        })
+        Ok(self.next_turn(by, fx))
     }
 
     /// Weather after a placement (rules §8.10): Turbulence rerolls the pilot's other dice;
@@ -138,11 +126,8 @@ impl GlidePath {
         let low_visibility = self.weather(Weather::LowVisibility);
         let core = &mut self.core;
         let mut rolled = Vec::new();
-        if low_visibility {
+        if low_visibility && *core.reserve.get(seat) > 0 {
             let reserve = core.reserve.get_mut(seat);
-            if *reserve == 0 {
-                return;
-            }
             let id = DieId(core.tuning.dice_per_seat.saturating_sub(*reserve));
             *reserve -= 1;
             fx.emit(Event::ReserveDrawn { seat });
@@ -170,13 +155,13 @@ impl GlidePath {
         }
     }
 
-    /// The partner's turn if they can place a die, else the same pilot's, else the round ends.
+    /// The partner's turn if they can place a die, else the same pilot's, else handle a stall.
     pub(super) fn next_turn(&mut self, seat: Seat, fx: &mut Fx<'_, '_>) -> Flow {
         self.give_turn([seat.partner(), seat], false, fx)
     }
 
     /// The turn to the first of `order` who can place a die (`retried`: the first has spent a
-    /// Retry this turn). If neither can, leftover dice are ignored and the round ends.
+    /// Retry this turn). If neither can, offer eligible abilities before ending the round.
     pub(super) fn give_turn(
         &mut self,
         order: [Seat; 2],
@@ -191,6 +176,20 @@ impl GlidePath {
             };
             return Ok(());
         }
+        if Seat::ALL.iter().any(|s| self.core.placements_left(*s) > 0)
+            && Seat::ALL.iter().any(|s| self.can_use_extra(*s))
+        {
+            self.phase = Phase::Stalled {
+                order,
+                retried,
+                passed: Vec::new(),
+            };
+            return Ok(());
+        }
+        self.finish_no_placement(fx)
+    }
+
+    fn finish_no_placement(&mut self, fx: &mut Fx<'_, '_>) -> Flow {
         if Seat::ALL
             .iter()
             .any(|s| !self.core.hands.get(*s).is_empty())
@@ -199,6 +198,32 @@ impl GlidePath {
             self.core.hands = crate::types::SeatMap::default();
         }
         self.end_round(fx)
+    }
+
+    pub(super) fn decline_ability(
+        &mut self,
+        seat: Seat,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        if !self.can_use_extra(seat) {
+            return Err(RuleError::NotNow);
+        }
+        let Phase::Stalled { passed, .. } = &mut self.phase else {
+            return Err(RuleError::NotNow);
+        };
+        if passed.contains(&seat) {
+            return Err(RuleError::AlreadyDone);
+        }
+        passed.push(seat);
+        let passed = passed.clone();
+        if Seat::ALL
+            .iter()
+            .any(|s| !passed.contains(s) && self.can_use_extra(*s))
+        {
+            Ok(Ok(()))
+        } else {
+            Ok(self.finish_no_placement(fx))
+        }
     }
 
     pub(super) fn spend_retry(
@@ -219,6 +244,7 @@ impl GlidePath {
             return Err(RuleError::NoRetry);
         }
         self.core.retry -= 1;
+        self.core.retry_supply += 1;
         fx.emit(Event::RetrySpent { seat });
         self.phase = Phase::Reroll {
             next: active,

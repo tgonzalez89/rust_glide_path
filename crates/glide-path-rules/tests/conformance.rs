@@ -177,22 +177,22 @@ fn golden_games_end_the_same_way() -> Result<(), Failure> {
     let expected: &[(&str, &str)] = &[
         ("S00", "Lost: landed short of the runway (round 6)"),
         ("S01", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S02", "Lost: collision with traffic (round 2)"),
-        ("S03", "Lost: out of fuel (round 6)"),
+        ("S02", "Lost: Attitude or Thrust was left empty (round 3)"),
+        ("S03", "Lost: out of fuel (round 5)"),
         ("S04", "Lost: Attitude or Thrust was left empty (round 2)"),
-        ("S05", "Lost: landed short of the runway (round 6)"),
-        ("S06", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S07", "Lost: out of fuel (round 6)"),
-        ("S08", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S09", "Lost: landed short of the runway (round 6)"),
+        ("S05", "Lost: Attitude or Thrust was left empty (round 4)"),
+        ("S06", "Lost: landed short of the runway (round 6)"),
+        ("S07", "Lost: out of fuel (round 5)"),
+        ("S08", "Lost: landed short of the runway (round 6)"),
+        ("S09", "Lost: Attitude or Thrust was left empty (round 2)"),
         ("S10", "Lost: Attitude or Thrust was left empty (round 2)"),
         (
             "S11",
             "Lost: off course (tilt outside the heading window) (round 4)",
         ),
-        ("S12", "Lost: Attitude or Thrust was left empty (round 6)"),
-        ("S13", "Lost: Attitude or Thrust was left empty (round 3)"),
-        ("S14", "Lost: landed short of the runway (round 6)"),
+        ("S12", "Lost: Attitude or Thrust was left empty (round 3)"),
+        ("S13", "Lost: out of fuel (round 6)"),
+        ("S14", "Lost: Attitude or Thrust was left empty (round 4)"),
     ];
     let mut actual = Vec::new();
     for scenario in scenarios()? {

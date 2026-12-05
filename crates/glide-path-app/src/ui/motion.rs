@@ -11,7 +11,8 @@ use super::scene::{BoardScene, Element, Scene};
 /// How an element of the new scene arrives.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Motion {
-    /// It slides in from this offset (the plane advancing).
+    /// It slides in from this offset (a track advancing).
+    #[cfg(feature = "bevy")]
     Move { dx: f32, dy: f32 },
     /// It turns from this angle, in degrees (the tilt needle).
     Turn { from: f32 },
@@ -34,9 +35,20 @@ pub(crate) struct Changes {
     pub(crate) arrive: Vec<(Board, usize, Motion)>,
     /// Pieces that left (cleared traffic, cleared faults), with where they were.
     pub(crate) gone: Vec<(Board, Element, Rect)>,
+    /// Track origins before their current spaces shifted into the openings.
+    pub(crate) tracks: Vec<(Board, f32)>,
 }
 
 impl Changes {
+    /// The initial vertical displacement of a moving track.
+    #[cfg(feature = "bevy")]
+    pub(crate) fn track(&self, board: Board) -> Option<f32> {
+        self.tracks
+            .iter()
+            .find(|(b, _)| *b == board)
+            .map(|(_, dy)| *dy)
+    }
+
     /// The motion of element `index` on `board`, if any.
     #[cfg_attr(
         not(feature = "bevy"),
@@ -109,28 +121,27 @@ fn used_up(old: &[u8], new: &[u8]) -> bool {
 /// What changed from `old` to `new` (two scenes of the same pilot's cockpit).
 pub(crate) fn changes(old: &Scene, new: &Scene) -> Changes {
     let mut changes = Changes::default();
+    for board in [Board::Route, Board::Descent] {
+        if let (Some(before), Some(after)) = (old.track_top(board), new.track_top(board))
+            && (before - after).abs() > f32::EPSILON
+        {
+            changes.tracks.push((board, before - after));
+        }
+    }
     for (before, after) in old.boards().into_iter().zip(new.boards()) {
         let board = after.layout.board;
         let rolled = board == Board::Hand && !used_up(&hand_values(before), &hand_values(after));
         for (index, element) in after.elements.iter().enumerate() {
             let motion = match element.art {
-                ArtKey::Plane => before
+                ArtKey::Needle | ArtKey::Axis | ArtKey::WindPlane => before
                     .elements
                     .iter()
-                    .find(|e| e.art == ArtKey::Plane && e.at != element.at)
-                    .and_then(|e| Some((before.rect(e)?, after.rect(element)?)))
-                    .map(|(from, to)| Motion::Move {
-                        dx: from.x - to.x,
-                        dy: from.y - to.y,
-                    }),
-                ArtKey::Needle => before
-                    .elements
-                    .iter()
-                    .find(|e| e.art == ArtKey::Needle)
+                    .find(|e| e.art == element.art)
                     .filter(|e| (e.turn - element.turn).abs() > f32::EPSILON)
                     .map(|e| Motion::Turn { from: e.turn }),
                 ArtKey::Die(..) if board == Board::Hand => rolled.then_some(Motion::Roll),
-                art if (appears(art) || matches!(art, ArtKey::Die(..)))
+                art if (appears(art)
+                    || matches!(art, ArtKey::Die(..) | ArtKey::TraineeToken(_)))
                     && !before.elements.iter().any(|e| same(e, element)) =>
                 {
                     Some(Motion::Appear)
@@ -217,17 +228,17 @@ mod tests {
     }
 
     #[test]
-    fn the_plane_slides_and_the_needle_turns() -> Result<(), String> {
+    fn the_tracks_slide_and_the_needle_turns() -> Result<(), String> {
         let mut view = view("S00")?;
         let before = scene_of(&view);
         view.route.current += 1;
+        view.descent.current += 1;
         view.tilt = 1;
         let after = scene_of(&view);
         let changes = changes(&before, &after);
-        let plane = motions(&changes, &after, |a| a == ArtKey::Plane);
-        assert!(
-            matches!(plane.as_slice(), [Motion::Move { dy, .. }] if *dy > 0.0),
-            "{plane:?}"
+        assert_eq!(
+            changes.tracks,
+            [(Board::Route, -76.0), (Board::Descent, -76.0)]
         );
         let needle = motions(&changes, &after, |a| a == ArtKey::Needle);
         assert_eq!(needle, [Motion::Turn { from: 0.0 }]);
@@ -244,6 +255,8 @@ mod tests {
             seat: Seat::Captain,
             value: die.value,
             live: true,
+            trainee_token: false,
+            traffic_die: false,
         });
         let after = scene_of(&view);
         let changes = changes(&before, &after);
@@ -294,10 +307,10 @@ mod tests {
         let after = scene_of(&view);
         let changes = changes(&before, &after);
         let gone: Vec<Anchor> = changes.gone_from(Board::Route).map(|(e, _)| e.at).collect();
-        assert_eq!(gone, [Anchor::SegmentTraffic(busy)]);
+        assert_eq!(gone, [Anchor::SegmentTrafficPiece(busy, 0)]);
         assert_eq!(
             motions(&changes, &after, |a| a == ArtKey::Traffic),
-            [Motion::Appear]
+            [Motion::Appear, Motion::Appear]
         );
         Ok(())
     }

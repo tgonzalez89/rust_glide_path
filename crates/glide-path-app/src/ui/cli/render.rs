@@ -1,6 +1,8 @@
 //! The cockpit as text.
 
-use glide_path_rules::{AbilityState, CockpitView, Phase, SeatRule, Slot, StationKind, Window};
+use glide_path_rules::{
+    AbilityState, CockpitView, Phase, RouteEvent, SeatRule, Slot, StationKind, Window,
+};
 
 const STATIONS: [StationKind; 11] = [
     StationKind::Attitude,
@@ -107,6 +109,12 @@ fn route(view: &CockpitView) -> String {
                 text.push('^');
                 text.push_str(&tilts.join("/"));
             }
+            for event in &segment.events {
+                text.push_str(match event {
+                    RouteEvent::Fault => "!Fault",
+                    RouteEvent::RadioSilence => "!RadioSilence",
+                });
+            }
             if index == view.route.current {
                 format!("[{text}]")
             } else {
@@ -127,7 +135,7 @@ fn modules(view: &CockpitView) -> Vec<String> {
     }
     if let Some(fuel) = &m.fuel {
         let leak = if fuel.leak { " (leaking)" } else { "" };
-        lines.push(format!("Fuel {}{leak}", fuel.level));
+        lines.push(format!("Fuel {}{leak}", fuel.level_label()));
     }
     if let Some(trainee) = &m.trainee {
         let row: Vec<String> = trainee.row.iter().map(ToString::to_string).collect();
@@ -165,6 +173,9 @@ fn modules(view: &CockpitView) -> Vec<String> {
     if m.engine_out {
         lines.push("Engines out: the plane advances 1 segment each round".to_owned());
     }
+    if m.radio_silence {
+        lines.push("Radio silence: marked route spaces skip the next briefing".to_owned());
+    }
     let a = &view.abilities;
     if !a.in_play.is_empty() {
         let abilities: Vec<String> = a
@@ -173,7 +184,6 @@ fn modules(view: &CockpitView) -> Vec<String> {
             .map(|ability| {
                 let state = match view.ability_state(*ability) {
                     Some(AbilityState::Passive) => "always on",
-                    Some(AbilityState::Armed) => "armed",
                     Some(AbilityState::Ready) => "ready",
                     Some(AbilityState::Used) | None => "used",
                 };
@@ -195,7 +205,11 @@ fn slot(slot: &Slot, disabled: bool) -> String {
     let state = if slot.blocked {
         " X".to_owned()
     } else if let Some(placed) = slot.occupant {
-        format!(" ={}", placed.value)
+        if placed.trainee_token {
+            format!(" ={} (trainee)", placed.value)
+        } else {
+            format!(" ={}", placed.value)
+        }
     } else if slot.deployed {
         " *".to_owned()
     } else {
@@ -213,25 +227,22 @@ fn phase(view: &CockpitView) -> String {
         Phase::Briefing { .. } => "Briefing: talk it over, then confirm you are ready.".to_owned(),
         Phase::Placement { active, .. } if *active == view.me => "Your turn to place.".to_owned(),
         Phase::Placement { active, .. } => format!("{active} is placing."),
+        Phase::Stalled { .. } => "No die fits: use an ability or decline.".to_owned(),
         Phase::Reroll { done, .. } if done.contains(&view.me) => {
             format!("Waiting for {} to reroll.", view.me.partner())
         }
         Phase::Reroll { .. } => "Choose dice to reroll.".to_owned(),
-        Phase::SetAside { done, .. } if done.contains(&view.me) => {
-            format!("Waiting for {} to set a die aside.", view.me.partner())
-        }
-        Phase::SetAside { .. } => "Engines out: set one die aside for this round.".to_owned(),
         Phase::Window {
-            window: Window::CrossCheck { .. },
+            window: Window::WorkingTogether { by, value, .. },
             waiting,
         } if waiting.contains(&view.me) => {
-            "Cross-Check: you may place a die on Comms now, or pass.".to_owned()
+            format!("Working Together: {by} offered {value}; choose a die to exchange.")
         }
         Phase::Window {
-            window: Window::CalmVoice { fault, .. },
+            window: Window::Synchronisation { value, .. },
             waiting,
         } if waiting.contains(&view.me) => {
-            format!("Calm Voice: cancel fault {fault:?}, or pass.")
+            format!("Synchronisation: place the Traffic die showing {value}.")
         }
         Phase::Window { window, .. } => {
             format!("Waiting for the other pilot ({}).", window.ability())
@@ -256,6 +267,21 @@ mod tests {
         assert!(text.contains("[RWY]") || text.contains(" RWY "), "{text}");
         assert!(text.contains("Gear"), "{text}");
         assert!(text.contains("CPT dice"), "{text}");
+        Ok(())
+    }
+
+    #[test]
+    fn route_events_and_radio_silence_are_visible() -> Result<(), String> {
+        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        for (id, marker) in [("S10", "!Fault"), ("S09", "!RadioSilence")] {
+            let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
+            let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
+            let text = cockpit(&engine.view(Seat::Captain)).join("\n");
+            assert!(text.contains(marker), "{text}");
+            if id == "S09" {
+                assert!(text.contains("Radio silence:"));
+            }
+        }
         Ok(())
     }
 }

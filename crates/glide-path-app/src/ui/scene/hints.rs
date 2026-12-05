@@ -38,8 +38,10 @@ pub(super) fn slot(slot: &Slot, values: &str, disabled: bool) -> String {
         SeatRule::Only(seat) => seat.to_string(),
         SeatRule::Either => "either pilot".to_owned(),
     };
-    if disabled {
-        format!("{}: out of use.", slot.id)
+    if slot.blocked {
+        format!("{}: blocked; it cannot be used.", slot.id)
+    } else if disabled {
+        format!("{}: a fault prevents placement here.", slot.id)
     } else {
         format!("{}: takes {values}, for {who}.", slot.id)
     }
@@ -56,7 +58,7 @@ pub(super) fn segment(runway: bool) -> String {
 
 /// Traffic tokens on a segment.
 pub(super) fn traffic(count: u8) -> String {
-    format!("{count} traffic: the plane cannot enter until it is cleared.")
+    format!("{count} traffic: the plane cannot leave until it is cleared.")
 }
 
 /// Traffic dice printed on a segment.
@@ -111,18 +113,30 @@ pub(super) fn guide(input: Input<'_>) -> String {
     let has = |want: fn(&Step) -> bool| input.choices.iter().any(|c| want(c.step()));
     if input.choices.is_empty() {
         "Nothing to do right now.".to_owned()
+    } else if input.steps.is_empty()
+        && matches!(input.view.phase, glide_path_rules::Phase::Stalled { .. })
+    {
+        "No die fits: use an ability or decline.".to_owned()
+    } else if input.steps.is_empty()
+        && let glide_path_rules::Phase::Window {
+            window: glide_path_rules::Window::Synchronisation { value, .. },
+            ..
+        } = &input.view.phase
+    {
+        format!("Place the Traffic die showing {value} on a lit slot.")
+    } else if input.steps.is_empty()
+        && let glide_path_rules::Phase::Window {
+            window: glide_path_rules::Window::WorkingTogether { by, value, .. },
+            ..
+        } = input.view.phase
+    {
+        format!("{by} offered a {value}. Pick a die to exchange.")
     } else if has(|s| matches!(s, Step::Ready)) {
         "Talk it over, then press Ready.".to_owned()
     } else if has(|s| matches!(s, Step::Reroll(_))) {
         "Mark the dice to reroll, then confirm.".to_owned()
-    } else if has(|s| matches!(s, Step::SetAside(_))) {
-        "Pick a die to set aside.".to_owned()
-    } else if has(|s| matches!(s, Step::Pass)) {
-        "Use Calm Voice to cancel the fault, or pass.".to_owned()
     } else if has(|s| matches!(s, Step::Token(_))) {
         "Pick a slot for the trainee token.".to_owned()
-    } else if has(|s| matches!(s, Step::Ahead(_))) {
-        "Pick the segment to clear traffic from.".to_owned()
     } else if has(|s| matches!(s, Step::Focus(_))) {
         let value = input
             .die()

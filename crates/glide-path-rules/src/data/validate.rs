@@ -1,7 +1,10 @@
 //! Checks on definitions and scenarios.
 
-use crate::flight::Segment;
+use crate::flight::{RouteEvent, Segment};
+use crate::modules::{Modules, Trainee};
+use crate::panel::Panel;
 use crate::tuning::Tuning;
+use crate::types::{Seat, SeatRule, StationKind};
 
 use super::{Catalogue, DataError, ModuleTag, RouteDef, Scenario, ScenarioDef, SegmentDef};
 
@@ -19,14 +22,49 @@ impl Scenario {
         }
         check_segments(&self.route.segments, &self.tuning)?;
         let has = |tag| self.modules.contains(&tag);
+        if self.wind_reverse && !has(ModuleTag::Wind) {
+            return Err("reversed Wind requires the Wind module".to_owned());
+        }
+        for event in RouteEvent::ALL {
+            let module = event.required_module();
+            let on_route = self.route.segments.iter().any(|segment| segment.has(event));
+            match (on_route, has(module)) {
+                (true, false) => return Err(format!("{event:?} route event requires {module:?}")),
+                (false, true) => {
+                    return Err(format!("{module:?} requires a {event:?} route event"));
+                }
+                _ => {}
+            }
+        }
         let late = has(ModuleTag::LateClearance);
         let steps = self.descent.steps.len();
         if steps < 2 {
             return Err("the descent profile needs at least two steps".to_owned());
         }
-        if late && steps < 3 {
-            return Err("Late Clearance needs at least three steps".to_owned());
+        let track_tokens = self.descent.steps.iter().filter(|step| step.retry).count();
+        if track_tokens > 3 || track_tokens > usize::from(self.tuning.retry_tokens) {
+            return Err(
+                "the altitude track has more Retry tokens than available (maximum 3)".to_owned(),
+            );
         }
+        let start = if late {
+            let offset = self.late_clearance_offset;
+            if offset == 0 {
+                return Err("Late Clearance offset must be at least one step".to_owned());
+            }
+            if offset > steps - 2 {
+                return Err("Late Clearance must leave at least two altitude steps".to_owned());
+            }
+            if offset >= usize::from(u16::MAX) {
+                return Err("Late Clearance offset exceeds the round counter".to_owned());
+            }
+            offset
+        } else {
+            if self.late_clearance_offset != 1 {
+                return Err("Late Clearance offset requires the Late Clearance module".to_owned());
+            }
+            0
+        };
         if self.abilities > 2 {
             return Err("at most two special abilities".to_owned());
         }
@@ -35,22 +73,102 @@ impl Scenario {
         }
         let clashes = [
             (ModuleTag::Fuel, ModuleTag::FuelLeak),
-            (ModuleTag::Crosswind, ModuleTag::Headwind),
+            (ModuleTag::EngineOut, ModuleTag::Fuel),
             (ModuleTag::EngineOut, ModuleTag::FuelLeak),
+            (ModuleTag::EngineOut, ModuleTag::Wind),
         ];
         if let Some((a, b)) = clashes.into_iter().find(|(a, b)| has(*a) && has(*b)) {
             return Err(format!("{a:?} and {b:?} do not go together"));
         }
-        if !self.faults.is_empty() && !has(ModuleTag::SystemFaults) {
-            return Err("fault tokens without System Faults".to_owned());
+        if has(ModuleTag::EngineOut) && self.tuning.dice_per_seat < 2 {
+            return Err("Engine Out needs at least two dice per seat".to_owned());
         }
-        // Engine Out moves the plane one segment each round but the final: the runway must be
-        // exactly that far away.
-        let rounds = steps.saturating_sub(1 + usize::from(late));
-        if has(ModuleTag::EngineOut) && self.route.segments.len() != rounds + 1 {
-            return Err(
-                "Engine Out needs a route as long as the rounds before the final one".to_owned(),
-            );
+        let remaining_steps = steps - start;
+        if has(ModuleTag::EngineOut) && self.route.segments.len() != remaining_steps {
+            return Err(format!(
+                "Engine Out requires equal route and remaining altitude spaces ({} route, {remaining_steps} altitude)",
+                self.route.segments.len()
+            ));
+        }
+        if has(ModuleTag::Trainee) || has(ModuleTag::IcyRunway) {
+            self.check_module_capacity(remaining_steps)?;
+        }
+        Ok(())
+    }
+
+    fn check_module_capacity(&self, rounds: usize) -> Result<(), String> {
+        let modules = Modules::new(&self.modules, &self.tuning, self.wind_reverse);
+        if modules.trainee.is_some()
+            && rounds.saturating_mul(Seat::ALL.len()) < Trainee::TOKEN_VALUES.len()
+        {
+            return Err("Trainee needs enough rounds to use all six tokens".to_owned());
+        }
+
+        let mut panel = Panel::base();
+        modules.adapt(&mut panel);
+        let dice = usize::from(self.tuning.dice_per_seat) - usize::from(modules.engine_out);
+        // A Training placement substitutes a token for the die; it does not add another action.
+        let capacity = |seat| {
+            let mandatory = [StationKind::Attitude, StationKind::Thrust]
+                .into_iter()
+                .flat_map(|station| panel.station(station))
+                .filter(|slot| !slot.blocked && slot.seat.allows(seat))
+                .count();
+            rounds.saturating_mul(dice.saturating_sub(mandatory))
+        };
+        let captain = capacity(Seat::Captain);
+        let officer = capacity(Seat::FirstOfficer);
+        let gear = panel
+            .station(StationKind::Gear)
+            .filter(|s| !s.blocked)
+            .count();
+        let flaps = panel
+            .station(StationKind::Flaps)
+            .filter(|s| !s.blocked)
+            .count();
+        let top = panel
+            .station(StationKind::IcyRung)
+            .filter(|s| s.seat == SeatRule::Only(Seat::Captain))
+            .count();
+        let bottom = panel
+            .station(StationKind::IcyRung)
+            .filter(|s| s.seat == SeatRule::Either)
+            .count();
+        let brake =
+            usize::from(modules.icy.is_none() && !modules.engine_out && modules.wind.is_none());
+        let captain_needed = gear + top + brake;
+        let traffic: usize = self
+            .route
+            .segments
+            .iter()
+            .map(|s| usize::from(s.traffic))
+            .sum();
+        let comms = rounds.saturating_mul(panel.station(StationKind::Comms).count());
+        let synchronisation = if gear > 0
+            && self
+                .chosen
+                .contains(&crate::abilities::AbilityId::Synchronisation)
+        {
+            rounds
+        } else {
+            0
+        };
+        if captain.saturating_add(synchronisation) < captain_needed
+            || officer.saturating_add(synchronisation) < flaps
+            || traffic > comms
+            || captain
+                .saturating_add(officer)
+                .saturating_add(synchronisation)
+                < captain_needed + flaps + bottom + traffic
+        {
+            let module = if modules.icy.is_some() {
+                "Icy Runway"
+            } else {
+                "Trainee"
+            };
+            return Err(format!(
+                "{module}: too few usable dice or Comms spaces for landing requirements and initial traffic"
+            ));
         }
         Ok(())
     }
@@ -87,6 +205,12 @@ impl Catalogue {
         for profile in &self.profiles {
             if profile.steps.len() < 2 {
                 return Err(invalid(&profile.id, "a profile needs at least two steps"));
+            }
+            if profile.steps.iter().filter(|step| step.retry).count() > 3 {
+                return Err(invalid(
+                    &profile.id,
+                    "an altitude track can have at most 3 Retry tokens",
+                ));
             }
         }
         for scenario in &self.scenarios {

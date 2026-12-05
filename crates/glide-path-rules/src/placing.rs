@@ -3,12 +3,10 @@
 
 use std::ops::RangeInclusive;
 
-use crate::abilities::{Abilities, AbilityId};
-use crate::formulas::Reach;
 use crate::modules::{Modules, Source, Trainee};
 use crate::outcome::RuleError;
 use crate::panel::{Panel, focused};
-use crate::types::{Die, Seat, SlotId, StationKind};
+use crate::types::{Die, DieId, Seat, SeatRule, SlotId, StationKind};
 
 /// The Focus adjustments `tokens` Focus tokens allow, from `-tokens` to `+tokens`.
 pub(crate) fn focus_range(tokens: u8) -> RangeInclusive<i8> {
@@ -31,12 +29,47 @@ const fn value_counts(station: StationKind) -> bool {
 pub(crate) struct Placing<'a> {
     pub(crate) panel: &'a Panel,
     pub(crate) modules: &'a Modules,
-    pub(crate) abilities: &'a Abilities,
     /// Focus tokens the crew holds.
     pub(crate) focus: u8,
 }
 
 impl Placing<'_> {
+    /// Validate the extra Traffic die, ignoring slot colour but not other restrictions.
+    pub(crate) fn traffic_value(
+        &self,
+        value: u8,
+        slot: SlotId,
+        focus: i8,
+    ) -> Result<(Seat, u8), RuleError> {
+        if !matches!(
+            slot.station,
+            StationKind::Attitude
+                | StationKind::Thrust
+                | StationKind::Comms
+                | StationKind::Gear
+                | StationKind::Flaps
+                | StationKind::Brakes
+                | StationKind::Focus
+        ) {
+            return Err(RuleError::NotNow);
+        }
+        let target = self.panel.slot(slot).ok_or(RuleError::NoSuchSlot(slot))?;
+        let owner = match target.seat {
+            SeatRule::Only(seat) => seat,
+            SeatRule::Either => Seat::FirstOfficer,
+        };
+        let die = Die {
+            id: DieId(0),
+            value,
+        };
+        Ok((owner, self.value(owner, die, slot, focus)?))
+    }
+
+    pub(crate) fn traffic_focus_choices(&self, value: u8, slot: SlotId) -> Vec<i8> {
+        focus_range(self.focus)
+            .filter(|focus| self.traffic_value(value, slot, *focus).is_ok())
+            .collect()
+    }
     /// Whether `seat` may put `value` from `source` on `slot`.
     pub(crate) fn fits(
         &self,
@@ -46,29 +79,22 @@ impl Placing<'_> {
         source: Source,
     ) -> Result<(), RuleError> {
         self.panel.check(seat, value, slot)?;
+        if self.modules.disabled(slot) {
+            return Err(RuleError::Blocked(slot));
+        }
         self.modules.check(seat, value, slot, source)
     }
 
-    /// Whether a die on `slot` may reach one segment further (Tower Liaison on Comms).
-    pub(crate) fn reaches(&self, slot: SlotId) -> bool {
-        slot.station == StationKind::Comms && self.abilities.has(AbilityId::TowerLiaison)
-    }
-
-    /// The value `seat`'s `die` would have on `slot` after `focus`, if the placement is legal
-    /// (a far reach needs Tower Liaison on Comms).
+    /// The value `seat`'s `die` would have on `slot` after `focus`, if the placement is legal.
     pub(crate) fn value(
         &self,
         seat: Seat,
         die: Die,
         slot: SlotId,
         focus: i8,
-        reach: Reach,
     ) -> Result<u8, RuleError> {
         if slot.station == StationKind::Training {
             return Err(RuleError::TrainingNeedsToken);
-        }
-        if reach == Reach::Far && !self.reaches(slot) {
-            return Err(RuleError::NotAvailable(AbilityId::TowerLiaison));
         }
         let value = focused(die.value, focus, self.focus)?;
         self.fits(seat, value, slot, Source::Die)?;
@@ -88,7 +114,7 @@ impl Placing<'_> {
     /// The Focus adjustments that make `die` legal on `slot`, smallest first.
     pub(crate) fn focus_choices(&self, seat: Seat, die: Die, slot: SlotId) -> Vec<i8> {
         focus_range(self.focus)
-            .filter(|focus| self.value(seat, die, slot, *focus, Reach::Near).is_ok())
+            .filter(|focus| self.value(seat, die, slot, *focus).is_ok())
             .collect()
     }
 
@@ -127,8 +153,7 @@ impl Placing<'_> {
         if slot.station == StationKind::Training {
             slot == Trainee::slot(seat) && !self.token_slots(seat, die).is_empty()
         } else {
-            focus_range(self.focus)
-                .any(|focus| self.value(seat, die, slot, focus, Reach::Near).is_ok())
+            focus_range(self.focus).any(|focus| self.value(seat, die, slot, focus).is_ok())
         }
     }
 

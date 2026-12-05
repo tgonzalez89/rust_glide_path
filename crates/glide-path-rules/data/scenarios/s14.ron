@@ -3,6 +3,7 @@ ScenarioDef(
   name: "Glacier Checkride",
   route: "GLC",
   profile: "Calm",
-  modules: [Headwind, IcyRunway, Trainee],
+  modules: [Wind, IcyRunway, Trainee, RadioSilence],
+  wind_reverse: true,
   abilities: 2,
 )

@@ -5,7 +5,6 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 
 use crate::flight::{RouteEvent, Segment, Weather};
-use crate::modules::FaultId;
 use crate::types::Seat;
 
 /// A difficulty label.
@@ -101,22 +100,26 @@ pub enum ModuleTag {
     FuelLeak,
     /// Trainee board and tokens.
     Trainee,
-    /// Crosswind dial.
-    Crosswind,
-    /// Crosswind with negated values.
-    Headwind,
+    /// Wind ring.
+    Wind,
     /// Icy Brake ladder.
     IcyRunway,
     /// Fault tokens.
     SystemFaults,
+    /// Skip the next briefing on a Radio Silence space.
+    RadioSilence,
     /// Round timer.
     Timer,
     /// Gear blocked.
     StuckGear,
     /// Thrust blocked, automatic advance.
     EngineOut,
-    /// Start one step lower.
+    /// Start below the first altitude step.
     LateClearance,
+}
+
+pub(super) const fn default_late_clearance_offset() -> usize {
+    1
 }
 
 /// Extra traffic placed at setup.
@@ -130,6 +133,7 @@ pub struct ExtraTraffic {
 
 /// A scenario file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ScenarioDef {
     /// Short identifier (for example `"S01"`).
     pub id: String,
@@ -142,13 +146,16 @@ pub struct ScenarioDef {
     /// Active modules.
     #[serde(default)]
     pub modules: Vec<ModuleTag>,
+    /// Turn the Wind ring over for headwind.
+    #[serde(default)]
+    pub wind_reverse: bool,
+    /// Steps skipped by Late Clearance; defaults to one.
+    #[serde(default = "default_late_clearance_offset")]
+    pub late_clearance_offset: usize,
     /// Special abilities in play.
     #[serde(default)]
     pub abilities: u8,
     /// Extra traffic at setup.
     #[serde(default)]
     pub extra_traffic: Vec<ExtraTraffic>,
-    /// The fault tokens in play (System Faults; empty: all six).
-    #[serde(default)]
-    pub faults: Vec<FaultId>,
 }

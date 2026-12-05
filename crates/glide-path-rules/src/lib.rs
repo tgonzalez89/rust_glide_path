@@ -12,11 +12,11 @@ pub const GAME_ID: &str = "glide-path";
 /// The rules version. Bump it (and [`NETWORK_ID`]) when a rules change could make old games
 /// play out differently: saves made under other rules are refused, and builds with different
 /// rules can't play together.
-pub const RULES_VERSION: u32 = 3;
+pub const RULES_VERSION: u32 = 14;
 
 /// The identifier sent in the network handshake: the game and its rules version, so only
 /// builds with the same rules connect.
-pub const NETWORK_ID: &str = "glide-path/3";
+pub const NETWORK_ID: &str = "glide-path/14";
 
 mod abilities;
 #[cfg(test)]
@@ -48,11 +48,8 @@ pub use data::{
 };
 pub use events::Event;
 pub use flight::{AltitudeStep, Descent, Route, RouteEvent, Segment, Weather};
-pub use formulas::{
-    Reach, comms_reach, feathers, focus_capacity, leak_burn, speed_to_advance, thrust_speed,
-    tilt_change,
-};
-pub use game::{Action, GlidePath, Phase, Window};
+pub use formulas::{comms_reach, leak_burn, speed_to_advance, thrust_speed, tilt_change};
+pub use game::{Action, GlidePath, Phase, Resume, Window};
 pub use modules::{FaultId, Faults, Fuel, Icy, Modules, Trainee, Wind};
 pub use outcome::{LossReason, Outcome, RuleError, WinFailure};
 pub use panel::{Panel, Placed, Slot, focused};

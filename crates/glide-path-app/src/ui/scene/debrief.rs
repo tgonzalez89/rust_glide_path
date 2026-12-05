@@ -56,7 +56,7 @@ pub(crate) fn debrief(view: &CockpitView) -> Option<Debrief> {
         ));
     }
     if let Some(fuel) = &view.modules.fuel {
-        facts.push(format!("Fuel left {}", fuel.level));
+        facts.push(format!("Fuel {}", fuel.level_label()));
     }
     Some(Debrief {
         won: outcome.is_win(),

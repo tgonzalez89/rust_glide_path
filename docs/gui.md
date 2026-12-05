@@ -65,12 +65,17 @@ rebuild.
 
 ## 3. Screen and controls
 
-- Laid out for **1280×800**; `UiScale` scales everything to fit the window (0.5–3×, minimum
+- Laid out for **1840×1200**; `UiScale` scales everything to fit the window (0.3–3×, minimum
   window 640×400).
 - **Menus:** the setup screens show a card for the selected scenario: a stripe and badge in
   the tier's colour, the route and descent with their lengths, a chip per module, and the
   number of abilities.
-- **Game screen:** route and descent tracks; the panel, instruments and hand in a column.
+- **Game screen:** the generic route and descent tracks slide behind the left and right
+  openings in the main-board header. The openings show the current spaces; up to four spaces
+  ahead are visible above. A route overview beside the tracks keeps the full route and distant
+  choices visible. The bundled skin combines the common controls and instruments on the main
+  board; the hand, readouts and module-specific slots remain beside it. Without that artwork,
+  the panel and instruments use the separate code-drawn layout.
   On the right:
   - the guide line, which shows the hint of whatever is under the pointer
   - the buttons, "Back a step", and "All choices (n)"
@@ -87,12 +92,16 @@ rebuild.
 
 | Board | Code layout | Notes |
 |---|---|---|
-| Route | A column of 130×54 tiles, the runway on top | Traffic, traffic dice, heading limits and the plane sit on each tile's anchors. Tower Liaison makes the reachable segments clickable. |
-| Descent | A column of steps from the top | Who goes first, retry tokens still to collect, weather badges. The current step is selected. |
+| Track frame | 485.6×80, below the track previews | Its left and right openings indicate the current route and descent spaces. |
+| Main | 485.6×680, in the bundled skin | Common die spaces, live switches, axis indicator, aerodynamic and brake markers, and held tokens. Tracks slide behind its openings. |
+| Module artwork | Fuel left, Trainee below, Wind and Faults right, Icy over the brakes | Interactive spaces and markers follow the rules state; nonstandard tracks or missing artwork fall back to the code-drawn module widgets and slots. Fault blockers prohibit placement until cleared. |
+| Route | A column of 124×72 tiles, the runway on top | Individual traffic planes, traffic dice, heading limits and event badges sit on tile anchors. |
+| Route overview | Compact rows for the complete route | Shows traffic, dice, headings and events, including spaces outside the preview; reachable segments can be selected here or with a button. |
+| Descent | A column of 124×72 steps, the ground on top | Who goes first, retry tokens still to collect and weather badges; the opening identifies the current step. |
 | Panel | Stations in rows wrapping at 420 px; more than six slots take two rows | 46 px slots, lights under ordered stations, blockers, placed dice. |
 | Instruments | 424×156 | Tilt dial with a turning horizon bar, speed scale 2–12 coloured by drag zone, focus and retry token spots, readouts. |
 | Hand | A row of dice | Click to choose, or to mark for a reroll. |
-| Modules | 464 px wide, rows stacked | Widgets for fuel, trainee, crosswind or headwind, icy runway and faults. Then badges for the timer, engines out, stuck gear, late clearance and this round's weather, then ability cards. Absent when nothing is in play. |
+| Modules | 464 px wide, rows stacked | Code-drawn fallback widgets, scenario and weather badges, then ability cards. Working Together shows the offered die on its card. Trainee pieces use numbered token art both in the row and when placed; revealed faults use their matching face art. |
 
 What a skin might draw, and what it varies with:
 
@@ -142,7 +151,13 @@ Skin(
   stacks them from the data, so a new route needs no new art.
 - **Plates** replace a board's anchors only when they cover every anchor the code layout has
   for the scenario at hand. Otherwise that board uses the code layout (and the tests say which
-  anchors are missing).
+  anchors are missing). The sliding route, descent and track-frame plates must also match the
+  code dimensions and anchor positions to preserve alignment; their images can still be replaced.
+- A `Plate(Main)` image opts into the combined board. Its 607×850 artwork uses the fixed
+  coordinates of the bundled board, scaled to 485.6×680; the named main-board anchors are
+  computed from the live view rather than a plate definition. Without it, the separate panel
+  and instruments remain available. Module slots remain in the separate panel until their
+  boards are implemented.
 - **Fallback is per element.** A hand-drawn plate with code-drawn dice works, and so do
   code-drawn tracks with hand-drawn traffic. Art can arrive one piece at a time.
 - Images are PNG. Draw at twice the board size for sharpness. Keep SVG or other sources next
@@ -164,16 +179,20 @@ Skin(
 
 ### 5.3 The sample skin
 
-The bundled skin is placeholder art: dice, the plane, a route tile set, and an instruments
-plate with the dial on the right. It proves the path end to end. Captain dice are square and
-First Officer dice round.
+The bundled skin uses the prepared blue Captain and orange First Officer dice, traffic planes,
+main board, axis indicator, markers, switches and common tokens. The original boards retain
+their printed marker dots; movable markers and lights come from game state. Die-space labels
+are rendered from the current rules, including where artwork and rules differ. The route tile
+set and fallback instruments plate remain placeholder art. Marker positions outside the
+printed gauge are clamped to its ends; the readouts retain the actual values.
 
-### 5.4 Constraints
-
-- **Original art only.** The published game's images are a reference for the level of finish
-  and for splitting art into pieces. Nothing is traced or closely copied: no panel
-  arrangement, no dial designs, no track look.
-- **Seats differ by shape or marking**, not by colour alone.
+The other converted assets are under `crates/glide-path-app/assets/skin/prepared`; most are not
+yet connected to the scene. [asset-inventory.csv](asset-inventory.csv) records the source sheet,
+crop bounds, output path (relative to the skin folder), and intended use of each image. Bounds
+are source pixels `(x0, y0, x1, y1)`, with the right and bottom edges excluded; transparent
+padding is retained. The approach strips retain their full sheet height. All files under the
+skin folder, including prepared images not yet used by the scene, are included by
+`embed-assets`. See [asset-migration-plan.md](asset-migration-plan.md) for the remaining work.
 
 ---
 
@@ -201,7 +220,7 @@ First Officer dice round.
 motion across a hot-seat hand-over or after the text view. `bevy_ui/animate.rs` plays the
 motions with `UiTransform` (0.3–0.5 s, already in motion on the first frame):
 
-- The plane slides to its new segment, and the tilt needle turns.
+- The route and descent strips slide to their new spaces, and the tilt needle turns.
 - Dice tumble in when the hand holds a value it did not have before. Using dice up does not
   roll the rest.
 - Placed dice, new traffic, lights coming on, revealed faults, completed rungs, blockers and
@@ -234,9 +253,6 @@ pilots' pace setting spaces their moves.
 - **Hand-drawn art** to replace the placeholder skin.
 - **Skinning the menu's scenario card.** It is built from nodes, not from the scene.
 - **Sound effects** (original or CC0).
-- **An Inkscape anchor export:** draw a plate with invisible rectangles named after anchors,
-  and let a small script export the PNG and write the rectangles into `skin.ron`. It would
-  only extract positions, not generate art.
 - **A network game between two machines**, checked by hand in the window.
 - **Whether to move the generic Bevy menu code into `rust_tabletop`** (a `tabletop-bevy`
   crate, or an optional feature of `tabletop-menu`).

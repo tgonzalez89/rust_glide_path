@@ -310,6 +310,8 @@ pub(super) enum UiAction {
     Confirm,
     /// Hot-seat: the pilot named on the curtain is looking.
     HandedOver,
+    /// Hot-seat: hand control to the other pilot.
+    SwitchPilot,
     /// Pause or go on (local games).
     TogglePause,
     /// Take back a move (or ask to, over the network).

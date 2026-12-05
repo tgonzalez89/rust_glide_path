@@ -20,8 +20,8 @@ pub(crate) use self::debrief::{Debrief, debrief};
 use glide_path_rules::{Action, CockpitView, DieId, Step};
 use tabletop_core::choice::Choice;
 
-use super::art::{Anchor, ArtKey};
-use super::layout::{BoardLayout, Layout, Rect};
+use super::art::{Anchor, ArtKey, Board};
+use super::layout::{BoardLayout, Layout, Rect, track_top};
 
 /// How an element looks right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,30 +143,60 @@ impl BoardScene {
 /// The whole cockpit.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Scene {
+    pub(crate) main: Option<BoardScene>,
+    pub(crate) track_frame: BoardScene,
     pub(crate) route: BoardScene,
+    pub(crate) route_overview: BoardScene,
     pub(crate) descent: BoardScene,
+    pub(crate) route_current: usize,
+    pub(crate) descent_current: usize,
     pub(crate) panel: BoardScene,
     pub(crate) hand: BoardScene,
     pub(crate) instruments: BoardScene,
     /// Module widgets, badges and ability cards (only the plate when there are none).
     pub(crate) modules: BoardScene,
+    /// Illustrated boards for active modules, when supported by the skin.
+    pub(crate) module_boards: Vec<BoardScene>,
     /// Buttons for the steps the boards do not offer.
     pub(crate) prompts: Vec<Prompt>,
     /// What to do now, in a few words.
     pub(crate) guide: String,
+    pub(crate) main_tokens: String,
 }
 
 impl Scene {
     /// Every board.
-    pub(crate) const fn boards(&self) -> [&BoardScene; 6] {
-        [
+    pub(crate) fn boards(&self) -> Vec<&BoardScene> {
+        let mut boards = vec![
+            &self.track_frame,
             &self.route,
+            &self.route_overview,
             &self.descent,
             &self.panel,
             &self.hand,
             &self.instruments,
             &self.modules,
-        ]
+        ];
+        if let Some(main) = &self.main {
+            boards.push(main);
+        }
+        boards.extend(&self.module_boards);
+        boards
+    }
+
+    pub(crate) fn module_board(&self, board: Board) -> Option<&BoardScene> {
+        self.module_boards
+            .iter()
+            .find(|scene| scene.layout.board == board)
+    }
+
+    /// The top of a track when its current space is in the frame.
+    pub(crate) fn track_top(&self, board: Board) -> Option<f32> {
+        match board {
+            Board::Route => track_top(&self.route.layout, Anchor::Segment(self.route_current)),
+            Board::Descent => track_top(&self.descent.layout, Anchor::Step(self.descent_current)),
+            _ => None,
+        }
     }
 }
 
@@ -206,15 +236,75 @@ impl Input<'_> {
 
 /// Build the scene.
 pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
+    let main_layout = layout.main(input.view);
+    let mut panel = input.view.panel.clone();
+    let main = main_layout.map(|main_layout| {
+        let mut common = panel.clone();
+        common
+            .slots
+            .retain(|slot| super::layout::main_station(slot.id.station));
+        panel
+            .slots
+            .retain(|slot| !super::layout::main_station(slot.id.station));
+        boards::main(input, main_layout, &common)
+    });
+    let mut module_boards = Vec::new();
+    if main.is_some() {
+        for kind in [
+            Board::Fuel,
+            Board::Trainee,
+            Board::Icy,
+            Board::Faults,
+            Board::Wind,
+        ] {
+            let Some(module_layout) = layout.module_board(kind, input.view) else {
+                continue;
+            };
+            let station = match kind {
+                Board::Fuel => Some(glide_path_rules::StationKind::Fuel),
+                Board::Trainee => Some(glide_path_rules::StationKind::Training),
+                Board::Icy => Some(glide_path_rules::StationKind::IcyRung),
+                Board::Faults => Some(glide_path_rules::StationKind::Fault),
+                _ => None,
+            };
+            let mut selected = panel.clone();
+            selected
+                .slots
+                .retain(|slot| Some(slot.id.station) == station);
+            if kind == Board::Faults {
+                selected.slots.retain(|slot| {
+                    input.view.modules.faults.as_ref().is_some_and(|faults| {
+                        faults.active.iter().any(|fault| fault.slot() == slot.id)
+                    })
+                });
+            }
+            panel.slots.retain(|slot| Some(slot.id.station) != station);
+            module_boards.push(boards::module_board(input, module_layout, &selected));
+        }
+    }
+    let illustrated: Vec<Board> = module_boards
+        .iter()
+        .map(|board| board.layout.board)
+        .collect();
     let mut scene = Scene {
-        route: boards::route(input, layout),
+        main,
+        track_frame: BoardScene::new(layout.track_frame()),
+        route: boards::route(input, layout, false),
+        route_overview: boards::route(input, layout, true),
         descent: boards::descent(input.view, layout),
-        panel: boards::panel(input, layout),
+        route_current: input.view.route.current,
+        descent_current: input.view.descent.current,
+        panel: boards::panel(input, layout, &panel),
         hand: boards::hand(input, layout),
         instruments: boards::instruments(input, layout),
-        modules: modules::modules(input, layout),
+        modules: modules::modules(input, layout, &illustrated),
+        module_boards,
         prompts: prompts(input),
         guide: hints::guide(input),
+        main_tokens: format!(
+            "Focus: {}   Retry: {}",
+            input.view.focus_tokens, input.view.retry
+        ),
     };
     let covered = |index: usize, scene: &Scene| {
         scene
@@ -270,7 +360,8 @@ fn prompts(input: Input<'_>) -> Vec<Prompt> {
                 add(label, index);
             }
             Step::Ability(ability) => add(format!("Use {ability}"), index),
-            Step::Pass => add("Pass".to_owned(), index),
+            Step::DeclineAbility => add("Decline ability".to_owned(), index),
+            // Some route spaces are behind the frame or above the clipped preview.
             _ => {}
         }
     }

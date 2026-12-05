@@ -260,14 +260,14 @@ and drives itself from the `Table`/`Model` it holds.
 | Item | Glide Path |
 |---|---|
 | `Seat` | `enum Seat { Captain, FirstOfficer }` (Display: CPT / FO) |
-| `Config` | `Scenario`: the resolved route, descent profile, modules, abilities (count and chosen), fault tokens, extra traffic and `Tuning` |
+| `Config` | `Scenario`: the resolved route, descent profile, modules, abilities (count and chosen), extra traffic and `Tuning` |
 | `Action` | see §4.4 |
 | `Event` | see §4.5 |
 | `View` | `CockpitView`: everything public plus the seat's own hand; the partner's hand only as a count. Implements `ActionTree` (and so `LegalActions`). |
 | `Outcome` | `enum Outcome { Landed, Lost(LossReason), RoughLanding(Vec<WinFailure>) }` |
 | `Error` | `enum RuleError { … }` (`thiserror`), user-facing: `NotYourSlot`, `ValueNotAllowed`, `OutOfOrder`, `NotEnoughFocus`, `CannotTrain`, `NotAvailable(ability)`, … |
 | `seats` | always both seats |
-| `deadline` | with the Timer module: the round's placement time, which also runs during a Reroll and a Cross-Check window |
+| `deadline` | with the Timer module: starts immediately after rolling and runs through placement, rerolls and ability windows |
 | `on_timeout` | unplaced dice are dropped and the round ends (`TimeUp`) |
 | `on_leave` | the crew can't fly with one pilot, so the game is lost (`LossReason::CrewLeft`). A host can instead let the computer take the seat (departure policy). |
 | `reversal` | see §4.6 |
@@ -318,8 +318,8 @@ pub struct Slot {
 `StationKind` is a closed set: Attitude, Thrust, Comms, Gear, Flaps, Brakes, Focus, Fuel,
 Training, IcyRung, Fault. The panel is built at setup from the base layout, then each module
 adapts it (add the Fuel slot, replace Brakes with the Icy ladder, block Gear or Thrust, …).
-Revealed faults become temporary `Fault` slots. A die placed on a station a fault disables is
-not `live`: it fills the slot but never counts, even once the fault is cleared.
+Revealed faults become temporary `Fault` slots. Their targeted spaces reject placements until
+the fault is cleared.
 
 There is one legality check, `Placing` (`placing.rs`): `Panel::check` plus `Modules::check`, the
 abilities in play and the crew's Focus. The engine, the view's action tree and the questions
@@ -337,24 +337,25 @@ place:
 pub struct Modules {
     pub fuel: Option<Fuel>,       // Fuel or Fuel Leak: level, leak, fed this round
     pub trainee: Option<Trainee>, // the token row
-    pub wind: Option<Wind>,       // Crosswind or Headwind: dial position and values
+    pub wind: Option<Wind>,       // Wind: orientation, ring position and values
     pub icy: Option<Icy>,         // rung values, rungs completed, final rating
     pub faults: Option<Faults>,   // hidden and active fault tokens
     pub timer: Option<Duration>,
     pub engine_out: bool, pub stuck_gear: bool, pub late_clearance: bool,
+    pub radio_silence: bool,
 }
 ```
 
 `modules.rs` holds the state, the panel changes (`adapt`) and the placement rules (`check`).
 The effects sit where the round flow needs them: station effects and per-round steps in
 `state.rs`, round structure and weather in `game/round.rs`. Each checks its own option
-(`if let Some(fuel) = &mut core.modules.fuel { … }`). Weather (Turbulence, Low Visibility) and
-route events (traffic dice, Fault, Radio Silence) come from the descent profile and the route,
-not from modules.
+(`if let Some(fuel) = &mut core.modules.fuel { … }`). Weather comes from the descent profile;
+traffic dice and event locations come from the route.
+Fault and Radio Silence route events require their corresponding active modules.
 
-`Abilities` lists the abilities in play and what is used up (per round, per game, per pilot).
-Steady Hands and Feathered Throttle are *armed* on the pilot's turn and apply to the next
-resolution of their pair; Cross-Check and Calm Voice open a `Window` (§4.4).
+`Abilities` lists the abilities in play and what is used up (per round or per pilot per game).
+Mastery and Control apply automatically; Synchronisation and Working Together open a
+`Window` (§4.4). Working Together retains the interrupted phase and exposes the offered die.
 
 Rules code reports through `Fx` (the engine's `Ctx` plus the event list: `emit`, `private`,
 `others`, `roll`). A loss is the error side of `Flow = Result<(), LossReason>`, returned up to
@@ -366,14 +367,18 @@ the action that caused it, which then finishes the game.
 stateDiagram-v2
   [*] --> Briefing
   Briefing --> Placement: both seats Ready (round start, roll)
-  Briefing --> SetAside: both Ready, Engine Out
-  Briefing --> Window: a fault is revealed and Calm Voice is available
-  SetAside --> Placement: both seats set a die aside
-  Placement --> Placement: PlaceDie / PlaceFar / Train / UseAbility
+  Placement --> Placement: PlaceDie / Train / UseAbility
   Placement --> Reroll: SpendRetry
   Reroll --> Placement: both seats SubmitReroll
-  Placement --> Window: a die on Gear or Flaps and Cross-Check is available
-  Window --> Placement: the seats react or pass
+  Placement --> Window: Gear and Flaps dice trigger Synchronisation
+  Placement --> Window: Working Together
+  Placement --> Stalled: neither pilot can place
+  Stalled --> Placement: an ability makes a placement possible
+  Stalled --> Window: Working Together
+  Stalled --> Briefing: all eligible pilots decline
+  Reroll --> Window: Working Together
+  Window --> Placement: Traffic die or exchanged dice
+  Window --> Reroll: exchange completed
   Placement --> Briefing: last die placed or time up (end of round)
   Placement --> Finished: loss, or end of the final round
   Finished --> [*]
@@ -382,29 +387,29 @@ stateDiagram-v2
 - **Briefing is an explicit step.** Both seats submit `Ready` (in any order). On the second
   `Ready` the round starts: collect Retry, route events (traffic dice, a fault), then each seat
   rolls. After a Radio Silence segment the Briefing is skipped (`BriefingSkipped`).
-- **Simultaneous steps** (Briefing, SetAside, Reroll) await every seat that has not submitted
-  yet; `SetAside` and `Reroll` remember who places `next` and who is `done`. Placement awaits
-  the active seat; a Window awaits the seats that may still react.
+- **Simultaneous steps** (Briefing, Reroll) await every seat that has not submitted
+  yet; `Reroll` remembers who places `next` and who is `done`. Placement awaits
+  the active seat; a Window awaits the pilot who must respond. Other pilots can also act
+  when an out-of-turn ability is available.
 - **Turns** go to the partner if they can place a die, else stay with the same pilot. If
-  neither can place, the leftover dice are ignored (`NoPlacement`) and the round ends, so a
-  game never waits on a seat with nothing legal to do.
-- **End of round** is not a phase anyone acts in: it runs inside the action that placed the
-  last die (or in `on_timeout`), then the game moves to the next Briefing or finishes.
+  neither can place but abilities remain available, `Stalled` lets eligible pilots use them
+  or decline. Otherwise leftover dice are ignored (`NoPlacement`) and the round ends.
+- **End of round** is not a phase anyone acts in: it runs after the last placement or stalled
+  ability opportunity (or in `on_timeout`), then moves to the next Briefing or finishes.
 - **Compound actions** are single actions built with the view's `ActionTree` (die → slot →
   Focus, or the Trainee's die → token slot), so there is no follow-up phase.
 
 ```rust
 pub enum Action {
     Ready,                                             // end of briefing (both seats)
+    DeclineAbility,                                    // decline at a stalled round
     PlaceDie { die: DieId, slot: SlotId, focus: i8 },  // focus = net adjustment, |focus| tokens
-    PlaceFar { die: DieId, slot: SlotId, focus: i8 },  // Tower Liaison: Comms one segment further
+    PlaceTraffic { slot: SlotId, focus: i8 },           // Synchronisation's extra die
+    ExchangeDie { die: DieId },                         // Working Together response
     Train { die: DieId, token_slot: SlotId },          // die on own Training slot, token on a slot
     SpendRetry,
     SubmitReroll { dice: Vec<DieId> },                 // may be empty
-    SetAside { die: DieId },                           // Engine Out
-    UseAbility(AbilityUse),                            // SteadyHands, SecondLook{die}, MirrorImage{die},
-                                                       // FeatheredThrottle, CalmVoice
-    Pass,                                              // decline a Window
+    UseAbility(AbilityUse),                            // Anticipation, Adaptation, Working Together
 }
 ```
 
@@ -415,29 +420,31 @@ Clearing a fault is a `PlaceDie` on the fault's slot, so it needs no action of i
 Events cover the round (`BriefingStarted`, `BriefingSkipped`, `Ready`, `RoundStarted`,
 `RoundEnded`, `TimeUp`, `NoPlacement`), dice
 (`DiceRolled` and `Rerolled` to the owner only, `RerollCount` to the partner, `DiePlaced`,
-`ReserveDrawn`, `SetAside`, `DieTurned`), the flight (`TiltChanged`, `SpeedResolved`,
+`ReserveDrawn`, `DieTurned`, `DieExchanged`), the flight (`TiltChanged`, `SpeedResolved`,
 `FinalSpeed`, `Advanced`, `TrafficRolled`, `TrafficCleared`, `Deployed`, `DragChanged`,
 `BrakesChanged`, `FocusGained`, `RetryCollected`, `RetrySpent`), modules (`FuelChanged`,
-`DialTurned`, `RungCompleted`, `TokenPlaced`, `FaultRevealed`, `FaultCleared`, `FaultCancelled`,
+`DialTurned`, `RungCompleted`, `TokenPlaced`, `FaultRevealed`, `FaultCleared`,
 `Disabled`), abilities (`AbilitiesDealt`, `AbilityUsed`, `AbilityApplied`, `WindowOpened`,
-`Passed`), `Left` and `GameOver(Outcome)`.
+`SynchronisationRolled`, `SynchronisationDiscarded`), `Left` and `GameOver(Outcome)`.
 
-The engine knows every die. A seat's view and events never contain the partner's unplaced dice
-values; the conformance tests check this. `Event::reveals_hand()` names the seat whose dice an
+The engine knows every die. A seat's view hides the partner's unplaced dice values except the
+die explicitly offered through Working Together. `Event::reveals_hand()` names the seat whose dice an
 event shows, so a hot-seat front end knows which events not to narrate. Event text shows
 segments from 1.
 
 **Questions front ends ask the view** (so they never repeat the rules): `targets(die)`,
 `focus_choices(die, slot)`, `placements_for(die)` and `value_fits` for where a die may go;
-`ability_state(id)` (`Passive`, `Armed`, `Ready`, `Used`); `focus_capacity()`; `disabled(slot)`;
+`ability_state(id)` (`Passive`, `Ready`, `Used`); `focus_capacity()`; `disabled(slot)`;
 `weather()`.
 
 ### 4.6 Takebacks
 
 `reversal` is `Never` for anything that rolls or hides dice: `Ready` (starts the round),
-`SubmitReroll`, `SetAside`, Second Look, and placements that trigger Turbulence, a Low Visibility
-reserve die or the next round's roll. Other placements, `SpendRetry`, abilities and `Pass` are
-`WithConsent`: the partner saw them, so taking one back needs both pilots to agree.
+`SubmitReroll`, Anticipation, and placements that trigger Synchronisation, Turbulence, a Low
+Visibility reserve die or the next round's roll. Since an unplaceable hand can end the round
+early, placements near a Radio Silence event are conservatively irreversible; stalled actions
+that might end that round are treated the same way. Other placements, `SpendRetry` and abilities
+are `WithConsent`: the partner saw them, so taking one back needs both pilots to agree.
 
 ### 4.7 Data files (RON)
 
@@ -450,14 +457,21 @@ a save or a host is held to the same rules as bundled data:
 - IDs are unique per kind (`DataError::Duplicate { kind, id }`) and every reference exists;
   routes and profiles have at least two entries; extra traffic lands on the route.
 - Heading windows are non-empty and within ±`max_tilt`; traffic never exceeds the token supply.
-- At most two abilities; clashing modules are rejected (Fuel with Fuel Leak, Crosswind with
-  Headwind, Engine Out with Fuel Leak); fault tokens need System Faults; Late Clearance needs
-  at least three steps.
-- Engine Out moves the plane one segment per round, so the route must be exactly as long as
-  the rounds before the final one.
+- Each Fault or Radio Silence route event requires its corresponding module, and each of those
+  modules requires at least one matching route event.
+- At most two abilities; clashing modules are rejected (Fuel with Fuel Leak,
+  Engine Out with Fuel, Fuel Leak or Wind); reversed Wind requires Wind; Late Clearance
+  requires a positive `late_clearance_offset` (default 1) that leaves at least two steps.
+- Engine Out requires as many route spaces as remaining altitude spaces, accounting for
+  Late Clearance. Each pilot may use all but one of their dice, so at least two dice per
+  seat are required.
+- Trainee and Icy Runway reject scenarios with too few remaining rounds or usable placements
+  for their required tokens, controls, landing equipment and initial traffic. The capacity
+  check accounts for the configured dice, rungs and applicable modules; it is a necessary
+  condition, not a guarantee of winning.
 
 A test loads every bundled file, so invalid data fails the tests. Balance values (start drag,
-max tilt, fuel, crosswind dial, icy rungs, timer, …) are `Tuning` fields with defaults, checked
+max tilt, fuel, Wind ring values, icy rungs, timer, …) are `Tuning` fields with defaults, checked
 for bounds (dice per seat, tilt, dial values, rung faces, timer).
 
 ```ron
@@ -573,7 +587,7 @@ The window (`ui/bevy_ui`, Bevy UI):
 | Level | Where | What |
 |---|---|---|
 | Unit | `glide-path-rules` (`state.rs`, `panel.rs`, `game/tests.rs`, `module_tests.rs`, `ability_tests.rs`, …) | Build a `Core` or a game with chosen dice, place, assert state and events. No reliance on seeds. The helpers (`placing`, `act`, `put`, `has`, seats) are in `testing.rs`. |
-| Data | `data/tests.rs` | Every bundled file parses, validates and resolves into a scenario that starts; a table of broken catalogues and broken scenarios is rejected, by bundled-data checks and by `Core::new` alike; every module, route and profile (and extra traffic and a fault selection) is used by some scenario. |
+| Data | `data/tests.rs` | Every bundled file parses, validates and resolves into a scenario that starts; a table of broken catalogues and broken scenarios is rejected, by bundled-data checks and by `Core::new` alike; every module, route and profile (and extra traffic) is used by some scenario. |
 | Conformance | `glide-path-rules/tests/conformance.rs` | `random_play_saved` and `network_play` with `walked`: every offered action is accepted, games never stall, replays rebuild every view, network clients end with the host's view, no view or event leaks the partner's dice. Golden games: a fixed pilot plays every scenario from a fixed seed and must end the same way. |
 | AI | `glide-path-ai/tests` | Every AI finishes every scenario without a refused action; Steady lands far more often than Random over fixed seeds. `in_parallel` keeps job order and reports panics. |
 | Front end | `glide-path-app` | Menus reach the right launch settings (and refuse the same ability twice); local and hosted games run to the end; a saved game resumes with the same view; seats and pilots round-trip through saves; `next_actor` and typed commands. The scene: every element sits on an anchor, every choice has a click or a prompt in every scenario, modules and abilities show, layouts do not overlap. Skins: the bundled one is valid and its plates cover every scenario. Motion and the debrief. |

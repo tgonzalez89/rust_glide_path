@@ -1,4 +1,4 @@
-//! Using special abilities and the trainee token.
+//! Special ability actions and the trainee token.
 
 use crate::abilities::AbilityUse;
 use crate::events::Event;
@@ -6,10 +6,9 @@ use crate::outcome::RuleError;
 use crate::state::{Flow, Fx};
 use crate::types::{DieId, Seat, SlotId};
 
-use super::{GlidePath, Phase, Window};
+use super::{GlidePath, Phase, Resume, Window};
 
 impl GlidePath {
-    /// Use a special ability (rules §7).
     pub(super) fn use_ability(
         &mut self,
         seat: Seat,
@@ -20,56 +19,127 @@ impl GlidePath {
         if !self.core.abilities.available(ability, seat) {
             return Err(RuleError::NotAvailable(ability));
         }
-        if let AbilityUse::CalmVoice = using {
-            let Phase::Window {
-                window: Window::CalmVoice { fault, first },
-                waiting,
-            } = &self.phase
-            else {
-                return Err(RuleError::NotNow);
-            };
-            if !waiting.contains(&seat) {
-                return Err(RuleError::NotNow);
-            }
-            let (fault, first) = (*fault, *first);
-            self.core.abilities.spend(ability, seat);
-            fx.emit(Event::AbilityUsed { seat, ability });
-            self.core.cancel_fault(fault, fx);
-            self.after_roll(first, fx);
-            return Ok(Ok(()));
-        }
-        self.active(seat)?;
-        let core = &mut self.core;
-        match using {
-            AbilityUse::SteadyHands | AbilityUse::FeatheredThrottle
-                if core.abilities.can_arm(
-                    ability,
-                    seat,
-                    &core.panel,
-                    &core.descent,
-                    &core.modules,
-                ) =>
-            {
-                core.abilities.armed.push(ability);
-            }
-            AbilityUse::SecondLook { die } => {
-                let value = fx.roll();
-                let target = core.die_mut(seat, die)?;
-                target.value = value;
-                let rerolled = vec![*target];
-                fx.rerolled(seat, rerolled);
-            }
-            AbilityUse::MirrorImage { die } => {
-                let target = core.die_mut(seat, die)?;
-                *target = target.flipped();
-                let turned = *target;
-                fx.private(seat, Event::DieTurned { seat, die: turned });
-            }
+        let resume = match &self.phase {
+            Phase::Placement { active, retried } => Resume::Placement {
+                active: *active,
+                retried: *retried,
+            },
+            Phase::Stalled {
+                order,
+                retried,
+                passed,
+            } if !passed.contains(&seat) => Resume::Stalled {
+                order: *order,
+                retried: *retried,
+            },
+            Phase::Reroll { next, done } => Resume::Reroll {
+                next: *next,
+                done: done.clone(),
+            },
+            Phase::Window {
+                window: Window::Synchronisation { by, value },
+                ..
+            } => Resume::Synchronisation {
+                by: *by,
+                value: *value,
+            },
             _ => return Err(RuleError::NotNow),
+        };
+        match using {
+            AbilityUse::Anticipation { die } => {
+                if self
+                    .core
+                    .descent
+                    .step()
+                    .is_none_or(|step| step.first != seat)
+                    || self.core.hands.get(seat).len() + usize::from(*self.core.reserve.get(seat))
+                        != usize::from(self.core.tuning.dice_per_seat)
+                {
+                    return Err(RuleError::NotNow);
+                }
+                self.core.die_mut(seat, die)?;
+                let value = fx.roll();
+                let target = self.core.die_mut(seat, die)?;
+                target.value = value;
+                fx.rerolled(seat, vec![*target]);
+            }
+            AbilityUse::Adaptation { die } => {
+                let target = self.core.die_mut(seat, die)?;
+                *target = target.flipped();
+                fx.private(seat, Event::DieTurned { seat, die: *target });
+            }
+            AbilityUse::WorkingTogether { die } => {
+                let value = self.core.die_mut(seat, die)?.value;
+                if self.core.hands.get(seat.partner()).is_empty() {
+                    return Err(RuleError::NotNow);
+                }
+                self.core.abilities.spend(ability, seat);
+                fx.emit(Event::AbilityUsed { seat, ability });
+                self.open(
+                    Window::WorkingTogether {
+                        by: seat,
+                        die,
+                        value,
+                        resume,
+                    },
+                    vec![seat.partner()],
+                    fx,
+                );
+                return Ok(Ok(()));
+            }
         }
-        core.abilities.spend(ability, seat);
+        self.core.abilities.spend(ability, seat);
         fx.emit(Event::AbilityUsed { seat, ability });
-        Ok(Ok(()))
+        if let Resume::Stalled { order, retried } = resume {
+            Ok(self.give_turn(order, retried, fx))
+        } else {
+            Ok(Ok(()))
+        }
+    }
+
+    pub(super) fn exchange_die(
+        &mut self,
+        seat: Seat,
+        die: DieId,
+        fx: &mut Fx<'_, '_>,
+    ) -> Result<Flow, RuleError> {
+        let Phase::Window {
+            window:
+                Window::WorkingTogether {
+                    by,
+                    die: offered,
+                    resume,
+                    ..
+                },
+            waiting,
+        } = &self.phase
+        else {
+            return Err(RuleError::NotNow);
+        };
+        if !waiting.contains(&seat) || seat != by.partner() {
+            return Err(RuleError::NotNow);
+        }
+        let (by, offered, resume) = (*by, *offered, resume.clone());
+        let incoming = self.core.die_mut(seat, die)?.value;
+        let outgoing = self.core.die_mut(by, offered)?.value;
+        self.core.die_mut(seat, die)?.value = outgoing;
+        self.core.die_mut(by, offered)?.value = incoming;
+        let first = *self.core.die_mut(by, offered)?;
+        let second = *self.core.die_mut(seat, die)?;
+        fx.private(
+            by,
+            Event::DieExchanged {
+                seat: by,
+                die: first,
+            },
+        );
+        fx.private(seat, Event::DieExchanged { seat, die: second });
+        if let Resume::Stalled { order, retried } = resume {
+            Ok(self.give_turn(order, retried, fx))
+        } else {
+            self.phase = resume.restore();
+            Ok(Ok(()))
+        }
     }
 
     pub(super) fn train(

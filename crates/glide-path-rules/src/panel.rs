@@ -5,15 +5,20 @@ use serde::{Deserialize, Serialize};
 use crate::outcome::RuleError;
 use crate::types::{MAX_FACE, MIN_FACE, Seat, SeatRule, SlotId, StationKind, ValueSet};
 
-/// A die placed on a slot this round.
+/// A die or trainee token placed on a slot this round.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Placed {
     /// Whose die.
     pub seat: Seat,
     /// Its value (after Focus).
     pub value: u8,
-    /// Whether it counts: a die placed while a fault disables its station fills the slot but
-    /// never takes part in an effect, even once the fault is cleared.
+    /// Whether this piece is a trainee token rather than a die.
+    #[serde(default)]
+    pub trainee_token: bool,
+    /// Whether this is the extra Traffic die.
+    #[serde(default)]
+    pub traffic_die: bool,
+    /// Whether it counts for a station's effect.
     pub live: bool,
 }
 
@@ -24,6 +29,8 @@ impl Placed {
         Self {
             seat,
             value,
+            trainee_token: false,
+            traffic_die: false,
             live: true,
         }
     }

@@ -237,6 +237,13 @@ fn game_action(playing: &mut Playing, action: UiAction) {
             }
         }
         UiAction::HandedOver | UiAction::CloseOverlay => playing.close(),
+        UiAction::SwitchPilot => {
+            if playing.flight.switch_actor()
+                && let Some(seat) = playing.flight.advance()
+            {
+                playing.open(Overlay::Curtain(seat));
+            }
+        }
         UiAction::OpenMenu => playing.open(Overlay::Menu),
         UiAction::OpenSave => playing.open(Overlay::Save),
         UiAction::ToggleDrawn => playing.drawn = !playing.drawn,

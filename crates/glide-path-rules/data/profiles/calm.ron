@@ -20,11 +20,11 @@ ProfileDef(
         (
             altitude: 3000,
             first: FirstOfficer,
-            retry: true,
         ),
         (
             altitude: 2000,
             first: Captain,
+            retry: true,
         ),
         (
             altitude: 1000,

@@ -54,6 +54,8 @@ pub(crate) struct Flight {
     model: Model<GlidePath>,
     /// The seat whose choices are shown.
     acting: Option<Seat>,
+    /// A hot-seat pilot explicitly selected for an optional out-of-turn action.
+    switched: bool,
     /// The last seat shown the cockpit (hot-seat).
     shown_to: Option<Seat>,
     /// The choices made so far towards an action (a die, then a slot, then Focus).
@@ -73,6 +75,7 @@ impl Flight {
             crew: Crew::of(table),
             model: Model::default(),
             acting: None,
+            switched: false,
             shown_to: None,
             path: ChoicePath::new(),
             path_seq: 0,
@@ -137,6 +140,7 @@ impl Flight {
             self.path.reset();
             self.pending = None;
             self.path_seq = self.model.seq();
+            self.switched = false;
         }
         lines
     }
@@ -155,7 +159,16 @@ impl Flight {
     /// game moves to a pilot who has not been shown the cockpit yet (call
     /// [`Flight::handed_over`] once they are looking).
     pub(crate) fn advance(&mut self) -> Option<Seat> {
-        let next = next_actor(&self.model, &self.crew.seats, self.acting);
+        let next = if self.switched
+            && self.acting.is_some_and(|seat| {
+                self.model
+                    .view_of(seat)
+                    .is_some_and(|view| !view.options(&[]).is_empty())
+            }) {
+            self.acting
+        } else {
+            next_actor(&self.model, &self.crew.seats, self.acting)
+        };
         if next != self.acting {
             self.acting = next;
             self.path.reset();
@@ -173,6 +186,28 @@ impl Flight {
     /// The seat whose choices are shown.
     pub(crate) const fn acting(&self) -> Option<Seat> {
         self.acting
+    }
+
+    /// Whether the other local pilot has an action available.
+    pub(crate) fn can_switch(&self) -> bool {
+        self.crew.hot_seat()
+            && self.acting.is_some_and(|seat| {
+                self.model
+                    .view_of(seat.partner())
+                    .is_some_and(|view| !view.options(&[]).is_empty())
+            })
+    }
+
+    /// Hand control to the other local pilot without revealing their hand.
+    pub(crate) fn switch_actor(&mut self) -> bool {
+        if !self.can_switch() {
+            return false;
+        }
+        self.acting = self.acting.map(Seat::partner);
+        self.switched = true;
+        self.path.reset();
+        self.pending = None;
+        true
     }
 
     /// The cockpit to show: the acting seat's, else the last one shown, else the first seat
@@ -277,8 +312,25 @@ pub(crate) fn next_actor(
             .view_of(*seat)
             .is_some_and(|view| !view.options(&[]).is_empty())
     };
+    let required = |seat: &Seat| {
+        model.view_of(*seat).is_some_and(|view| match &view.phase {
+            glide_path_rules::Phase::Placement { active, .. } => active == seat,
+            glide_path_rules::Phase::Stalled { passed, .. } => !passed.contains(seat),
+            glide_path_rules::Phase::Reroll { done, .. } => !done.contains(seat),
+            glide_path_rules::Phase::Window { waiting, .. } => waiting.contains(seat),
+            glide_path_rules::Phase::Briefing { ready } => !ready.contains(seat),
+            glide_path_rules::Phase::Finished(_) => false,
+        })
+    };
     current
-        .filter(can_act)
+        .filter(|seat| required(seat) && can_act(seat))
+        .or_else(|| {
+            seats
+                .iter()
+                .copied()
+                .find(|seat| required(seat) && can_act(seat))
+        })
+        .or_else(|| current.filter(can_act))
         .or_else(|| seats.iter().copied().find(can_act))
 }
 
@@ -299,7 +351,7 @@ mod tests {
     use glide_path_rules::{Die, DieId};
 
     use super::*;
-    use crate::setup::tests::{settle, two_people};
+    use crate::setup::tests::{settle, two_people, two_people_with_ability};
 
     const CPT: Seat = Seat::Captain;
     const FO: Seat = Seat::FirstOfficer;
@@ -382,6 +434,7 @@ mod tests {
             Some(Picked::Action(action)) => flight.submit(&table, action),
             other => return Err(format!("expected an action, got {other:?}")),
         }
+
         settle(&table, flight.model_mut(), |m| {
             next_actor(m, &[CPT, FO], Some(CPT)) == Some(FO)
         })?;
@@ -389,6 +442,40 @@ mod tests {
         assert_eq!(flight.advance(), Some(FO));
         flight.handed_over(FO);
         assert_eq!(flight.view().map(|v| v.me), Some(FO));
+        let _ = table.leave();
+        Ok(())
+    }
+
+    #[test]
+    fn hot_seat_prioritises_the_active_pilot_and_can_switch_for_an_ability() -> Result<(), String> {
+        use glide_path_rules::{AbilityId, Action, Phase, StationKind};
+        use tabletop_core::LegalActions;
+        let table = two_people_with_ability(9, Some(AbilityId::Adaptation))?;
+        crate::setup::tests::brief(&table)?;
+        let mut flight = Flight::new(&table);
+        settle(&table, flight.model_mut(), |model| {
+            model
+                .view_of(CPT)
+                .is_some_and(|view| matches!(view.phase, Phase::Placement { .. }))
+        })?;
+        flight.poll(&table);
+        assert_eq!(flight.advance(), Some(CPT));
+        flight.handed_over(CPT);
+        let action = flight.view().ok_or("no Captain view")?.legal_actions().into_iter()
+            .find(|action| matches!(action, Action::PlaceDie { slot, focus: 0, .. } if slot.station == StationKind::Attitude))
+            .ok_or("no Attitude placement")?;
+        flight.submit(&table, action);
+        settle(&table, flight.model_mut(), |model| {
+            model
+                .view_of(FO)
+                .is_some_and(|view| matches!(view.phase, Phase::Placement { active: FO, .. }))
+        })?;
+        flight.poll(&table);
+        assert_eq!(flight.advance(), Some(FO));
+        flight.handed_over(FO);
+        assert!(flight.can_switch());
+        assert!(flight.switch_actor());
+        assert_eq!(flight.advance(), Some(CPT));
         let _ = table.leave();
         Ok(())
     }

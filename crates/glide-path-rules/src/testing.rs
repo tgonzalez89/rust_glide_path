@@ -58,9 +58,10 @@ pub(crate) fn scenario(segments: Vec<Segment>, steps: usize) -> Scenario {
             current: 0,
         },
         modules: Vec::new(),
+        wind_reverse: false,
+        late_clearance_offset: 1,
         abilities: 0,
         chosen: Vec::new(),
-        faults: Vec::new(),
         tuning: Tuning::default(),
     }
 }

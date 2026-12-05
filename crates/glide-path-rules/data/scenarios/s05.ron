@@ -3,6 +3,6 @@ ScenarioDef(
   name: "Mountain Gusts",
   route: "HLV",
   profile: "Brisk",
-  modules: [Crosswind, LateClearance],
+  modules: [Wind, LateClearance],
   abilities: 1,
 )

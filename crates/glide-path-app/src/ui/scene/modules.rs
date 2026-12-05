@@ -4,22 +4,32 @@
 use glide_path_rules::{AbilityState, CockpitView, ModuleTag, Seat, Step, Weather};
 
 use super::{BoardScene, Element, Input, Look};
-use crate::ui::art::{Anchor, ArtKey, module_name};
+use crate::ui::art::{Anchor, ArtKey, Board, module_name};
 use crate::ui::layout::{Layout, Row};
 
 /// The fuel gauge shows at most this many units.
 const MAX_FUEL_CELLS: usize = 30;
 
 /// Build the modules board (an empty board when nothing is in play).
-pub(super) fn modules(input: Input<'_>, layout: &impl Layout) -> BoardScene {
+pub(super) fn modules(input: Input<'_>, layout: &impl Layout, illustrated: &[Board]) -> BoardScene {
     let view = input.view;
     let mut rows = Vec::new();
     let mut elements = Vec::new();
-    fuel(view, &mut rows, &mut elements);
-    trainee(view, &mut rows, &mut elements);
-    wind(view, &mut rows, &mut elements);
-    icy(view, &mut rows, &mut elements);
-    faults(view, &mut rows, &mut elements);
+    if !illustrated.contains(&Board::Fuel) {
+        fuel(view, &mut rows, &mut elements);
+    }
+    if !illustrated.contains(&Board::Trainee) {
+        trainee(view, &mut rows, &mut elements);
+    }
+    if !illustrated.contains(&Board::Wind) {
+        wind(view, &mut rows, &mut elements);
+    }
+    if !illustrated.contains(&Board::Icy) {
+        icy(view, &mut rows, &mut elements);
+    }
+    if !illustrated.contains(&Board::Faults) {
+        faults(view, &mut rows, &mut elements);
+    }
     badges(view, &mut rows, &mut elements);
     cards(input, &mut rows, &mut elements);
     let mut board = BoardScene::new(layout.modules(&rows));
@@ -50,22 +60,23 @@ fn fuel(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
     let (tag, hint) = if fuel.leak {
         (
             ModuleTag::FuelLeak,
-            "Fuel leak: the Fuel slot is closed; uneven Thrust dice burn the difference plus 1. At 0 the flight is lost.",
+            "Fuel leak: the Fuel slot is closed; uneven Thrust dice burn the difference plus 1. Passing 0 reaches X and loses the flight.",
         )
     } else {
         (
             ModuleTag::Fuel,
-            "Fuel: a die on the Fuel slot burns its value; a round without one burns more. At 0 the flight is lost.",
+            "Fuel: a die on the Fuel slot burns its value; a round without one burns more. Passing 0 reaches X and loses the flight.",
         )
     };
     let readout = if fuel.leak {
-        format!("{} left, uneven Thrust leaks", fuel.level)
+        format!("{} left, uneven Thrust leaks", fuel.level_label())
     } else if fuel.fed {
-        format!("{} left, fed this round", fuel.level)
+        format!("{} left, fed this round", fuel.level_label())
     } else {
         format!(
             "{} left, {} burn at round end unless fed",
-            fuel.level, view.tuning.fuel_penalty
+            fuel.level_label(),
+            view.tuning.fuel_penalty
         )
     };
     let cells = usize::try_from(view.tuning.fuel)
@@ -78,7 +89,11 @@ fn fuel(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         out.push(
             Element::new(ArtKey::FuelCell, "", Anchor::ModuleCell(tag, n))
                 .look(look)
-                .hint(format!("Fuel {} of {}.", fuel.level, view.tuning.fuel)),
+                .hint(format!(
+                    "Fuel {} of {}.",
+                    fuel.level_label(),
+                    view.tuning.fuel
+                )),
         );
     }
 }
@@ -107,7 +122,7 @@ fn trainee(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         };
         out.push(
             Element::new(
-                ArtKey::TraineeToken,
+                ArtKey::TraineeToken(*value),
                 value.to_string(),
                 Anchor::ModuleCell(tag, n),
             )
@@ -123,11 +138,7 @@ fn wind(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
     let Some(wind) = &view.modules.wind else {
         return;
     };
-    let tag = if wind.values == view.tuning.crosswind {
-        ModuleTag::Crosswind
-    } else {
-        ModuleTag::Headwind
-    };
+    let tag = ModuleTag::Wind;
     let hint = "Wind: the dial turns with the tilt, and its value changes the speed.";
     let readout = format!("speed {:+} now", wind.modifier());
     out.extend(widget(tag, hint, readout, wind.values.len(), rows));
@@ -156,7 +167,7 @@ fn icy(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         return;
     };
     let tag = ModuleTag::IcyRunway;
-    let hint = "Icy runway: complete the Icy Brakes rungs in order; the last one gives the final brake rating.";
+    let hint = "Icy runway: complete each rung in order. The top space is Captain-only; either pilot may use the bottom space. The last rung gives the final brake rating.";
     let readout = format!(
         "{}/{} rungs, all give brakes {}",
         icy.completed,
@@ -225,9 +236,14 @@ fn badges(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
     }
     let flags = [
         (
+            m.radio_silence,
+            ModuleTag::RadioSilence,
+            "Radio silence: a marked route space skips the next briefing.",
+        ),
+        (
             m.engine_out,
             ModuleTag::EngineOut,
-            "Engines out: Thrust is closed, each pilot sets a die aside, and the plane advances 1 each round.",
+            "Engines out: Thrust is closed, each pilot places one fewer die, and the plane advances 1 each round.",
         ),
         (
             m.stuck_gear,
@@ -237,7 +253,7 @@ fn badges(view: &CockpitView, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         (
             m.late_clearance,
             ModuleTag::LateClearance,
-            "Late clearance: the flight started one step lower.",
+            "Late clearance: the flight started below the first altitude space.",
         ),
     ];
     for (on, tag, hint) in flags {
@@ -284,7 +300,6 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
     for (n, ability) in abilities.iter().enumerate() {
         let (state, look) = match view.ability_state(*ability) {
             Some(AbilityState::Passive) => ("always on", Look::Idle),
-            Some(AbilityState::Armed) => ("armed", Look::Selected),
             Some(AbilityState::Ready) => ("ready", Look::Idle),
             Some(AbilityState::Used) | None => ("used", Look::Disabled),
         };
@@ -292,12 +307,45 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         out.push(
             Element::new(
                 ArtKey::Ability(id),
-                format!("{}\n{state}", id.name()),
+                format!("{}\n{}\n{state}", id.name(), id.summary()),
                 Anchor::Card(n),
             )
             .look(look)
             .hint(format!("{}: {} ({state})", id.name(), id.summary()))
             .pick(input.find(|step| *step == Step::Ability(id))),
         );
+        let pick = input.find(|step| *step == Step::Ability(id));
+        let hint = format!("{}: {} ({state})", id.name(), id.summary());
+        out.push(
+            Element::new(ArtKey::CardTitle, id.name(), Anchor::CardTitle(n))
+                .look(look)
+                .hint(&hint)
+                .pick(pick),
+        );
+        out.push(
+            Element::new(
+                ArtKey::CardDescription,
+                format!("{}\n{state}", id.summary()),
+                Anchor::CardDescription(n),
+            )
+            .look(look)
+            .hint(&hint)
+            .pick(pick),
+        );
+        if *ability == glide_path_rules::AbilityId::WorkingTogether
+            && let glide_path_rules::Phase::Window {
+                window: glide_path_rules::Window::WorkingTogether { by, value, .. },
+                ..
+            } = view.phase
+        {
+            out.push(
+                Element::new(
+                    ArtKey::Die(by, value),
+                    value.to_string(),
+                    Anchor::CardDie(n),
+                )
+                .hint(format!("{by} offered a {value}.")),
+            );
+        }
     }
 }

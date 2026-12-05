@@ -7,6 +7,7 @@ use bevy::text::TextReadWriteMode;
 use tabletop_menu::Menu;
 use tabletop_session::Ask;
 
+use super::animate::Animate;
 use super::draw::{Paint, SkinArt, spawn_board};
 use super::screens::spawn_menu_items;
 use super::state::{HintText, Overlay, Playing, SaveName, StatusText, UiAction};
@@ -14,8 +15,13 @@ use super::widgets::{button, button_sized, heading, note, text_box};
 use super::{ACCENT, DIM_TEXT, ERROR_COLOR, PANEL, TEXT_COLOR};
 use crate::flight::Line;
 use crate::menu::GpMenu;
+use crate::ui::art::{ArtKey, Board};
 use crate::ui::cli::render;
-use crate::ui::motion::{self, Changes};
+use crate::ui::layout::{
+    MAIN_HEIGHT, TRACK_DESCENT_X, TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH, TRACK_PREVIEW_HEIGHT,
+    TRACK_ROUTE_X, track_left,
+};
+use crate::ui::motion::{self, Changes, Motion};
 use crate::ui::scene::{self, Debrief, Input, Scene};
 use crate::ui::skin::SkinLayout;
 
@@ -284,6 +290,9 @@ fn spawn_top_bar(parent: &mut ChildSpawnerCommands, playing: &Playing) {
             }
             let small =
                 |action: UiAction, text: &str| button_sized(action, text.to_owned(), Val::Auto);
+            if playing.flight.can_switch() {
+                bar.spawn(small(UiAction::SwitchPilot, "Switch pilot"));
+            }
             let model = playing.flight.model();
             if playing.table.is_local() {
                 let pause = if model.is_paused() { "Go on" } else { "Pause" };
@@ -349,26 +358,187 @@ fn drawn_scene(playing: &Playing, art: &SkinArt) -> Option<Scene> {
     Some(scene::build(input, &SkinLayout(&art.skin)))
 }
 
-/// The cockpit drawn from the scene: the route and descent tracks side by side, then the
-/// panel, the instruments and the hand.
+/// The track openings above the code-drawn controls.
 fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
+    let has_main = scene.main.is_some();
+    parent
+        .spawn(Node {
+            flex_direction: FlexDirection::Column,
+            row_gap: px(8),
+            ..default()
+        })
+        .with_children(|column| {
+            column
+                .spawn(Node {
+                    column_gap: px(10),
+                    ..default()
+                })
+                .with_children(|row| {
+                    if let Some(fuel) = scene.module_board(Board::Fuel) {
+                        row.spawn(Node {
+                            margin: UiRect::top(px(TRACK_PREVIEW_HEIGHT)),
+                            ..default()
+                        })
+                        .with_children(|area| spawn_board(area, fuel, paint));
+                    }
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(8),
+                        ..default()
+                    })
+                    .with_children(|centre| {
+                        centre
+                            .spawn(Node {
+                                width: px(TRACK_FRAME_WIDTH),
+                                height: px(TRACK_PREVIEW_HEIGHT
+                                    + if has_main {
+                                        MAIN_HEIGHT
+                                    } else {
+                                        TRACK_FRAME_HEIGHT
+                                    }),
+                                overflow: Overflow::clip(),
+                                ..default()
+                            })
+                            .with_children(|tracks| {
+                                for (board, window_x) in [
+                                    (&scene.route, TRACK_ROUTE_X),
+                                    (&scene.descent, TRACK_DESCENT_X),
+                                ] {
+                                    let Some(top) = scene.track_top(board.layout.board) else {
+                                        error!(
+                                            "Missing current-space anchor for {:?}",
+                                            board.layout.board
+                                        );
+                                        continue;
+                                    };
+                                    let mut strip = tracks.spawn(Node {
+                                        position_type: PositionType::Absolute,
+                                        left: px(track_left(window_x)),
+                                        top: px(top),
+                                        width: px(board.layout.width),
+                                        height: px(board.layout.height),
+                                        ..default()
+                                    });
+                                    if let Some(dy) = paint.changes.track(board.layout.board) {
+                                        let animation =
+                                            Animate::new(Motion::Move { dx: 0.0, dy }, 0.0);
+                                        strip.insert((animation.start(), animation));
+                                    }
+                                    strip.with_children(|area| spawn_board(area, board, paint));
+                                }
+                                spawn_track_frame(tracks, scene, paint);
+                            });
+                        if let Some(trainee) = scene.module_board(Board::Trainee) {
+                            centre
+                                .spawn(Node {
+                                    align_self: AlignSelf::Center,
+                                    ..default()
+                                })
+                                .with_children(|area| spawn_board(area, trainee, paint));
+                        }
+                    });
+                    spawn_right_modules(row, scene, paint);
+                    row.spawn(Node {
+                        flex_direction: FlexDirection::Column,
+                        row_gap: px(8),
+                        ..default()
+                    })
+                    .with_children(|side| spawn_overview(side, scene, paint));
+                });
+            if !has_main {
+                spawn_legacy_controls(column, scene, paint);
+            }
+        });
+}
+
+fn spawn_right_modules(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
+    if scene.module_board(Board::Faults).is_some() || scene.module_board(Board::Wind).is_some() {
+        parent
+            .spawn(Node {
+                margin: UiRect::top(px(TRACK_PREVIEW_HEIGHT)),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+                ..default()
+            })
+            .with_children(|area| {
+                for kind in [Board::Wind, Board::Faults] {
+                    if let Some(board) = scene.module_board(kind) {
+                        spawn_board(area, board, paint);
+                    }
+                }
+            });
+    }
+}
+
+fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
+    parent
+        .spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                top: px(TRACK_PREVIEW_HEIGHT),
+                width: px(TRACK_FRAME_WIDTH),
+                height: px(if scene.main.is_some() {
+                    MAIN_HEIGHT
+                } else {
+                    TRACK_FRAME_HEIGHT
+                }),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|frame| {
+            if let Some(main) = &scene.main {
+                spawn_board(frame, main, paint);
+                if let Some(icy) = scene.module_board(Board::Icy) {
+                    frame
+                        .spawn(Node {
+                            position_type: PositionType::Absolute,
+                            left: px(82.0),
+                            top: px(408.0),
+                            ..default()
+                        })
+                        .with_children(|area| {
+                            spawn_board(area, icy, paint);
+                        });
+                }
+            } else {
+                spawn_board(frame, &scene.track_frame, paint);
+            }
+        });
+}
+
+fn spawn_overview(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
+    spawn_board(parent, &scene.route_overview, paint);
+    if scene.main.is_some() {
+        spawn_board(parent, &scene.hand, paint);
+        if scene.panel.elements.len() > 1 {
+            spawn_board(parent, &scene.panel, paint);
+        }
+        parent.spawn(note(scene.main_tokens.clone()));
+        for element in &scene.instruments.elements {
+            if element.art == ArtKey::Readout {
+                parent.spawn(note(element.label.clone()));
+            }
+        }
+    }
+}
+
+fn spawn_legacy_controls(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
     parent
         .spawn(Node {
             column_gap: px(10),
             ..default()
         })
         .with_children(|row| {
-            spawn_board(row, &scene.route, paint);
-            spawn_board(row, &scene.descent, paint);
+            spawn_board(row, &scene.panel, paint);
             row.spawn(Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: px(10),
+                row_gap: px(8),
                 ..default()
             })
-            .with_children(|column| {
-                spawn_board(column, &scene.panel, paint);
-                spawn_board(column, &scene.instruments, paint);
-                spawn_board(column, &scene.hand, paint);
+            .with_children(|instruments| {
+                spawn_board(instruments, &scene.instruments, paint);
+                spawn_board(instruments, &scene.hand, paint);
             });
         });
 }

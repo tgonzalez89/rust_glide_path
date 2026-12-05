@@ -2,12 +2,12 @@
 //! the window.
 
 use bevy::prelude::*;
-use bevy::window::WindowResized;
+use bevy::window::PrimaryWindow;
 
 use crate::ui::motion::Motion;
 
 /// The size the screens are laid out for; the UI scales to fit the window.
-pub(super) const DESIGN_SIZE: Vec2 = Vec2::new(1280.0, 800.0);
+pub(super) const DESIGN_SIZE: Vec2 = Vec2::new(1840.0, 1200.0);
 
 /// An element still moving into place (or, for [`Motion::Vanish`], away).
 #[derive(Component, Debug, Clone, Copy)]
@@ -97,9 +97,12 @@ pub(super) fn animate(
 }
 
 /// Scale the whole UI so the screens fit the window.
-pub(super) fn scale_ui(mut resized: MessageReader<WindowResized>, mut scale: ResMut<UiScale>) {
-    if let Some(window) = resized.read().last() {
-        let fit = (window.width / DESIGN_SIZE.x).min(window.height / DESIGN_SIZE.y);
-        scale.0 = fit.clamp(0.5, 3.0);
+pub(super) fn scale_ui(windows: Query<&Window, With<PrimaryWindow>>, mut scale: ResMut<UiScale>) {
+    if let Ok(window) = windows.single() {
+        let fit = (window.width() / DESIGN_SIZE.x).min(window.height() / DESIGN_SIZE.y);
+        let fit = fit.clamp(0.3, 3.0);
+        if (scale.0 - fit).abs() > f32::EPSILON {
+            scale.0 = fit;
+        }
     }
 }

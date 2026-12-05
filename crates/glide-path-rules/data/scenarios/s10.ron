@@ -3,6 +3,6 @@ ScenarioDef(
   name: "Ridge Instructor",
   route: "ODN",
   profile: "Fogbank",
-  modules: [Trainee, Crosswind],
+  modules: [Trainee, Wind, SystemFaults],
   abilities: 0,
 )

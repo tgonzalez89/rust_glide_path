@@ -11,13 +11,13 @@ use crate::flight::{Descent, Route, Weather};
 use crate::game::{Action, GlidePath, Phase, Window};
 use crate::modules::{Modules, Source};
 use crate::outcome::{Outcome, RuleError};
-use crate::panel::{Panel, focused};
+use crate::panel::Panel;
 use crate::placing::Placing;
 use crate::tuning::Tuning;
 use crate::types::{Die, DieId, Seat, SlotId, StationKind};
 
-/// One pilot's view: everything public, plus their own dice. The partner's dice only show
-/// as a count.
+/// One pilot's view: everything public, plus their own dice. The partner's dice show as a
+/// count, except the die they offer through Working Together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CockpitView {
     /// Whose view this is.
@@ -44,7 +44,7 @@ pub struct CockpitView {
     pub focus_tokens: u8,
     /// Retry tokens available.
     pub retry: u8,
-    /// Retry tokens still to come.
+    /// Retry tokens in the general supply.
     pub retry_supply: u8,
     /// Traffic tokens in the supply.
     pub traffic_supply: u8,
@@ -106,7 +106,6 @@ impl CockpitView {
         Placing {
             panel: &self.panel,
             modules: &self.modules,
-            abilities: &self.abilities,
             focus: self.focus_tokens,
         }
     }
@@ -125,7 +124,7 @@ impl CockpitView {
         self.hand.iter().find(|d| d.id == id).copied()
     }
 
-    /// The slots this pilot may put `die` on now: on their turn, or (Cross-Check) Comms only.
+    /// The slots this pilot may put `die` on during their turn.
     /// The Training slot is listed when the die can train. Empty when they may not place.
     #[must_use]
     pub fn targets(&self, die: DieId) -> Vec<SlotId> {
@@ -147,7 +146,7 @@ impl CockpitView {
         }
     }
 
-    /// Every complete placement of `die` this pilot may make now (each slot, Focus and reach,
+    /// Every complete placement of `die` this pilot may make now (each slot and Focus,
     /// or training with each token slot).
     #[must_use]
     pub fn placements_for(&self, die: DieId) -> Vec<Action> {
@@ -189,7 +188,7 @@ impl CockpitView {
     /// The most Focus tokens the crew may hold.
     #[must_use]
     pub fn focus_capacity(&self) -> u8 {
-        crate::formulas::focus_capacity(&self.tuning, &self.abilities)
+        self.tuning.focus_capacity
     }
 
     /// Whether `slot` is out of action because of an active fault.
@@ -199,7 +198,7 @@ impl CockpitView {
     }
 
     /// Why this pilot may not put a die showing `value` on `slot`, if they may not. Only the
-    /// slot's own rules: it ignores Focus, whose turn it is, Cross-Check and that Training
+    /// slot's own rules: it ignores Focus, whose turn it is and that Training
     /// takes a token (see [`CockpitView::targets`] for where a die may go now).
     ///
     /// # Errors
@@ -224,10 +223,6 @@ impl CockpitView {
     fn turn(&self) -> Option<Turn> {
         match &self.phase {
             Phase::Placement { active, .. } if *active == self.me => Some(Turn::Own),
-            Phase::Window {
-                window: Window::CrossCheck { .. },
-                waiting,
-            } if waiting.contains(&self.me) => Some(Turn::CrossCheck),
             _ => None,
         }
     }
@@ -239,10 +234,6 @@ impl CockpitView {
             .filter(|die| !self.targets_of(*die, turn).is_empty())
             .map(|die| Choice::More(Step::Die(die)))
             .collect();
-        if turn == Turn::CrossCheck {
-            options.push(Choice::Done(Step::Pass, Action::Pass));
-            return options;
-        }
         if self.retry > 0 && !retried {
             options.push(Choice::Done(Step::SpendRetry, Action::SpendRetry));
         }
@@ -254,22 +245,24 @@ impl CockpitView {
     fn ability_options(&self) -> Vec<Choice<Step, Action>> {
         let available = |ability| self.abilities.available(ability, self.me);
         let mut options = Vec::new();
-        for (ability, using) in [
-            (AbilityId::SteadyHands, AbilityUse::SteadyHands),
-            (AbilityId::FeatheredThrottle, AbilityUse::FeatheredThrottle),
+        let before_first = self
+            .descent
+            .step()
+            .is_some_and(|step| step.first == self.me)
+            && self.hand.len() + usize::from(self.reserve)
+                == usize::from(self.tuning.dice_per_seat);
+        for ability in [
+            AbilityId::Anticipation,
+            AbilityId::Adaptation,
+            AbilityId::WorkingTogether,
         ] {
-            if self
-                .abilities
-                .can_arm(ability, self.me, &self.panel, &self.descent, &self.modules)
-            {
-                options.push(Choice::Done(
-                    Step::Ability(ability),
-                    Action::UseAbility(using),
-                ));
-            }
-        }
-        for ability in [AbilityId::SecondLook, AbilityId::MirrorImage] {
-            if available(ability) && !self.hand.is_empty() {
+            let timing = match ability {
+                AbilityId::Anticipation => before_first,
+                AbilityId::Adaptation => true,
+                AbilityId::WorkingTogether => self.partner_dice > 0,
+                _ => false,
+            };
+            if available(ability) && timing && !self.hand.is_empty() {
                 options.push(Choice::More(Step::Ability(ability)));
             }
         }
@@ -282,8 +275,9 @@ impl CockpitView {
             .into_iter()
             .filter_map(|die| {
                 let using = match ability {
-                    AbilityId::SecondLook => AbilityUse::SecondLook { die: die.id },
-                    AbilityId::MirrorImage => AbilityUse::MirrorImage { die: die.id },
+                    AbilityId::Anticipation => AbilityUse::Anticipation { die: die.id },
+                    AbilityId::Adaptation => AbilityUse::Adaptation { die: die.id },
+                    AbilityId::WorkingTogether => AbilityUse::WorkingTogether { die: die.id },
                     _ => return None,
                 };
                 Some(Choice::Done(Step::Die(die), Action::UseAbility(using)))
@@ -291,54 +285,51 @@ impl CockpitView {
             .collect()
     }
 
-    /// Whether a die on `slot` also chooses how far it reaches (Tower Liaison).
-    fn reaches(&self, slot: SlotId) -> bool {
-        self.placing_rules().reaches(slot)
+    fn traffic_options(&self, value: u8, waiting: &[Seat]) -> Vec<Choice<Step, Action>> {
+        let mut options: Vec<_> = if waiting.contains(&self.me) {
+            self.panel
+                .slots
+                .iter()
+                .filter(|slot| {
+                    !self
+                        .placing_rules()
+                        .traffic_focus_choices(value, slot.id)
+                        .is_empty()
+                })
+                .map(|slot| {
+                    if self.focus_tokens > 0 {
+                        Choice::More(Step::Slot(slot.id))
+                    } else {
+                        Choice::Done(
+                            Step::Slot(slot.id),
+                            Action::PlaceTraffic {
+                                slot: slot.id,
+                                focus: 0,
+                            },
+                        )
+                    }
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        options.extend(self.ability_options());
+        options
     }
 
     fn focus_options(&self, die: Die, slot: SlotId) -> Vec<i8> {
         self.placing_rules().focus_choices(self.me, die, slot)
     }
 
-    /// The last choice of a placement: done, or (Tower Liaison on Comms) one more step.
-    fn finish(&self, die: Die, slot: SlotId, focus: i8, step: Step) -> Choice<Step, Action> {
-        if self.reaches(slot) {
-            Choice::More(step)
-        } else {
-            Choice::Done(
-                step,
-                Action::PlaceDie {
-                    die: die.id,
-                    slot,
-                    focus,
-                },
-            )
-        }
-    }
-
-    /// Tower Liaison: clear traffic `value - 1` or `value` segments ahead.
-    fn reach_options(&self, die: Die, slot: SlotId, focus: i8) -> Vec<Choice<Step, Action>> {
-        let Ok(value) = focused(die.value, focus, self.focus_tokens) else {
-            return Vec::new();
-        };
-        vec![
-            Choice::Done(
-                Step::Ahead(value - 1),
-                Action::PlaceDie {
-                    die: die.id,
-                    slot,
-                    focus,
-                },
-            ),
-            Choice::Done(
-                Step::Ahead(value),
-                Action::PlaceFar {
-                    die: die.id,
-                    slot,
-                    focus,
-                },
-            ),
-        ]
+    fn finish(die: Die, slot: SlotId, focus: i8, step: Step) -> Choice<Step, Action> {
+        Choice::Done(
+            step,
+            Action::PlaceDie {
+                die: die.id,
+                slot,
+                focus,
+            },
+        )
     }
 
     fn slot_options(&self, die: Die, turn: Turn) -> Vec<Choice<Step, Action>> {
@@ -348,7 +339,7 @@ impl CockpitView {
                 if slot.station == StationKind::Training || self.focus_tokens > 0 {
                     Choice::More(Step::Slot(slot))
                 } else {
-                    self.finish(die, slot, 0, Step::Slot(slot))
+                    Self::finish(die, slot, 0, Step::Slot(slot))
                 }
             })
             .collect()
@@ -386,7 +377,7 @@ impl CockpitView {
             .collect()
     }
 
-    /// The placement choices after `path` (a die, a slot, Focus, reach).
+    /// The placement choices after `path` (a die, a slot, Focus).
     fn placement_path(&self, path: &[Step], turn: Turn) -> Vec<Choice<Step, Action>> {
         let die = match path.first() {
             Some(Step::Die(die)) if self.hand.contains(die) => *die,
@@ -399,29 +390,23 @@ impl CockpitView {
             [Step::Slot(slot)] if self.focus_tokens > 0 => self
                 .focus_options(die, *slot)
                 .into_iter()
-                .map(|focus| self.finish(die, *slot, focus, Step::Focus(focus)))
+                .map(|focus| Self::finish(die, *slot, focus, Step::Focus(focus)))
                 .collect(),
-            [Step::Slot(slot)] if self.reaches(*slot) => self.reach_options(die, *slot, 0),
-            [Step::Slot(slot), Step::Focus(focus)]
-                if self.reaches(*slot) && self.focus_options(die, *slot).contains(focus) =>
-            {
-                self.reach_options(die, *slot, *focus)
-            }
             _ => Vec::new(),
         }
     }
 }
 
-/// How a pilot may place: on their own turn, or out of turn on Comms only (Cross-Check).
+/// How a pilot may place.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Turn {
     Own,
-    CrossCheck,
 }
 
 impl Turn {
     fn allows(self, slot: SlotId) -> bool {
-        self == Self::Own || slot.station == StationKind::Comms
+        let _ = slot;
+        self == Self::Own
     }
 }
 
@@ -430,37 +415,33 @@ impl Turn {
 pub enum Step {
     /// End the Briefing.
     Ready,
+    /// Decline an ability when no die fits.
+    DeclineAbility,
     /// Use this die.
     Die(Die),
     /// On this slot.
     Slot(SlotId),
     /// Changing it with this much Focus.
     Focus(i8),
-    /// Clearing traffic this many segments ahead (Tower Liaison).
-    Ahead(u8),
     /// Spend a Retry token.
     SpendRetry,
     /// Reroll these dice.
     Reroll(Vec<DieId>),
     /// Put the trainee token here.
     Token(SlotId),
-    /// Set this die aside (Engine Out).
-    SetAside(Die),
     /// Use this ability.
     Ability(AbilityId),
-    /// Decline to react.
-    Pass,
 }
 
 impl fmt::Display for Step {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ready => f.write_str("ready"),
+            Self::DeclineAbility => f.write_str("end round without using an ability"),
             Self::Die(die) => write!(f, "die {}...", die.value),
             Self::Slot(slot) => write!(f, "on {slot}"),
             Self::Focus(0) => f.write_str("no Focus"),
             Self::Focus(focus) => write!(f, "Focus {focus:+}"),
-            Self::Ahead(ahead) => write!(f, "clear traffic {ahead} ahead"),
             Self::SpendRetry => f.write_str("spend a Retry token"),
             Self::Reroll(dice) if dice.is_empty() => f.write_str("keep all dice"),
             Self::Reroll(dice) => {
@@ -468,9 +449,7 @@ impl fmt::Display for Step {
                 write!(f, "reroll {}", dice.join(", "))
             }
             Self::Token(slot) => write!(f, "trainee token on {slot}"),
-            Self::SetAside(die) => write!(f, "set aside a {}", die.value),
             Self::Ability(ability) => write!(f, "use {ability}"),
-            Self::Pass => f.write_str("pass"),
         }
     }
 }
@@ -484,32 +463,75 @@ impl ActionTree for CockpitView {
             (Phase::Briefing { ready }, []) if !ready.contains(&self.me) => {
                 vec![Choice::Done(Step::Ready, Action::Ready)]
             }
-            (Phase::Reroll { done, .. }, []) if !done.contains(&self.me) => self.reroll_options(),
-            (Phase::SetAside { done, .. }, []) if !done.contains(&self.me) => self
-                .distinct_dice()
-                .into_iter()
-                .map(|die| Choice::Done(Step::SetAside(die), Action::SetAside { die: die.id }))
-                .collect(),
+            (Phase::Stalled { passed, .. }, []) if !passed.contains(&self.me) => {
+                let mut options = self.ability_options();
+                if !options.is_empty() {
+                    options.push(Choice::Done(Step::DeclineAbility, Action::DeclineAbility));
+                }
+                options
+            }
+            (Phase::Reroll { done, .. }, []) => {
+                let mut options = if done.contains(&self.me) {
+                    Vec::new()
+                } else {
+                    self.reroll_options()
+                };
+                options.extend(self.ability_options());
+                options
+            }
             (
                 Phase::Window {
-                    window: Window::CalmVoice { .. },
+                    window: Window::WorkingTogether { .. },
                     waiting,
                 },
                 [],
-            ) if waiting.contains(&self.me) => vec![
-                Choice::Done(
-                    Step::Ability(AbilityId::CalmVoice),
-                    Action::UseAbility(AbilityUse::CalmVoice),
-                ),
-                Choice::Done(Step::Pass, Action::Pass),
-            ],
+            ) if waiting.contains(&self.me) => self
+                .distinct_dice()
+                .into_iter()
+                .map(|die| Choice::Done(Step::Die(die), Action::ExchangeDie { die: die.id }))
+                .collect(),
+            (
+                Phase::Window {
+                    window: Window::Synchronisation { value, .. },
+                    waiting,
+                },
+                [],
+            ) => self.traffic_options(*value, waiting),
+            (
+                Phase::Window {
+                    window: Window::Synchronisation { value, .. },
+                    waiting,
+                },
+                [Step::Slot(slot)],
+            ) if waiting.contains(&self.me) => self
+                .placing_rules()
+                .traffic_focus_choices(*value, *slot)
+                .into_iter()
+                .map(|focus| {
+                    Choice::Done(
+                        Step::Focus(focus),
+                        Action::PlaceTraffic { slot: *slot, focus },
+                    )
+                })
+                .collect(),
             (Phase::Placement { retried, .. }, []) if self.turn().is_some() => {
                 self.placement_options(*retried, Turn::Own)
             }
-            (Phase::Window { .. }, []) if self.turn().is_some() => {
-                self.placement_options(false, Turn::CrossCheck)
-            }
-            (Phase::Placement { .. }, [Step::Ability(ability)]) if self.turn().is_some() => {
+            (Phase::Placement { .. }, []) => self.ability_options(),
+            (
+                Phase::Placement { .. }
+                | Phase::Stalled { .. }
+                | Phase::Reroll { .. }
+                | Phase::Window {
+                    window: Window::Synchronisation { .. },
+                    ..
+                },
+                [Step::Ability(ability)],
+            ) if !matches!(&self.phase, Phase::Stalled { passed, .. } if passed.contains(&self.me))
+                && self.ability_options().iter().any(
+                    |choice| matches!(choice, Choice::More(Step::Ability(id)) if id == ability),
+                ) =>
+            {
                 self.ability_targets(*ability)
             }
             (_, path) => self
@@ -523,7 +545,7 @@ impl LegalActions for CockpitView {
     type Action = Action;
 
     /// Every legal action. Dice showing the same value are interchangeable, so placements,
-    /// set-asides and ability targets name only one die per value; to act on a particular die
+    /// and ability targets name only one die per value; to act on a particular die
     /// use [`CockpitView::placements_for`] or walk [`ActionTree::options`] from it.
     fn legal_actions(&self) -> Vec<Action> {
         all_actions(self)

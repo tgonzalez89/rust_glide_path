@@ -6,9 +6,8 @@
 //! the dice they hold, drawn at random.
 
 use glide_path_rules::{
-    AbilityId, AbilityUse, Action, CockpitView, Die, DieId, FaultId, MAX_FACE, MIN_FACE, Phase,
-    Placed, Reach, Seat, SlotId, StationKind, Window, comms_reach, feathers, focused, leak_burn,
-    speed_to_advance, thrust_speed,
+    AbilityUse, Action, CockpitView, Die, DieId, FaultId, MAX_FACE, MIN_FACE, Phase, Placed, Seat,
+    SlotId, StationKind, comms_reach, focused, leak_burn, speed_to_advance, thrust_speed,
 };
 use rand::{RngExt, SeedableRng};
 use tabletop_core::{GameRng, LegalActions};
@@ -89,31 +88,63 @@ impl Strategy<glide_path_rules::GlidePath> for Heuristic {
 pub(crate) fn score(w: &Weights, view: &CockpitView, action: &Action) -> i32 {
     match action {
         Action::Ready | Action::SubmitReroll { .. } => 0,
-        // Declining Cross-Check keeps the whole hand; declining Calm Voice is the baseline.
-        Action::Pass => match view.phase {
-            Phase::Window {
-                window: Window::CrossCheck { .. },
-                ..
-            } => rest(w, view),
-            _ => 0,
-        },
-        Action::PlaceDie { die, slot, focus } => {
-            placement(w, view, *die, *slot, *focus, Reach::Near)
-        }
-        Action::PlaceFar { die, slot, focus } => {
-            placement(w, view, *die, *slot, *focus, Reach::Far)
-        }
+        Action::DeclineAbility => LOSS,
+        Action::PlaceDie { die, slot, focus } => placement(w, view, *die, *slot, *focus),
         Action::Train { die, token_slot } => train(w, view, *die, *token_slot),
         Action::SpendRetry => {
             // Worth it when nothing in hand places well.
             if best_local(w, view) < 0 { 15 } else { -20 }
         }
-        Action::SetAside { die } => {
-            let mut next = view.clone();
-            next.hand.retain(|d| d.id != *die);
-            rest(w, &next)
-        }
         Action::UseAbility(using) => ability(w, view, *using),
+        Action::PlaceTraffic { slot, focus } => {
+            if let Phase::Window {
+                window: glide_path_rules::Window::Synchronisation { value, .. },
+                ..
+            } = view.phase
+            {
+                let adjusted = focused(value, *focus, view.focus_tokens).unwrap_or(value);
+                let occupied_fo = view
+                    .panel
+                    .station(slot.station)
+                    .filter_map(|s| s.occupant)
+                    .find(|placed| placed.seat == Seat::FirstOfficer);
+                let captain_slot = view
+                    .panel
+                    .slots
+                    .iter()
+                    .any(|s| s.id == *slot && !s.seat.allows(Seat::FirstOfficer));
+                let result = if is_control(slot.station) && captain_slot {
+                    if let Some(fo) = occupied_fo {
+                        pair(w, view, slot.station, fo.value, adjusted) + 40
+                    } else {
+                        let mut captain_view = view.clone();
+                        captain_view.me = Seat::Captain;
+                        captain_view.partner_dice = view.hand.len();
+                        captain_view.partner_reserve = view.reserve;
+                        effect(w, &captain_view, *slot, adjusted)
+                    }
+                } else {
+                    effect(w, view, *slot, adjusted)
+                };
+                result - 4 * i32::from(focus.unsigned_abs())
+            } else {
+                LOSS
+            }
+        }
+        Action::ExchangeDie { die } => {
+            let mut exchanged = view.clone();
+            if let Phase::Window {
+                window: glide_path_rules::Window::WorkingTogether { value, .. },
+                ..
+            } = view.phase
+                && let Some(target) = exchanged.hand.iter_mut().find(|d| d.id == *die)
+            {
+                target.value = value;
+                die_value(w, &exchanged, *die) - die_value(w, view, *die)
+            } else {
+                LOSS
+            }
+        }
     }
 }
 
@@ -138,7 +169,7 @@ fn die_value(w: &Weights, view: &CockpitView, id: DieId) -> i32 {
         return 0;
     };
     usable(view, die.value)
-        .map(|slot| effect(w, view, slot, die.value, Reach::Near))
+        .map(|slot| effect(w, view, slot, die.value))
         .max()
         .unwrap_or(LOSS / 2)
 }
@@ -156,9 +187,7 @@ fn best_local(w: &Weights, view: &CockpitView) -> i32 {
 fn best_placement(w: &Weights, view: &CockpitView) -> i32 {
     view.hand
         .iter()
-        .flat_map(|d| {
-            usable(view, d.value).map(|slot| placement(w, view, d.id, slot, 0, Reach::Near))
-        })
+        .flat_map(|d| usable(view, d.value).map(|slot| placement(w, view, d.id, slot, 0)))
         .max()
         .unwrap_or(LOSS)
 }
@@ -206,7 +235,8 @@ fn partner_draws(view: &CockpitView, free: Option<StationKind>) -> u32 {
         .iter()
         .filter(|s| Some(s.station) != free)
         .count();
-    let dice = view.partner_dice + usize::from(view.partner_reserve);
+    let dice = (view.partner_dice + usize::from(view.partner_reserve))
+        .saturating_sub(usize::from(view.modules.engine_out));
     u32::try_from(dice.saturating_sub(needed)).unwrap_or(0)
 }
 
@@ -224,14 +254,7 @@ fn to_i32(n: usize) -> i32 {
     i32::try_from(n).unwrap_or(i32::MAX)
 }
 
-fn placement(
-    w: &Weights,
-    view: &CockpitView,
-    id: DieId,
-    slot: SlotId,
-    focus: i8,
-    reach: Reach,
-) -> i32 {
+fn placement(w: &Weights, view: &CockpitView, id: DieId, slot: SlotId, focus: i8) -> i32 {
     let Some(die) = die(view, id) else {
         return LOSS;
     };
@@ -239,7 +262,7 @@ fn placement(
         return LOSS;
     };
     let spend = -4 * i32::from(focus.unsigned_abs());
-    let mut next = after(view, slot, value, reach);
+    let mut next = after(view, slot, value);
     next.hand.retain(|d| d.id != id);
     next.focus_tokens = next.focus_tokens.saturating_sub(focus.unsigned_abs());
     let first = match slot.station {
@@ -255,11 +278,11 @@ fn placement(
         }
         _ => 0,
     };
-    first + spend + effect(w, view, slot, value, reach) + rest(w, &next)
+    first + spend + effect(w, view, slot, value) + rest(w, &next)
 }
 
 /// The view once `value` is on `slot`, with the effects that matter for the rest of the hand.
-fn after(view: &CockpitView, slot: SlotId, value: u8, reach: Reach) -> CockpitView {
+fn after(view: &CockpitView, slot: SlotId, value: u8) -> CockpitView {
     let mut next = view.clone();
     let me = view.me;
     let mut lit = false;
@@ -280,7 +303,7 @@ fn after(view: &CockpitView, slot: SlotId, value: u8, reach: Reach) -> CockpitVi
         StationKind::Flaps if lit => next.high = next.high.saturating_add(1),
         StationKind::Brakes if lit => next.brake_rating = value,
         StationKind::Comms => {
-            let target = view.route.current + usize::from(comms_reach(value, reach));
+            let target = view.route.current + usize::from(comms_reach(value));
             if let Some(segment) = next.route.segments.get_mut(target) {
                 segment.traffic = segment.traffic.saturating_sub(1);
             }
@@ -355,9 +378,9 @@ fn train(w: &Weights, view: &CockpitView, id: DieId, token_slot: SlotId) -> i32 
     else {
         return LOSS;
     };
-    let mut next = after(view, token_slot, token, Reach::Near);
+    let mut next = after(view, token_slot, token);
     next.hand.retain(|d| d.id != id);
-    30 + effect(w, view, token_slot, token, Reach::Near) + rest(w, &next)
+    30 + effect(w, view, token_slot, token) + rest(w, &next)
 }
 
 /// The best use of the hand: the open controls must get dice (or reserve dice to come); every
@@ -366,6 +389,24 @@ fn rest(w: &Weights, view: &CockpitView) -> i32 {
     let dice: Vec<u8> = view.hand.iter().map(|d| d.value).collect();
     let controls = open_controls(view, view.me);
     let spares: Vec<Spare> = dice.iter().map(|v| spare(w, view, *v)).collect();
+    if view.modules.engine_out {
+        let mut best = if view.reserve > 0 {
+            assign(w, view, &dice, &spares, &controls, view.reserve - 1)
+        } else {
+            2 * LOSS
+        };
+        for i in 0..dice.len() {
+            best = best.max(assign(
+                w,
+                view,
+                &without(&dice, i),
+                &without(&spares, i),
+                &controls,
+                view.reserve,
+            ));
+        }
+        return best;
+    }
     assign(w, view, &dice, &spares, &controls, view.reserve)
 }
 
@@ -378,7 +419,7 @@ const CANDIDATES: usize = 3;
 fn spare(w: &Weights, view: &CockpitView, value: u8) -> Spare {
     let mut options: Spare = usable(view, value)
         .filter(|s| !is_control(s.station))
-        .map(|s| (s, effect(w, view, s, value, Reach::Near)))
+        .map(|s| (s, effect(w, view, s, value)))
         .filter(|(_, score)| *score > WASTED)
         .collect();
     options.sort_unstable_by_key(|(_, score)| std::cmp::Reverse(*score));
@@ -428,7 +469,7 @@ fn assign(
     // Nothing left for a control: the round is lost.
     let mut best = 2 * LOSS;
     for (i, value) in dice.iter().enumerate() {
-        let total = effect(w, view, *slot, *value, Reach::Near)
+        let total = effect(w, view, *slot, *value)
             + assign(
                 w,
                 view,
@@ -441,7 +482,7 @@ fn assign(
     }
     if reserve > 0 {
         let average = (MIN_FACE..=MAX_FACE)
-            .map(|face| effect(w, view, *slot, face, Reach::Near).max(WORST_FACE))
+            .map(|face| effect(w, view, *slot, face).max(WORST_FACE))
             .sum::<i32>()
             / 6;
         best = best.max(average + assign(w, view, dice, spares, others, reserve - 1));
@@ -476,8 +517,8 @@ fn chance(view: &CockpitView, value: u8, draws: u32) -> (i64, i64) {
 }
 
 /// The value of `value` landing on `slot`.
-fn effect(w: &Weights, view: &CockpitView, slot: SlotId, value: u8, reach: Reach) -> i32 {
-    let base = station_effect(w, view, slot, value, reach);
+fn effect(w: &Weights, view: &CockpitView, slot: SlotId, value: u8) -> i32 {
+    let base = station_effect(w, view, slot, value);
     if is_control(slot.station) {
         return base;
     }
@@ -536,7 +577,7 @@ fn pressure(view: &CockpitView) -> i32 {
     to_i32(100 * duties / capacity.max(1))
 }
 
-fn station_effect(w: &Weights, view: &CockpitView, slot: SlotId, value: u8, reach: Reach) -> i32 {
+fn station_effect(w: &Weights, view: &CockpitView, slot: SlotId, value: u8) -> i32 {
     if view.disabled(slot) && slot.station != StationKind::Fault {
         return match slot.station {
             // A disabled control still counts for the mandatory check.
@@ -546,7 +587,7 @@ fn station_effect(w: &Weights, view: &CockpitView, slot: SlotId, value: u8, reac
     }
     match slot.station {
         StationKind::Attitude | StationKind::Thrust => control(w, view, slot, value),
-        StationKind::Comms => comms(w, view, value, reach),
+        StationKind::Comms => comms(w, view, value),
         StationKind::Gear | StationKind::Flaps | StationKind::Brakes => light(w, view, slot),
         StationKind::Focus => {
             let capacity = view.focus_capacity();
@@ -680,7 +721,7 @@ fn fuel(w: &Weights, view: &CockpitView, value: u8) -> i32 {
     let Some(fuel) = &view.modules.fuel else {
         return 0;
     };
-    if fuel.level - i16::from(value) <= 0 {
+    if fuel.level - i16::from(value) < 0 {
         return LOSS;
     }
     if fuel.fed {
@@ -701,8 +742,8 @@ fn fuel(w: &Weights, view: &CockpitView, value: u8) -> i32 {
 
 /// Comms: clearing traffic, most of all where it holds the plane back (it cannot leave a
 /// segment with traffic).
-fn comms(w: &Weights, view: &CockpitView, value: u8, reach: Reach) -> i32 {
-    let ahead = usize::from(comms_reach(value, reach));
+fn comms(w: &Weights, view: &CockpitView, value: u8) -> i32 {
+    let ahead = usize::from(comms_reach(value));
     let target = view.route.current + ahead;
     match view.route.segments.get(target) {
         // Landing needs every traffic token cleared.
@@ -755,10 +796,9 @@ fn pair(w: &Weights, view: &CockpitView, station: StationKind, mine: u8, partner
     }
 }
 
-/// How much an Attitude pair changes the tilt, with Steady Hands if armed.
-fn tilt_change(view: &CockpitView, cpt: u8, fo: u8) -> i16 {
-    let steady = view.abilities.armed.contains(&AbilityId::SteadyHands);
-    glide_path_rules::tilt_change(cpt, fo, steady)
+/// How much an Attitude pair changes the tilt.
+fn tilt_change(_view: &CockpitView, cpt: u8, fo: u8) -> i16 {
+    glide_path_rules::tilt_change(cpt, fo)
 }
 
 fn attitude(w: &Weights, view: &CockpitView, cpt: u8, fo: u8) -> i32 {
@@ -791,7 +831,7 @@ fn leak(w: &Weights, view: &CockpitView, cpt: u8, fo: u8) -> i32 {
         return 0;
     };
     let burn = leak_burn(cpt, fo);
-    if fuel.level - burn <= 0 {
+    if fuel.level - burn < 0 {
         return LOSS;
     }
     -fuel_unit(w, view, fuel.level) * i32::from(burn)
@@ -806,7 +846,7 @@ fn thrust(w: &Weights, view: &CockpitView, cpt: u8, fo: u8) -> i32 {
     if view.descent.is_final() {
         // An icy ladder must be finished to land, so count on its final rating.
         let rating = view.modules.icy.as_ref().map_or(view.brake_rating, |icy| {
-            icy.final_rating.max(view.brake_rating)
+            icy.final_rating.max(view.brake_rating).saturating_sub(1)
         });
         return leak
             + if speed <= rating {
@@ -852,11 +892,9 @@ fn speed(view: &CockpitView, cpt: u8, fo: u8) -> u8 {
     thrust_speed(cpt, fo, view.modules.wind_modifier())
 }
 
-/// Segments a Thrust pair advances the plane, with Feathered Throttle if armed.
+/// Segments a Thrust pair advances the plane.
 fn advance(view: &CockpitView, cpt: u8, fo: u8) -> u8 {
-    let advance = speed_to_advance(speed(view, cpt, fo), view.low, view.high);
-    let feathered = view.abilities.armed.contains(&AbilityId::FeatheredThrottle);
-    advance - u8::from(feathered && feathers(cpt, fo, advance))
+    speed_to_advance(speed(view, cpt, fo), view.low, view.high)
 }
 
 /// Whether advancing `steps` from here breaks no rule (rules §5.2).
@@ -868,25 +906,61 @@ fn safe_advance(view: &CockpitView, steps: u8) -> bool {
 fn ability(w: &Weights, view: &CockpitView, using: AbilityUse) -> i32 {
     let before = best_placement(w, view);
     match using {
-        AbilityUse::CalmVoice => 60,
-        AbilityUse::SteadyHands | AbilityUse::FeatheredThrottle => {
-            let mut armed = view.clone();
-            armed.abilities.armed.push(using.ability());
-            best_placement(w, &armed) - before - 5
-        }
-        AbilityUse::MirrorImage { die } => {
+        AbilityUse::Adaptation { die } => {
             let mut turned = view.clone();
             if let Some(target) = turned.hand.iter_mut().find(|d| d.id == die) {
                 *target = target.flipped();
             }
+
             best_placement(w, &turned) - before - 5
         }
-        AbilityUse::SecondLook { die } => {
-            if die_value(w, view, die) < 0 {
-                5
-            } else {
-                -20
-            }
+        AbilityUse::Anticipation { die } | AbilityUse::WorkingTogether { die } => {
+            if die_value(w, view, die) < 0 { 5 } else { -20 }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glide_path_rules::{Catalogue, GlidePath, Window};
+    use tabletop_core::Engine;
+
+    #[test]
+    fn traffic_die_scores_the_actual_opposite_control_die() -> Result<(), String> {
+        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
+        let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
+        let mut view = engine.view(Seat::FirstOfficer);
+        let captain_slot = SlotId::new(StationKind::Attitude, 0);
+        let officer_slot = SlotId::new(StationKind::Attitude, 1);
+        view.panel
+            .slots
+            .iter_mut()
+            .find(|s| s.id == officer_slot)
+            .ok_or("missing Attitude slot")?
+            .occupant = Some(Placed::new(Seat::FirstOfficer, 6));
+        let action = Action::PlaceTraffic {
+            slot: captain_slot,
+            focus: 0,
+        };
+        view.phase = Phase::Window {
+            window: Window::Synchronisation {
+                by: Seat::Captain,
+                value: 1,
+            },
+            waiting: vec![Seat::FirstOfficer],
+        };
+        let bad = score(&Weights::default(), &view, &action);
+        view.phase = Phase::Window {
+            window: Window::Synchronisation {
+                by: Seat::Captain,
+                value: 6,
+            },
+            waiting: vec![Seat::FirstOfficer],
+        };
+        let level = score(&Weights::default(), &view, &action);
+        assert!(level > bad);
+        Ok(())
     }
 }

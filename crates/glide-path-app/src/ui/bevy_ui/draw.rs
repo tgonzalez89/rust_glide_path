@@ -14,6 +14,7 @@ use super::state::{Hint, UiAction};
 use super::widgets::HoverColors;
 use super::{ACCENT, DIM_TEXT, TEXT_COLOR};
 use crate::ui::art::{ArtKey, Board, Zone};
+use crate::ui::layout::{TRACK_DESCENT_X, TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH, TRACK_ROUTE_X};
 use crate::ui::motion::{Changes, Motion};
 use crate::ui::scene::{BoardScene, Click, Element, Look};
 use crate::ui::skin::Skin;
@@ -108,9 +109,10 @@ pub(super) const fn module_color(tag: ModuleTag) -> Color {
     match tag {
         ModuleTag::Fuel | ModuleTag::FuelLeak => Color::srgb(0.92, 0.64, 0.26),
         ModuleTag::Trainee => Color::srgb(0.48, 0.82, 0.52),
-        ModuleTag::Crosswind | ModuleTag::Headwind => Color::srgb(0.45, 0.76, 0.92),
+        ModuleTag::Wind => Color::srgb(0.45, 0.76, 0.92),
         ModuleTag::IcyRunway => Color::srgb(0.74, 0.90, 0.98),
         ModuleTag::SystemFaults => Color::srgb(0.94, 0.45, 0.42),
+        ModuleTag::RadioSilence => Color::srgb(0.72, 0.64, 0.90),
         ModuleTag::Timer => Color::srgb(0.96, 0.86, 0.42),
         ModuleTag::StuckGear => Color::srgb(0.72, 0.72, 0.76),
         ModuleTag::EngineOut => Color::srgb(0.96, 0.55, 0.36),
@@ -121,14 +123,12 @@ pub(super) const fn module_color(tag: ModuleTag) -> Color {
 /// An ability card's colour.
 const fn ability_color(ability: AbilityId) -> Color {
     match ability {
-        AbilityId::SteadyHands => Color::srgb(0.20, 0.40, 0.55),
-        AbilityId::SecondLook => Color::srgb(0.38, 0.30, 0.56),
-        AbilityId::MirrorImage => Color::srgb(0.50, 0.28, 0.44),
-        AbilityId::TowerLiaison => Color::srgb(0.22, 0.46, 0.40),
-        AbilityId::SpareThermos => Color::srgb(0.52, 0.38, 0.22),
-        AbilityId::FeatheredThrottle => Color::srgb(0.30, 0.44, 0.24),
-        AbilityId::CrossCheck => Color::srgb(0.24, 0.34, 0.58),
-        AbilityId::CalmVoice => Color::srgb(0.48, 0.30, 0.30),
+        AbilityId::Anticipation => Color::srgb(0.20, 0.40, 0.55),
+        AbilityId::Adaptation => Color::srgb(0.38, 0.30, 0.56),
+        AbilityId::Mastery => Color::srgb(0.50, 0.28, 0.44),
+        AbilityId::Synchronisation => Color::srgb(0.22, 0.46, 0.40),
+        AbilityId::WorkingTogether => Color::srgb(0.52, 0.38, 0.22),
+        AbilityId::Control => Color::srgb(0.30, 0.44, 0.24),
     }
 }
 
@@ -194,9 +194,20 @@ const fn seat_color(seat: Option<Seat>) -> Color {
 /// How `art` is drawn without hand-drawn art.
 fn code_drawn(art: ArtKey) -> Style {
     match art {
-        ArtKey::Plate(Board::Hand) => Style::plate(Color::NONE, 12.0),
+        ArtKey::Plate(Board::Hand | Board::TrackFrame) => Style::plate(Color::NONE, 12.0),
         ArtKey::Plate(
-            Board::Panel | Board::Route | Board::Descent | Board::Instruments | Board::Modules,
+            Board::Main
+            | Board::Panel
+            | Board::Route
+            | Board::RouteOverview
+            | Board::Descent
+            | Board::Instruments
+            | Board::Modules
+            | Board::Fuel
+            | Board::Trainee
+            | Board::Icy
+            | Board::Faults
+            | Board::Wind,
         ) => Style::plate(PLATE, 12.0),
         ArtKey::RouteSegment => Style::plate(SKY, 12.0),
         // The last tile of each track is the ground.
@@ -204,16 +215,24 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::DescentStep => Style::plate(SKY, 13.0),
         ArtKey::Station(_) => Style::plate(STATION, 13.0),
         ArtKey::Slot(seat) => Style::piece(seat_color(seat).with_alpha(0.3), TEXT_COLOR, 13.0, 6.0),
+        ArtKey::MainSlot(seat) => {
+            Style::piece(seat_color(seat).mix(&PLATE, 0.55), Color::WHITE, 13.0, 6.0)
+        }
         ArtKey::Die(seat, _) => Style::piece(seat_color(Some(seat)), Color::WHITE, 24.0, 8.0),
         ArtKey::Plane => Style::piece(Color::WHITE, DARK_TEXT, 11.0, 14.0),
-        ArtKey::Traffic => Style::piece(TRAFFIC, Color::WHITE, 18.0, 16.0),
-        ArtKey::TrafficDie => Style::piece(Color::WHITE, DARK_TEXT, 11.0, 4.0),
+        ArtKey::Traffic => Style::piece(Color::NONE, Color::WHITE, 10.0, 0.0),
+        ArtKey::TrafficDie | ArtKey::TrafficFace(_) => {
+            Style::piece(Color::WHITE, DARK_TEXT, 11.0, 4.0)
+        }
         ArtKey::Heading => Style::piece(WARNING, DARK_TEXT, 11.0, 4.0),
+        ArtKey::RouteEvent(_) => Style::piece(TRAFFIC, Color::WHITE, 9.0, 4.0),
         ArtKey::Retry => Style::piece(ACCENT, DARK_TEXT, 13.0, 12.0),
         ArtKey::Blocker => Style::piece(Color::srgba(0.05, 0.05, 0.05, 0.85), TRAFFIC, 26.0, 6.0),
         ArtKey::Light(on) => {
             Style::piece(if on { LIGHT_ON } else { LIGHT_OFF }, Color::NONE, 1.0, 3.0)
         }
+        ArtKey::MainLight(_) => Style::piece(LIGHT_OFF, Color::NONE, 1.0, 3.0),
+        ArtKey::Switch => Style::piece(Color::srgb(0.7, 0.7, 0.7), Color::NONE, 1.0, 6.0),
         ArtKey::Weather(Weather::Turbulence) => Style::piece(WARNING, DARK_TEXT, 10.0, 4.0),
         ArtKey::Weather(Weather::LowVisibility) => {
             Style::piece(Color::srgb(0.70, 0.74, 0.80), DARK_TEXT, 10.0, 4.0)
@@ -227,6 +246,12 @@ fn code_drawn(art: ArtKey) -> Style {
             place: Place::TopCentre,
         },
         ArtKey::Needle => Style::piece(WARNING, Color::NONE, 1.0, 3.0),
+        ArtKey::Axis => Style::piece(Color::NONE, Color::WHITE, 1.0, 0.0),
+        ArtKey::DragMarker(seat) => Style::piece(seat_color(Some(seat)), Color::NONE, 1.0, 4.0),
+        ArtKey::BrakeMarker => Style::piece(TRAFFIC, Color::NONE, 1.0, 4.0),
+        ArtKey::FuelMarker => Style::piece(Color::WHITE, DARK_TEXT, 10.0, 4.0),
+        ArtKey::FuelLeakMarker => Style::piece(WARNING, DARK_TEXT, 20.0, 4.0),
+        ArtKey::WindPlane => Style::piece(Color::NONE, TEXT_COLOR, 14.0, 0.0),
         ArtKey::SpeedCell(Zone::Slow) => {
             Style::piece(Color::srgb(0.30, 0.34, 0.42), TEXT_COLOR, 12.0, 4.0)
         }
@@ -246,7 +271,7 @@ fn code_drawn(art: ArtKey) -> Style {
         },
         ArtKey::Badge(tag) => Style::piece(module_color(tag), DARK_TEXT, 12.0, 4.0),
         ArtKey::FuelCell => Style::piece(module_color(ModuleTag::Fuel), Color::NONE, 1.0, 2.0),
-        ArtKey::TraineeToken => {
+        ArtKey::TraineeToken(_) => {
             Style::piece(module_color(ModuleTag::Trainee), DARK_TEXT, 14.0, 13.0)
         }
         ArtKey::WindCell => Style::piece(SKY, TEXT_COLOR, 12.0, 4.0),
@@ -254,13 +279,9 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::Rung(false) => Style::piece(STATION, TEXT_COLOR, 13.0, 4.0),
         ArtKey::Fault(Some(_)) => Style::piece(TRAFFIC, Color::WHITE, 11.0, 4.0),
         ArtKey::Fault(None) => Style::piece(STATION, DIM_TEXT, 14.0, 4.0),
-        ArtKey::Ability(ability) => Style {
-            fill: ability_color(ability),
-            text: Color::WHITE,
-            font: 12.0,
-            radius: 6.0,
-            place: Place::TopLeft,
-        },
+        ArtKey::Ability(ability) => card_background(ability),
+        ArtKey::CardTitle => Style::piece(Color::NONE, Color::WHITE, 11.0, 0.0),
+        ArtKey::CardDescription => card_description(),
         ArtKey::Readout => Style {
             fill: Color::NONE,
             text: TEXT_COLOR,
@@ -268,6 +289,26 @@ fn code_drawn(art: ArtKey) -> Style {
             radius: 0.0,
             place: Place::Left,
         },
+    }
+}
+
+fn card_background(ability: AbilityId) -> Style {
+    Style {
+        fill: ability_color(ability),
+        text: Color::WHITE,
+        font: 12.0,
+        radius: 6.0,
+        place: Place::TopLeft,
+    }
+}
+
+fn card_description() -> Style {
+    Style {
+        fill: Color::NONE,
+        text: DARK_TEXT,
+        font: 10.0,
+        radius: 0.0,
+        place: Place::TopLeft,
     }
 }
 
@@ -285,12 +326,15 @@ fn code_text(element: &Element) -> String {
 /// Spawn `board` as a fixed-size node with its elements placed absolutely.
 pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene, paint: Paint) {
     parent
-        .spawn(Node {
-            width: px(board.layout.width),
-            height: px(board.layout.height),
-            flex_shrink: 0.0,
-            ..default()
-        })
+        .spawn((
+            Node {
+                width: px(board.layout.width),
+                height: px(board.layout.height),
+                flex_shrink: 0.0,
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
         .with_children(|area| {
             let id = board.layout.board;
             for (order, element) in board.elements.iter().enumerate() {
@@ -343,7 +387,11 @@ fn spawn_element(
         Look::Playable => (style.fill, ACCENT, 3.0),
         Look::Selected => (style.fill, SELECTED, 3.0),
         Look::Disabled => (
-            style.fill.with_alpha(style.fill.alpha() * 0.3),
+            if matches!(element.art, ArtKey::MainSlot(_)) {
+                PLATE
+            } else {
+                style.fill.with_alpha(style.fill.alpha() * 0.3)
+            },
             Color::NONE,
             0.0,
         ),
@@ -387,7 +435,7 @@ fn spawn_element(
         }
         None => true,
     };
-    let text = if shows_text {
+    let text = if shows_text && !matches!(element.art, ArtKey::Ability(_)) {
         code_text(element)
     } else {
         String::new()
@@ -409,6 +457,9 @@ fn spawn_element(
             Pickable::IGNORE,
         ));
     }
+    if image.is_none() {
+        code_details(&mut node, element.art);
+    }
     let hover = if image.is_some() {
         HoverColors {
             idle: Color::NONE,
@@ -424,6 +475,97 @@ fn spawn_element(
     if let Some(motion) = motion {
         let animate = Animate::new(motion, element.turn);
         node.insert((animate.start(), animate));
+    }
+}
+
+fn code_details(node: &mut EntityCommands, art: ArtKey) {
+    match art {
+        ArtKey::Plate(Board::TrackFrame) => {
+            node.with_children(draw_track_frame);
+        }
+        ArtKey::Traffic | ArtKey::Axis => {
+            node.with_children(draw_traffic_plane);
+        }
+        ArtKey::MainLight(on) => {
+            node.with_children(|parent| draw_main_light(parent, on));
+        }
+        _ => {}
+    }
+}
+
+fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool) {
+    parent.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            right: px(4),
+            top: percent(25),
+            width: percent(30),
+            height: percent(50),
+            border_radius: BorderRadius::all(percent(50)),
+            ..default()
+        },
+        BackgroundColor(if on { LIGHT_ON } else { LIGHT_OFF.lighter(0.1) }),
+        Pickable::IGNORE,
+    ));
+}
+
+fn draw_track_frame(parent: &mut ChildSpawnerCommands) {
+    let right_window = TRACK_DESCENT_X + 124.0;
+    for (x, y, w, h) in [
+        (0.0, 0.0, TRACK_ROUTE_X, TRACK_FRAME_HEIGHT),
+        (
+            TRACK_ROUTE_X + 124.0,
+            0.0,
+            TRACK_DESCENT_X - TRACK_ROUTE_X - 124.0,
+            TRACK_FRAME_HEIGHT,
+        ),
+        (
+            right_window,
+            0.0,
+            TRACK_FRAME_WIDTH - right_window,
+            TRACK_FRAME_HEIGHT,
+        ),
+        (TRACK_ROUTE_X, 0.0, right_window - TRACK_ROUTE_X, 4.0),
+        (
+            TRACK_ROUTE_X,
+            TRACK_FRAME_HEIGHT - 4.0,
+            right_window - TRACK_ROUTE_X,
+            4.0,
+        ),
+    ] {
+        parent.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(x),
+                top: px(y),
+                width: px(w),
+                height: px(h),
+                ..default()
+            },
+            BackgroundColor(PLATE),
+            Pickable::IGNORE,
+        ));
+    }
+}
+
+fn draw_traffic_plane(parent: &mut ChildSpawnerCommands) {
+    for (left, top, width, height) in [
+        (42.0, 0.0, 16.0, 100.0),
+        (0.0, 36.0, 100.0, 18.0),
+        (22.0, 80.0, 56.0, 14.0),
+    ] {
+        parent.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(left),
+                top: percent(top),
+                width: percent(width),
+                height: percent(height),
+                ..default()
+            },
+            BackgroundColor(Color::WHITE),
+            Pickable::IGNORE,
+        ));
     }
 }
 
