@@ -16,6 +16,19 @@ mod scene;
 #[cfg(any(feature = "bevy", test))]
 mod skin;
 
+/// Open the isolated skin-layout editor; it never starts a game or loads saves.
+pub(crate) fn run_skin_editor(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(feature = "bevy")]
+    {
+        bevy_ui::editor::run(path)
+    }
+    #[cfg(not(feature = "bevy"))]
+    {
+        let _ = path;
+        Err("the skin editor requires a binary built with the `bevy` feature".into())
+    }
+}
+
 /// Run the Bevy front end.
 #[cfg(feature = "bevy")]
 pub(crate) fn run_bevy(

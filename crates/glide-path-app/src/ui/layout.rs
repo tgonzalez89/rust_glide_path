@@ -43,6 +43,33 @@ impl Rect {
             && self.y < other.y + other.h
             && other.y < self.y + self.h
     }
+
+    pub(crate) fn union(self, other: Self) -> Self {
+        let x = self.x.min(other.x);
+        let y = self.y.min(other.y);
+        Self::new(
+            x,
+            y,
+            (self.x + self.w).max(other.x + other.w) - x,
+            (self.y + self.h).max(other.y + other.h) - y,
+        )
+    }
+
+    pub(crate) fn turned(self, degrees: f32, pivot: Option<(f32, f32)>) -> Self {
+        let (px, py) = pivot.unwrap_or((self.w / 2.0, self.h / 2.0));
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let points = [(0.0, 0.0), (self.w, 0.0), (0.0, self.h), (self.w, self.h)].map(|(x, y)| {
+            (
+                self.x + px + (x - px) * cos - (y - py) * sin,
+                self.y + py + (x - px) * sin + (y - py) * cos,
+            )
+        });
+        let x = points.iter().map(|p| p.0).fold(f32::INFINITY, f32::min);
+        let y = points.iter().map(|p| p.1).fold(f32::INFINITY, f32::min);
+        let right = points.iter().map(|p| p.0).fold(f32::NEG_INFINITY, f32::max);
+        let bottom = points.iter().map(|p| p.1).fold(f32::NEG_INFINITY, f32::max);
+        Self::new(x, y, right - x, bottom - y)
+    }
 }
 
 /// A board's size and its anchors.

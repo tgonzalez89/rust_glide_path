@@ -452,12 +452,41 @@ fn code_text(element: &Element) -> String {
 
 /// Spawn `board` as a fixed-size node with its elements placed absolutely.
 pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene, paint: Paint) {
+    spawn_board_inner(parent, board, paint, true);
+}
+
+/// Pinned boards share their origin with tracks and overlays; their parent reserves overflow.
+pub(super) fn spawn_board_at_origin(
+    parent: &mut ChildSpawnerCommands,
+    board: &BoardScene,
+    paint: Paint,
+) {
+    spawn_board_inner(parent, board, paint, false);
+}
+
+fn spawn_board_inner(
+    parent: &mut ChildSpawnerCommands,
+    board: &BoardScene,
+    paint: Paint,
+    reserve: bool,
+) {
+    let bounds = board.bounds();
     parent
         .spawn((
             Node {
                 width: px(board.layout.width),
                 height: px(board.layout.height),
                 flex_shrink: 0.0,
+                margin: if reserve {
+                    UiRect {
+                        left: px((-bounds.x).max(0.0)),
+                        top: px((-bounds.y).max(0.0)),
+                        right: px((bounds.x + bounds.w - board.layout.width).max(0.0)),
+                        bottom: px((bounds.y + bounds.h - board.layout.height).max(0.0)),
+                    }
+                } else {
+                    UiRect::ZERO
+                },
                 ..default()
             },
             Pickable::IGNORE,

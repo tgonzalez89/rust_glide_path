@@ -40,6 +40,25 @@ an image list and configures board and sliding-track geometry in `skin.ron`. See
 Atkinson Hyperlegible Next font is embedded in the binary; its
 [license](crates/glide-path-app/assets/fonts/OFL.txt) is included in the repository.
 
+### Skin layout editor
+
+Open an existing skin with board geometry without starting a game:
+
+```powershell
+cargo run -p glide-path-app -- --skin-editor assets\default\skin.ron
+```
+
+Select a board and a space, then drag to move or use the bottom-right handle to resize.
+The upper-left R handle rotates; Q/E provide rotation shortcuts. Edits snap to integers
+unless Fine tuning is enabled. The inspector edits coordinates, marker angles, optional
+local pivots, configurable indicator previews and game scale, with visible input validation.
+Elements can extend beyond the board.
+Mouse wheel zooms; middle-drag pans. Undo/redo and sample-piece previews are available.
+Save writes readable `skin.ron` with a timestamped backup and refuses to overwrite external
+edits. Copy the skin folder first if you want to preserve it as a separate skin.
+The editor requires the graphical build; it does not need a data catalogue.
+See [editor controls and limitations](docs/gui.md#10-skin-layout-editor).
+
 ### Scenarios and custom data
 
 The tracked [data](data/) directory contains the official scenarios, routes and altitude

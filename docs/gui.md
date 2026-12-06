@@ -54,6 +54,7 @@ All under `crates/glide-path-app/src/`.
 | `ui/skin.rs` | `Skin` (`skin.ron`), loading and checks, `SkinLayout`, `assets_root`. |
 | `ui/asset_paths.rs` | Conventional paths, labels, and portable ID filename encoding. |
 | `ui/bevy_ui/` | `state.rs` (phases, overlays, `UiAction`), `screens.rs` (rebuilds the screen, the menus, the scenario card), `play.rs` (game screen, side column, debrief), `draw.rs` (code-drawn looks, skin images, F3 overlay), `animate.rs` (motions, UI scaling), `systems.rs` (input, hover, hints, keys), `widgets.rs`. |
+| `ui/bevy_ui/editor.rs`, `ui/skin/editor.rs` | Isolated skin-editor window, authored-document edits, undo/redo, validation and conflict-checked saving. |
 
 How a frame is made: when the game or the menu changes, `rebuild_screen` builds the scene and
 diffs it with the last one the same pilot saw (`motion::changes`). It then respawns the screen.
@@ -407,6 +408,74 @@ pilots' pace setting spaces their moves.
 - **Skinning the menu's scenario card.** It is built from nodes, not from the scene.
 - **Sound effects** (original or CC0).
 - **A network game between two machines**, checked by hand in the window.
+
+---
+
+## 10. Skin layout editor
+
+Launch with `glide-path --skin-editor PATH_TO_SKIN_RON`, or from the workspace:
+
+```powershell
+cargo run -p glide-path-app -- --skin-editor assets\default\skin.ron
+```
+
+This is a separate mode in the graphical executable, not a gameplay screen. It does not
+load a catalogue, saves, network sessions or skin-selection preferences. The explicit file
+must be named `skin.ron` and contain valid existing plate geometry. The editor loads that
+skin's assets using the same PNG decoding as the game, without merging default layers into
+the authored document. Missing board artwork is visibly identified.
+
+- Choose a board with Previous/Next board, and a named element from the paged list or canvas.
+- Drag a rectangle to move it; drag the selected bottom-right handle to resize it.
+  Smaller overlapping rectangles take selection priority; the list can select any element.
+- Drag the upper-left R handle to rotate a marker or preview an indicator.
+- Coordinates, sizes and marker angles snap to integers by default. Enable Fine tuning
+  for fractional edits (including mouse drags). Existing fractions remain unchanged until
+  edited. Game scale and preview angle/step always allow fractions.
+- Edit X/Y, Width/Height and supported angles/pivots in the inspector, then Apply properties.
+  Invalid numbers have red borders and an error message. Apply restores accepted values
+  when validation fails, without changing the document.
+- Negative coordinates and elements extending beyond the board are allowed; the game
+  reserves their drawing space rather than clipping them to the board.
+- Marker positions expose clockwise angles. Axis and WindPlane rotate around their own
+  centre by default. Enable Custom pivot to enter or drag the red pivot point. Its X/Y
+  are **local to the element's top-left**, not board coordinates; centre is
+  `(width / 2, height / 2)`. Pivots may also be outside the element.
+- Indicator preview angle and step are editable, with negative/positive rotation buttons
+  and Reset. Defaults are 22.5 degrees for Axis and 18 for WindPlane. Preview rotation
+  is not saved: gameplay controls it. Marker rotation is saved.
+- The selected die, switch, marker, token or indicator has a sample-image preview when its
+  asset exists, including face-down alarm tokens in module cells. Show/Hide sample piece toggles it.
+- Mouse wheel zooms around the cursor; middle-drag pans; Fit board resets the canvas.
+  Scroll over the inspector to reveal its lower controls. Canvas zoom is independent of
+  the plate's saved game scale.
+- Arrow keys move by one step; Shift+arrows move by ten steps.
+  Ctrl+arrows resize width/height; Ctrl+Shift+arrows resize by ten steps.
+  Right/Down increase width/height; Left/Up decrease them.
+  Q/E rotate supported markers by one degree (Shift: ten).
+  In Fine tuning these units are 0.1 and 1. For indicators, Q/E use the preview step.
+  Hold movement, rotation or resize keys to repeat at the operating system's keyboard rate.
+  Keyboard geometry shortcuts do not run while a property input is focused.
+- Enter (including numpad Enter) in a property field applies the inspector properties;
+  in a preview or game-scale field it applies that corresponding group instead.
+  It uses the same validation and error reporting as the Apply buttons.
+- Undo/Redo or Ctrl+Z/Ctrl+Y restore edits; a whole drag is one undo step.
+- Save or Ctrl+S validates and round-trips the authored geometry, creates a timestamped
+  `skin.ron.<timestamp>.bak`, and replaces the source through a temporary file. It refuses
+  to overwrite a file edited externally since opening or the last save.
+  Save normalizes formatting and does not preserve RON comments. Images are never written.
+- Closing a dirty document requires Save followed by Close, or explicit Discard & close.
+
+The first version edits existing anchors, gauge positions/rotations, explicit token positions,
+fallback supply rectangles, fault die rectangles, indicator pivots and plate scale. It preserves
+sliding-track metadata unchanged; it does not yet edit track geometry, add/remove anchors,
+configure fallback-grid parameters, arrange whole boards, import/split images, or preview
+complete gameplay states. To create a separate skin, copy its folder before opening it.
+Restart the game to load saved geometry.
+
+Gauge positions are labelled with actual thresholds/ratings. The generalized engine
+threshold and brake ranges remain supported: custom data can use lower thresholds,
+and Ice Brakes uses intermediate brake ratings. Ordinary brakes still use 0, 2, 4 and 6.
 - **Whether to move the generic Bevy menu code into `rust_tabletop`** (a `tabletop-bevy`
   crate, or an optional feature of `tabletop-menu`).
 - **Portrait layouts:** landscape only for now.

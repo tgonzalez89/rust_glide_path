@@ -11,10 +11,10 @@
 use glide_path_rules::{
     AbilityId, FaultId, ModuleTag, RouteEvent, Seat, SlotId, StationKind, Weather,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// The boards the cockpit is made of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum Board {
     /// Combined control panel and instruments.
     Main,
@@ -58,7 +58,7 @@ pub(crate) enum Zone {
 }
 
 /// A line of text on the instruments board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum Note {
     /// The tilt and its limit.
     Tilt,
@@ -183,7 +183,7 @@ pub(crate) enum ArtKey {
 }
 
 /// A named spot on a board.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum Anchor {
     /// The whole board.
     Board,

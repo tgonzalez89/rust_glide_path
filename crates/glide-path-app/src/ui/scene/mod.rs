@@ -142,6 +142,23 @@ impl BoardScene {
     pub(crate) fn rect(&self, element: &Element) -> Option<Rect> {
         self.layout.get(element.at)
     }
+
+    /// Drawing bounds include out-of-board anchors and rotated pieces, without moving the board origin.
+    pub(crate) fn bounds(&self) -> Rect {
+        let whole = Rect::new(0.0, 0.0, self.layout.width, self.layout.height);
+        let bounds = self
+            .layout
+            .anchors()
+            .iter()
+            .fold(whole, |bounds, (_, rect)| bounds.union(*rect));
+        self.elements
+            .iter()
+            .filter_map(|element| {
+                self.rect(element)
+                    .map(|rect| rect.turned(element.turn, self.layout.pivot(element.at)))
+            })
+            .fold(bounds, Rect::union)
+    }
 }
 
 /// The whole cockpit.
@@ -169,6 +186,31 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
+    /// Bounds of the main board, tracks and overlaid icy board in their shared coordinate system.
+    #[cfg(any(feature = "bevy", test))]
+    pub(crate) fn frame_bounds(&self) -> Rect {
+        let main = self.main.as_ref().unwrap_or(&self.track_frame);
+        let preview = self.preview_height();
+        let whole = Rect::new(
+            0.0,
+            0.0,
+            main.layout.width,
+            preview + main.layout.height + self.track_tail_height(),
+        );
+        let mut bounds = main.bounds();
+        bounds.y += preview;
+        let mut bounds = whole.union(bounds);
+        if let Some((icy, origin)) = self
+            .module_board(Board::Icy)
+            .zip(main.layout.get(Anchor::IcyOrigin))
+        {
+            let mut icy_bounds = icy.bounds();
+            icy_bounds.x += origin.x;
+            icy_bounds.y += preview + origin.y;
+            bounds = bounds.union(icy_bounds);
+        }
+        bounds
+    }
     /// Every board.
     pub(crate) fn boards(&self) -> Vec<&BoardScene> {
         let mut boards = vec![

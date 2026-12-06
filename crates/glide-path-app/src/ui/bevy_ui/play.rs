@@ -8,7 +8,7 @@ use tabletop_menu::Menu;
 use tabletop_session::Ask;
 
 use super::animate::Animate;
-use super::draw::{Paint, SkinArt, spawn_board};
+use super::draw::{Paint, SkinArt, spawn_board, spawn_board_at_origin};
 use super::screens::spawn_menu_items;
 use super::state::{HintText, Overlay, Playing, SaveName, StatusText, UiAction};
 use super::widgets::{button, button_sized, heading, note, text_box};
@@ -161,7 +161,6 @@ fn spawn_side(
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
             row_gap: px(8),
-            overflow: Overflow::clip(),
             ..default()
         })
         .with_children(|side| {
@@ -196,41 +195,37 @@ fn spawn_side(
 /// Reserve enough space for every board in the drawn cockpit before scaling the UI.
 pub(super) fn scene_design_size(scene: &Scene) -> Vec2 {
     let preview = scene.preview_height();
-    let main = scene.main.as_ref().unwrap_or(&scene.track_frame);
     let trainee = scene.module_board(Board::Trainee);
     let fuel = scene.module_board(Board::Fuel);
     let right: Vec<_> = [Board::Wind, Board::Faults]
         .into_iter()
         .filter_map(|board| scene.module_board(board))
         .collect();
-    let right_width = right.iter().map(|b| b.layout.width).fold(0.0, f32::max);
-    let right_height = right.iter().map(|b| b.layout.height + 8.0).sum::<f32>();
-    let centre_width = main
-        .layout
-        .width
-        .max(trainee.map_or(0.0, |b| b.layout.width));
-    let centre_height = preview
-        + main.layout.height
-        + scene.track_tail_height()
-        + trainee.map_or(0.0, |b| b.layout.height + 8.0);
+    let right_width = right.iter().map(|b| b.bounds().w).fold(0.0, f32::max);
+    let right_height = right.iter().map(|b| b.bounds().h + 8.0).sum::<f32>();
+    let centre_width = scene
+        .frame_bounds()
+        .w
+        .max(trainee.map_or(0.0, |b| b.bounds().w));
+    let centre_height = scene.frame_bounds().h + trainee.map_or(0.0, |b| b.bounds().h + 8.0);
     let auxiliary_width = if scene.main.is_some() {
-        scene.hand.layout.width.max(scene.panel.layout.width)
+        scene.hand.bounds().w.max(scene.panel.bounds().w)
     } else {
         0.0
     };
     let auxiliary_height = if scene.main.is_some() {
-        scene.hand.layout.height + scene.panel.layout.height + 180.0
+        scene.hand.bounds().h + scene.panel.bounds().h + 180.0
     } else {
         0.0
     };
-    let width = fuel.map_or(0.0, |b| b.layout.width + 10.0)
+    let width = fuel.map_or(0.0, |b| b.bounds().w + 10.0)
         + centre_width
         + right_width
         + auxiliary_width
         + SIDE_WIDTH
         + 100.0;
     let mut height = centre_height
-        .max(preview + fuel.map_or(0.0, |b| b.layout.height))
+        .max(preview + fuel.map_or(0.0, |b| b.bounds().h))
         .max(preview + right_height)
         .max(auxiliary_height)
         + 100.0;
@@ -423,6 +418,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
         .map_or(TRACK_FRAME_HEIGHT, |b| b.layout.height);
     let preview = scene.preview_height();
     let track_height = preview + frame_height + scene.track_tail_height();
+    let bounds = scene.frame_bounds();
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -453,7 +449,12 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                             .spawn(Node {
                                 width: px(frame_width),
                                 height: px(track_height),
-                                overflow: Overflow::clip(),
+                                margin: UiRect {
+                                    left: px((-bounds.x).max(0.0)),
+                                    top: px((-bounds.y).max(0.0)),
+                                    right: px((bounds.x + bounds.w - frame_width).max(0.0)),
+                                    bottom: px((bounds.y + bounds.h - track_height).max(0.0)),
+                                },
                                 ..default()
                             })
                             .with_children(|tracks| {
@@ -515,7 +516,7 @@ fn spawn_tracks(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint, 
                     strip.insert((animation.start(), animation));
                 }
                 strip.with_children(|area| {
-                    spawn_board(area, board, paint);
+                    spawn_board_at_origin(area, board, paint);
                 });
             });
     }
@@ -560,7 +561,7 @@ fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Pa
         ))
         .with_children(|frame| {
             if let Some(main) = &scene.main {
-                spawn_board(frame, main, paint);
+                spawn_board_at_origin(frame, main, paint);
                 if let Some(icy) = scene.module_board(Board::Icy) {
                     let Some(origin) = main.layout.get(Anchor::IcyOrigin) else {
                         error!("Missing icy board placement on main board");
@@ -574,11 +575,11 @@ fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Pa
                             ..default()
                         })
                         .with_children(|area| {
-                            spawn_board(area, icy, paint);
+                            spawn_board_at_origin(area, icy, paint);
                         });
                 }
             } else {
-                spawn_board(frame, &scene.track_frame, paint);
+                spawn_board_at_origin(frame, &scene.track_frame, paint);
             }
         });
 }

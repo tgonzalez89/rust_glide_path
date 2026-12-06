@@ -1,7 +1,7 @@
 //! Reference geometry for straight vertical illustrated tracks.
 
 use glide_path_rules::{AltitudeStep, Descent, Route};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ui::art::{Anchor, Board};
 use crate::ui::asset_paths::IdKind;
@@ -9,7 +9,7 @@ use crate::ui::layout::{BoardLayout, Rect};
 
 type BoxDef = (f32, f32, f32, f32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) enum Kind {
     Approach,
     Altitude,
@@ -25,7 +25,7 @@ impl Kind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TrackDef {
     pub(super) kind: Kind,

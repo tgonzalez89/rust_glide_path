@@ -6,6 +6,7 @@
 
 mod animate;
 mod draw;
+pub(super) mod editor;
 mod play;
 mod screens;
 mod skins;

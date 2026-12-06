@@ -1,15 +1,15 @@
 //! Reference-canvas geometry for the illustrated control and module boards.
 
 use glide_path_rules::{CockpitView, ModuleTag, Panel, SlotId, StationKind};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ui::art::{Anchor, Board};
 use crate::ui::layout::{BoardLayout, Rect, main_station};
 
 type BoxDef = (f32, f32, f32, f32);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-enum Track {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Track {
     LowDrag,
     HighDrag,
     Brakes,
@@ -17,44 +17,44 @@ enum Track {
     Icy,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-enum Supply {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum Supply {
     Focus,
     Retry,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct Region {
-    area: BoxDef,
+pub(super) struct Region {
+    pub(super) area: BoxDef,
     size: f32,
     columns: usize,
     fill: f32,
     #[serde(default)]
-    positions: Vec<BoxDef>,
+    pub(super) positions: Vec<BoxDef>,
 }
 
 /// Coordinates use the reference canvas, regardless of the image's pixel dimensions.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PlateDef {
     pub(crate) board: Board,
     pub(crate) width: f32,
     pub(crate) height: f32,
     #[serde(default = "one")]
-    scale: f32,
+    pub(crate) scale: f32,
     pub(crate) anchors: Vec<(Anchor, BoxDef)>,
     #[serde(default)]
-    tracks: Vec<(Track, Vec<BoxDef>)>,
+    pub(super) tracks: Vec<(Track, Vec<BoxDef>)>,
     #[serde(default)]
-    track_rotations: Vec<(Track, Vec<f32>)>,
+    pub(super) track_rotations: Vec<(Track, Vec<f32>)>,
     #[serde(default)]
-    supplies: Vec<(Supply, Region)>,
+    pub(super) supplies: Vec<(Supply, Region)>,
     #[serde(default)]
-    fault_slots: Vec<BoxDef>,
+    pub(super) fault_slots: Vec<BoxDef>,
     /// Points are relative to the anchor rectangle, not the board.
     #[serde(default)]
-    pivots: Vec<(Anchor, (f32, f32))>,
+    pub(super) pivots: Vec<(Anchor, (f32, f32))>,
 }
 
 const fn one() -> f32 {
@@ -72,12 +72,13 @@ fn rect((x, y, w, h): BoxDef, scale: f32) -> Rect {
     Rect::new(x * scale, y * scale, w * scale, h * scale)
 }
 
-fn valid_rect(bounds: BoxDef, whole: Rect) -> bool {
+fn valid_rect(bounds: BoxDef, scale: f32) -> bool {
     let (x, y, w, h) = bounds;
-    [x, y, w, h].iter().all(|v| v.is_finite())
+    [x, y, w, h, x + w, y + h]
+        .iter()
+        .all(|v| v.is_finite() && (v * scale).is_finite())
         && w > 0.0
         && h > 0.0
-        && rect(bounds, 1.0).inside(&whole)
 }
 
 impl PlateDef {
@@ -110,21 +111,20 @@ impl PlateDef {
         {
             return Err("dimensions and scale must be finite and positive".into());
         }
-        let whole = Rect::new(0.0, 0.0, self.width, self.height);
         for (i, (anchor, bounds)) in self.anchors.iter().enumerate() {
             if self.anchors.iter().skip(i + 1).any(|(a, _)| a == anchor) {
                 return Err(format!("{anchor:?} is listed twice"));
             }
-            if *anchor == Anchor::Board || !valid_rect(*bounds, whole) {
-                return Err(format!("{anchor:?} lies outside the plate or is reserved"));
+            if *anchor == Anchor::Board || !valid_rect(*bounds, self.scale) {
+                return Err(format!("{anchor:?} has invalid geometry or is reserved"));
             }
         }
         for (i, (kind, boxes)) in self.tracks.iter().enumerate() {
             if self.tracks.iter().skip(i + 1).any(|(k, _)| k == kind) {
                 return Err(format!("{kind:?} track is listed twice"));
             }
-            if boxes.iter().any(|b| !valid_rect(*b, whole)) {
-                return Err(format!("{kind:?} track has a rectangle outside the plate"));
+            if boxes.iter().any(|b| !valid_rect(*b, self.scale)) {
+                return Err(format!("{kind:?} track has invalid rectangle geometry"));
             }
         }
         for (i, (kind, angles)) in self.track_rotations.iter().enumerate() {
@@ -148,7 +148,7 @@ impl PlateDef {
             if self.supplies.iter().skip(i + 1).any(|(k, _)| k == kind) {
                 return Err(format!("{kind:?} supply is listed twice"));
             }
-            if !valid_rect(region.area, whole)
+            if !valid_rect(region.area, self.scale)
                 || !region.size.is_finite()
                 || region.size <= 0.0
                 || region.columns == 0
@@ -158,13 +158,13 @@ impl PlateDef {
                 || region
                     .positions
                     .iter()
-                    .any(|bounds| !valid_rect(*bounds, whole))
+                    .any(|bounds| !valid_rect(*bounds, self.scale))
             {
                 return Err(format!("{kind:?} supply has invalid geometry"));
             }
         }
-        if self.fault_slots.iter().any(|b| !valid_rect(*b, whole)) {
-            return Err("fault slot lies outside the plate".into());
+        if self.fault_slots.iter().any(|b| !valid_rect(*b, self.scale)) {
+            return Err("fault slot has invalid geometry".into());
         }
         for (i, (anchor, (x, y))) in self.pivots.iter().enumerate() {
             if self.pivots.iter().skip(i + 1).any(|(a, _)| a == anchor) {
@@ -181,8 +181,11 @@ impl PlateDef {
             if !matches!(
                 (self.board, anchor),
                 (Board::Main, Anchor::Axis) | (Board::Wind, Anchor::WindPlane | Anchor::Board)
-            ) || !bounds.is_some_and(|(w, h)| {
-                x.is_finite() && y.is_finite() && *x >= 0.0 && *x <= w && *y >= 0.0 && *y <= h
+            ) || !bounds.is_some_and(|_| {
+                x.is_finite()
+                    && y.is_finite()
+                    && (x * self.scale).is_finite()
+                    && (y * self.scale).is_finite()
             }) {
                 return Err(format!("{anchor:?} pivot is invalid"));
             }

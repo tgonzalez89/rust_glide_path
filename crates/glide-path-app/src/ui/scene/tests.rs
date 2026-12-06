@@ -10,11 +10,55 @@ use tabletop_core::{Engine, Status};
 
 use super::{BoardScene, Click, Element, Input, Look, Prompt, Scene, build};
 use crate::ui::art::{Anchor, ArtKey, Board, Note, Zone};
-use crate::ui::layout::{CodeLayout, Layout, TRACK_DESCENT_X, TRACK_ROUTE_X, track_left};
+use crate::ui::layout::{
+    BoardLayout, CodeLayout, Layout, TRACK_DESCENT_X, TRACK_ROUTE_X, track_left,
+};
 use crate::ui::skin::{Skin, SkinLayout, fixture_skin};
 
 const CPT: Seat = Seat::Captain;
 const FO: Seat = Seat::FirstOfficer;
+
+#[test]
+fn board_and_cockpit_bounds_include_negative_and_rotated_overflow() -> Result<(), String> {
+    use crate::ui::layout::Rect;
+    let mut scene = main_scene(&placing("S00")?.view(CPT), &[])?;
+    let main = scene.main.as_mut().ok_or("missing main")?;
+    let mut anchors = main.layout.anchors().to_vec();
+    let axis = anchors
+        .iter_mut()
+        .find(|(a, _)| *a == Anchor::Axis)
+        .ok_or("missing axis")?;
+    axis.1 = Rect::new(-60.0, -40.0, 100.0, 200.0);
+    main.layout = BoardLayout::plate(Board::Main, main.layout.width, main.layout.height, &anchors);
+    main.elements.push({
+        let mut axis = Element::new(ArtKey::Axis, "Axis", Anchor::Axis);
+        axis.turn = 90.0;
+        axis
+    });
+    let bounds = main.bounds();
+    assert!(bounds.x <= -110.0);
+    assert!(bounds.y <= -40.0);
+    let expected_x = main
+        .layout
+        .get(Anchor::ApproachWindow)
+        .ok_or("missing approach origin")?
+        .x;
+    let frame = scene.frame_bounds();
+    assert!(frame.x <= -110.0);
+    assert!(frame.w >= scene.main.as_ref().ok_or("main")?.layout.width + 110.0);
+    assert_eq!(
+        scene
+            .main
+            .as_ref()
+            .ok_or("main")?
+            .layout
+            .get(Anchor::ApproachWindow)
+            .ok_or("window")?
+            .x,
+        expected_x
+    );
+    Ok(())
+}
 
 fn engine(id: &str) -> Result<Engine<GlidePath>, String> {
     let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))

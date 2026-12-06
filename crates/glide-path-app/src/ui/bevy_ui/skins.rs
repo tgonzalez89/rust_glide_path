@@ -399,7 +399,7 @@ mod tests {
         skin(
             &root,
             "custom",
-            "Skin(version: 5, plates: [(board: Hand, width: 10, height: 10, anchors: [(HandDie(0), (5, 5, 20, 20))])])",
+            "Skin(version: 5, plates: [(board: Hand, width: 10, height: 10, anchors: [(HandDie(0), (5, 5, -20, 20))])])",
         )?;
         image(&root, "default", "boards/hand.png", PNG)?;
         image(&root, "custom", "boards/hand.png", PNG)?;
@@ -426,7 +426,7 @@ mod tests {
         assert!(
             messages
                 .iter()
-                .any(|message| message.contains("custom") && message.contains("outside"))
+                .any(|message| message.contains("custom") && message.contains("invalid geometry"))
         );
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -449,7 +449,7 @@ mod tests {
                 "missing Axis",
             ),
             (
-                geometry.replace("(Axis, (127, 127))", "(Axis, (300, 127))"),
+                geometry.replace("(Axis, (127, 127))", "(IcyOrigin, (300, 127))"),
                 "pivot is invalid",
             ),
         ] {

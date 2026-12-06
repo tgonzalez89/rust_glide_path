@@ -31,6 +31,9 @@ struct Args {
     /// Print the supported skin compatibility version and exit.
     #[arg(long)]
     skin_version: bool,
+    /// Edit an existing skin.ron in a window, without loading gameplay data.
+    #[arg(long, value_name = "SKIN_RON", conflicts_with_all = ["ui", "data_dir", "assets_dir", "skin_version"])]
+    skin_editor: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -55,6 +58,16 @@ fn main() -> ExitCode {
     if args.skin_version {
         println!("{SKIN_VERSION}");
         return ExitCode::SUCCESS;
+    }
+
+    if let Some(path) = args.skin_editor {
+        return match ui::run_skin_editor(&path) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::FAILURE
+            }
+        };
     }
     let data_dir = match args.data_dir {
         Some(path) => path,
@@ -92,6 +105,24 @@ fn main() -> ExitCode {
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_mode_has_its_own_path_and_excludes_game_configuration() {
+        let args = Args::try_parse_from(["glide-path", "--skin-editor", "skin.ron"]);
+        assert!(args.is_ok_and(|args| args.skin_editor == Some(PathBuf::from("skin.ron"))));
+        for flag in ["--ui", "--data-dir", "--assets-dir"] {
+            let value = if flag == "--ui" { "cli" } else { "directory" };
+            assert!(
+                Args::try_parse_from(["glide-path", "--skin-editor", "skin.ron", flag, value])
+                    .is_err()
+            );
         }
     }
 }

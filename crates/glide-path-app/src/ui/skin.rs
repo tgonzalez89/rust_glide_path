@@ -10,10 +10,12 @@
 use std::path::Path;
 
 use glide_path_rules::{CockpitView, Descent, Panel, Route};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::SKIN_VERSION;
 
+#[cfg(feature = "bevy")]
+pub(crate) mod editor;
 mod geometry;
 mod track;
 pub(crate) use geometry::PlateDef;
@@ -104,7 +106,7 @@ pub(crate) struct ArtDef {
 }
 
 /// The skin: which art is hand-drawn, and the anchors of hand-drawn plates.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Skin {
     pub(crate) version: u32,
@@ -1133,8 +1135,8 @@ mod tests {
             ("Skin(version: 5, versoin: 1)", "versoin"),
             (
                 "Skin(version: 5, plates: [(board: Hand, \
-                 width: 10, height: 10, anchors: [(HandDie(0), (5, 5, 20, 20))])])",
-                "outside",
+                 width: 10, height: 10, anchors: [(HandDie(0), (5, 5, -20, 20))])])",
+                "invalid geometry",
             ),
         ];
         for (text, expected) in cases {
