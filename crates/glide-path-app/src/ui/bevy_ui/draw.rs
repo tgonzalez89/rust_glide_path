@@ -209,7 +209,9 @@ fn code_drawn(art: ArtKey) -> Style {
             | Board::Faults
             | Board::Wind,
         ) => Style::plate(PLATE, 12.0),
-        ArtKey::RouteSegment => Style::plate(SKY, 12.0),
+        ArtKey::RouteSegment | ArtKey::ApproachTrack(..) => Style::plate(SKY, 12.0),
+        ArtKey::ScenarioHeader | ArtKey::ScenarioArtwork(..) => Style::plate(STATION, 9.0),
+        ArtKey::RouteSpace => Style::piece(Color::NONE, Color::NONE, 1.0, 0.0),
         // The last tile of each track is the ground.
         ArtKey::Runway | ArtKey::Ground => Style::plate(TARMAC, 13.0),
         ArtKey::DescentStep => Style::plate(SKY, 13.0),
@@ -428,7 +430,7 @@ fn spawn_element(
                 Color::WHITE
             };
             node.insert((
-                ImageNode::new(handle.clone()).with_color(tint),
+                image_node(element.art, handle.clone(), tint),
                 BackgroundColor(Color::NONE),
             ));
             *label
@@ -475,6 +477,15 @@ fn spawn_element(
     if let Some(motion) = motion {
         let animate = Animate::new(motion, element.turn);
         node.insert((animate.start(), animate));
+    }
+}
+
+fn image_node(key: ArtKey, handle: Handle<Image>, tint: Color) -> ImageNode {
+    let image = ImageNode::new(handle).with_color(tint);
+    if matches!(key, ArtKey::ApproachTrack(..)) {
+        image.with_mode(NodeImageMode::Stretch)
+    } else {
+        image
     }
 }
 
@@ -584,6 +595,7 @@ fn make_clickable(node: &mut EntityCommands, element: &Element, hover: HoverColo
             is_hoverable: true,
         });
     }
+
     if element.click.is_some() || !element.hint.is_empty() {
         node.insert((
             Hovered::default(),
@@ -592,5 +604,22 @@ fn make_clickable(node: &mut EntityCommands, element: &Element, hover: HoverColo
                 order,
             },
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approach_art_stretches_to_the_track_space_geometry() {
+        let track = image_node(ArtKey::ApproachTrack(1, 1), Handle::default(), Color::WHITE);
+        assert_eq!(track.image_mode, NodeImageMode::Stretch);
+        let header = image_node(
+            ArtKey::ScenarioArtwork(1, 1),
+            Handle::default(),
+            Color::WHITE,
+        );
+        assert_eq!(header.image_mode, NodeImageMode::Auto);
     }
 }

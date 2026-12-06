@@ -20,6 +20,9 @@ use crate::types::{Die, DieId, Seat, SlotId, StationKind};
 /// count, except the die they offer through Working Together.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CockpitView {
+    /// Scenario identifier, used to select its presentation.
+    #[serde(default)]
+    pub scenario_id: String,
     /// Whose view this is.
     pub me: Seat,
     /// What the game is waiting for.
@@ -70,6 +73,7 @@ impl CockpitView {
     pub(crate) fn new(game: &GlidePath, me: Seat) -> Self {
         let core = &game.core;
         Self {
+            scenario_id: core.scenario_id.clone(),
             me,
             phase: game.phase.clone(),
             round: core.round,

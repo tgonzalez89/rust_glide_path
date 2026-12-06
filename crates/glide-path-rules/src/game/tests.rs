@@ -11,6 +11,22 @@ use crate::types::DieId;
 use crate::types::StationKind::{Attitude, Brakes, Comms, Flaps, Focus, Gear, Thrust};
 
 #[test]
+fn scenario_identity_is_public_and_older_views_remain_readable()
+-> Result<(), Box<dyn std::error::Error>> {
+    let scenario = crate::Catalogue::bundled()?.scenario("ART-S1-01")?;
+    let (engine, _) = Engine::<GlidePath>::new(scenario, 1)?;
+    let view = engine.view(CPT);
+    assert_eq!(view.scenario_id, "ART-S1-01");
+    let encoded = ron::to_string(&view)?;
+    let field = format!("scenario_id:{:?},", view.scenario_id);
+    assert!(encoded.contains(&field));
+    let old = encoded.replacen(&field, "", 1);
+    let decoded: CockpitView = ron::from_str(&old)?;
+    assert_eq!(decoded.scenario_id, "");
+    Ok(())
+}
+
+#[test]
 fn briefing_waits_for_both_then_rolls() -> Result<(), EngineError<RuleError>> {
     let scenario = scenario(vec![segment(0), segment(0)], 3);
     let (mut engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(EngineError::Rules)?;

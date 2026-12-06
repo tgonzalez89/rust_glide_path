@@ -74,6 +74,7 @@ impl<'a, 'b> Fx<'a, 'b> {
 /// Everything the rules touch, except the phase.
 #[derive(Debug, Clone)]
 pub(crate) struct Core {
+    pub(crate) scenario_id: String,
     pub(crate) panel: Panel,
     pub(crate) route: Route,
     pub(crate) descent: Descent,
@@ -139,6 +140,7 @@ impl Core {
         let mut panel = Panel::base();
         modules.adapt(&mut panel);
         Ok(Self {
+            scenario_id: scenario.id.clone(),
             panel,
             route,
             descent,

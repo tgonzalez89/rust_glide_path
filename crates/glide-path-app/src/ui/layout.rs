@@ -10,7 +10,7 @@ use glide_path_rules::{CockpitView, Descent, ModuleTag, Panel, Route, SlotId, St
 
 use super::art::Note;
 
-use super::art::{Anchor, Board};
+use super::art::{Anchor, ArtKey, Board};
 
 /// A rectangle in board pixels, from the board's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,6 +114,13 @@ pub(crate) trait Layout {
     fn track_frame(&self) -> BoardLayout;
     /// The route track for `route`'s segments.
     fn route(&self, route: &Route) -> BoardLayout;
+    /// Artwork for a route or scenario, when supplied by the skin.
+    fn approach_art(&self, _id: &str) -> Option<ArtKey> {
+        None
+    }
+    fn scenario_art(&self, _id: &str) -> Option<ArtKey> {
+        None
+    }
     /// A compact overview of the whole route.
     fn route_overview(&self, route: &Route) -> BoardLayout;
     /// The descent track for `descent`'s steps.
@@ -161,6 +168,10 @@ const GAP: f32 = 4.0;
 /// A route or descent tile.
 const TILE_W: f32 = 124.0;
 const TILE_H: f32 = 72.0;
+const HEADER_H: f32 = 48.0;
+const ART_HEADER_H: f32 = TILE_W * 35.0 / 173.0;
+const ART_TOP_H: f32 = (TILE_H + GAP) * 5.0 / 96.0;
+const ART_FOOTER_H: f32 = (TILE_H + GAP) * 10.0 / 96.0;
 /// The top of the main board, scaled from the source image.
 pub(crate) const TRACK_FRAME_WIDTH: f32 = 485.6;
 pub(crate) const TRACK_FRAME_HEIGHT: f32 = 80.0;
@@ -536,10 +547,35 @@ impl Layout for CodeLayout {
     /// Segments in a column, the runway at the top (the plane flies up).
     fn route(&self, route: &Route) -> BoardLayout {
         let n = route.segments.len();
-        let mut layout =
-            BoardLayout::new(Board::Route, 2.0f32.mul_add(PAD, TILE_W), column_height(n));
+        let mut layout = BoardLayout::new(
+            Board::Route,
+            2.0f32.mul_add(PAD, TILE_W),
+            column_height(n) + HEADER_H + ART_FOOTER_H,
+        );
+        layout.put(
+            Anchor::ScenarioHeader,
+            Rect::new(PAD, PAD, TILE_W, HEADER_H),
+        );
+        layout.put(
+            Anchor::ScenarioArtwork,
+            Rect::new(
+                PAD,
+                PAD + HEADER_H - ART_TOP_H - ART_HEADER_H,
+                TILE_W,
+                ART_HEADER_H,
+            ),
+        );
+        layout.put(
+            Anchor::ApproachArtwork,
+            Rect::new(
+                PAD,
+                PAD + HEADER_H - ART_TOP_H,
+                TILE_W,
+                units(n).mul_add(TILE_H + GAP, ART_TOP_H + ART_FOOTER_H),
+            ),
+        );
         for (index, segment) in route.segments.iter().enumerate() {
-            let (x, y) = (PAD, tile_top(n - 1 - index));
+            let (x, y) = (PAD, HEADER_H + tile_top(n - 1 - index));
             layout.put(Anchor::Segment(index), Rect::new(x, y, TILE_W, TILE_H));
             layout.put(
                 Anchor::SegmentTraffic(index),

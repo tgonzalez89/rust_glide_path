@@ -70,10 +70,12 @@ rebuild.
 - **Menus:** the setup screens show a card for the selected scenario: a stripe and badge in
   the tier's colour, the route and descent with their lengths, a chip per module, and the
   number of abilities.
-- **Game screen:** the generic route and descent tracks slide behind the left and right
-  openings in the main-board header. The openings show the current spaces; up to four spaces
-  ahead are visible above. A route overview beside the tracks keeps the full route and distant
-  choices visible. The bundled skin combines the common controls and instruments on the main
+- **Game screen:** the approach and descent tracks slide behind the left and right
+  openings in the main-board header. Artwork-derived approaches use the original track and
+  scenario header; other approaches use generated tiles and a generated header. The header
+  is attached above the runway and slides with the approach track. The openings show the
+  current spaces; up to four spaces ahead are visible above. A route overview beside the tracks
+  keeps the full route and distant choices visible. The bundled skin combines the common controls and instruments on the main
   board; the hand, readouts and module-specific slots remain beside it. Without that artwork,
   the panel and instruments use the separate code-drawn layout.
   On the right:
@@ -95,7 +97,7 @@ rebuild.
 | Track frame | 485.6×80, below the track previews | Its left and right openings indicate the current route and descent spaces. |
 | Main | 485.6×680, in the bundled skin | Common die spaces, live switches, axis indicator, aerodynamic and brake markers, and held tokens. Tracks slide behind its openings. |
 | Module artwork | Fuel left, Trainee below, Wind and Faults right, Icy over the brakes | Interactive spaces and markers follow the rules state; nonstandard tracks or missing artwork fall back to the code-drawn module widgets and slots. Fault blockers prohibit placement until cleared. |
-| Route | A column of 124×72 tiles, the runway on top | Individual traffic planes, traffic dice, heading limits and event badges sit on tile anchors. |
+| Route | A column of 124×72 spaces, the runway and scenario header on top | Illustrated tracks retain printed setup symbols; live traffic planes are overlaid. Generated tracks show traffic dice, heading limits and event badges from the rules. |
 | Route overview | Compact rows for the complete route | Shows traffic, dice, headings and events, including spaces outside the preview; reachable segments can be selected here or with a button. |
 | Descent | A column of 124×72 steps, the ground on top | Who goes first, retry tokens still to collect and weather badges; the opening identifies the current step. |
 | Panel | Stations in rows wrapping at 420 px; more than six slots take two rows | 46 px slots, lights under ordered stations, blockers, placed dice. |
@@ -148,7 +150,11 @@ Skin(
 - Keys and anchors are the Rust enums (`ArtKey`, `Anchor`, `Board` in `ui/art.rs`), so a
   misspelling fails to load.
 - **Tile sets** are art for `RouteSegment`, `Runway`, `DescentStep` and `Ground`. The code
-  stacks them from the data, so a new route needs no new art.
+  stacks them from the data, so a new route needs no new art. The bundled skin also maps
+  `ApproachTrack(sheet, column)` and `ScenarioArtwork(sheet, column)` to cropped artwork.
+  Route IDs `ART-Rn-nn` and scenario IDs `ART-Sn-nn` select these independently. Unmapped
+  routes and scenarios use generated tiles and headers. A mapped image is not checked against
+  changed scenario contents.
 - **Plates** replace a board's anchors only when they cover every anchor the code layout has
   for the scenario at hand. Otherwise that board uses the code layout (and the tests say which
   anchors are missing). The sliding route, descent and track-frame plates must also match the
@@ -180,11 +186,15 @@ Skin(
 ### 5.3 The sample skin
 
 The bundled skin uses the prepared blue Captain and orange First Officer dice, traffic planes,
-main board, axis indicator, markers, switches and common tokens. The original boards retain
-their printed marker dots; movable markers and lights come from game state. Die-space labels
-are rendered from the current rules, including where artwork and rules differ. The route tile
-set and fallback instruments plate remain placeholder art. Marker positions outside the
-printed gauge are clamped to its ends; the readouts retain the actual values.
+main board, 55 approach tracks and their scenario headers, axis indicator, markers, switches
+and common tokens. The original boards retain their printed marker dots; movable markers and
+lights come from game state. Die-space labels
+are rendered from the current rules, including where artwork and rules differ. Printed initial
+traffic symbols remain on the approach artwork and do not change; the larger traffic pieces
+show live state. Penguin traffic uses the airplane piece for now. Generated headers abbreviate
+module names and have a hover hint with full names. The generic route tile set and fallback
+instruments plate remain placeholder art. Marker positions outside the printed gauge are
+clamped to its ends; the readouts retain the actual values.
 
 The other converted assets are under `crates/glide-path-app/assets/skin/prepared`; most are not
 yet connected to the scene. [asset-inventory.csv](asset-inventory.csv) records the source sheet,

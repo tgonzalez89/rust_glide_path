@@ -285,6 +285,7 @@ impl GlidePath {
         *reserve.get_mut(view.me.partner()) = view.partner_reserve;
         Self {
             core: Core {
+                scenario_id: view.scenario_id.clone(),
                 panel: view.panel.clone(),
                 route: view.route.clone(),
                 descent: view.descent.clone(),

@@ -479,7 +479,10 @@ for bounds (dice per seat, tilt, dial values, rung faces, timer).
 
 The artwork-derived scenarios and routes use matching sheet-and-column IDs (`ART-S3-01` and
 `ART-R3-01`, for example). A route also records whether its traffic markers are airplanes or
-penguins; rendering the penguin artwork is deferred to the track presentation phase.
+penguins; rendering penguin artwork is deferred to phase C of the asset migration.
+The public cockpit view carries the scenario ID for artwork selection; an older view without
+that field decodes with an empty ID and uses a generated header. The ID is reconstructed from
+the unchanged scenario configuration when a save or replay starts.
 
 ```ron
 // data/scenarios/s08.ron

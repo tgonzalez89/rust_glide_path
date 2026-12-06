@@ -82,6 +82,14 @@ pub(crate) enum ArtKey {
     Plate(Board),
     /// A route segment tile.
     RouteSegment,
+    /// A complete illustrated approach track.
+    ApproachTrack(u8, u8),
+    /// An illustrated scenario header.
+    ScenarioArtwork(u8, u8),
+    /// A generated scenario header.
+    ScenarioHeader,
+    /// An invisible space over an illustrated track.
+    RouteSpace,
     /// The route's last segment.
     Runway,
     /// A descent profile step tile.
@@ -177,6 +185,12 @@ pub(crate) enum Anchor {
     ApproachWindow,
     /// The current altitude space in the main board.
     DescentWindow,
+    /// The illustrated track, without its header.
+    ApproachArtwork,
+    /// A generated scenario header.
+    ScenarioHeader,
+    /// The cropped original scenario header.
+    ScenarioArtwork,
     /// A route segment (from the start; the last is the runway).
     Segment(usize),
     /// Where a segment's traffic shows.
@@ -289,6 +303,8 @@ impl ArtKey {
         use crate::ui::layout::STATIONS;
         let mut keys = vec![
             Self::RouteSegment,
+            Self::RouteSpace,
+            Self::ScenarioHeader,
             Self::Runway,
             Self::DescentStep,
             Self::Ground,
@@ -335,6 +351,12 @@ impl ArtKey {
             Self::Slot(None),
             Self::MainSlot(None),
         ];
+        for (sheet, count) in [(1, 21), (2, 20), (3, 14)] {
+            for column in 1..=count {
+                keys.push(Self::ApproachTrack(sheet, column));
+                keys.push(Self::ScenarioArtwork(sheet, column));
+            }
+        }
         keys.extend(
             [
                 Board::Main,

@@ -133,6 +133,107 @@ fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), S
 }
 
 #[test]
+fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(), String> {
+    let mut view = engine("ART-S3-01")?.view(CPT);
+    let before = main_scene(&view, &[])?;
+    assert_eq!(
+        element(&before.route, Anchor::ScenarioArtwork)?.art,
+        ArtKey::ScenarioArtwork(3, 1)
+    );
+    assert_eq!(
+        element(&before.route, Anchor::ApproachArtwork)?.art,
+        ArtKey::ApproachTrack(3, 1)
+    );
+    assert_eq!(count(&before.route, |e| e.art == ArtKey::TrafficDie), 0);
+    assert_eq!(count(&before.route, |e| e.art == ArtKey::Heading), 0);
+    assert_eq!(
+        count(&before.route, |e| matches!(e.art, ArtKey::RouteEvent(_))),
+        0
+    );
+    assert!(
+        count(&before.route_overview, |e| matches!(
+            e.art,
+            ArtKey::RouteEvent(_)
+        )) > 0
+    );
+    let original_traffic = count(&before.route, |e| e.art == ArtKey::Traffic);
+    view.route.segments.first_mut().ok_or("no segment")?.traffic += 1;
+    view.route.current = 1;
+    let after = main_scene(&view, &[])?;
+    assert_eq!(
+        count(&after.route, |e| e.art == ArtKey::Traffic),
+        original_traffic + 1
+    );
+    let before_top = before.track_top(Board::Route).ok_or("route top")?;
+    let after_top = after.track_top(Board::Route).ok_or("route top")?;
+    for anchor in [Anchor::ScenarioArtwork, Anchor::ApproachArtwork] {
+        let before_y = before.route.layout.get(anchor).ok_or("anchor")?.y + before_top;
+        let after_y = after.route.layout.get(anchor).ok_or("anchor")?.y + after_top;
+        assert!((after_y - before_y - 76.0).abs() < 0.01);
+    }
+    let header = before
+        .route
+        .layout
+        .get(Anchor::ScenarioArtwork)
+        .ok_or("header")?;
+    let track = before
+        .route
+        .layout
+        .get(Anchor::ApproachArtwork)
+        .ok_or("track")?;
+    assert!((header.y + header.h - track.y).abs() < 0.01);
+    let rows = u16::try_from(view.route.segments.len()).map_err(|e| e.to_string())?;
+    let source_height = 96.0 * f32::from(rows) + 15.0;
+    for (index, _) in view.route.segments.iter().enumerate() {
+        let row = view.route.segments.len() - 1 - index;
+        let tile = before
+            .route
+            .layout
+            .get(Anchor::Segment(index))
+            .ok_or("tile")?;
+        let row = u16::try_from(row).map_err(|e| e.to_string())?;
+        let image_row = track.y + (5.0 + 96.0 * f32::from(row)) * track.h / source_height;
+        assert!((image_row - tile.y).abs() < 0.01);
+    }
+    Ok(())
+}
+
+#[test]
+fn artwork_and_generated_fallbacks_are_selected_independently() -> Result<(), String> {
+    let mut view = engine("ART-S1-01")?.view(CPT);
+    view.scenario_id = "custom".to_owned();
+    let scene = main_scene(&view, &[])?;
+    assert_eq!(
+        element(&scene.route, Anchor::ScenarioHeader)?.art,
+        ArtKey::ScenarioHeader
+    );
+    assert_eq!(
+        element(&scene.route, Anchor::ApproachArtwork)?.art,
+        ArtKey::ApproachTrack(1, 1)
+    );
+    view.scenario_id = "ART-S1-01".to_owned();
+    view.route.id = "custom".to_owned();
+    let scene = main_scene(&view, &[])?;
+    assert_eq!(
+        element(&scene.route, Anchor::ScenarioArtwork)?.art,
+        ArtKey::ScenarioArtwork(1, 1)
+    );
+    assert!(scene.route.elements.iter().any(|e| e.art == ArtKey::Runway));
+    let fallback = scene_for(&view, &[]);
+    let header = element(&fallback.route, Anchor::ScenarioHeader)?;
+    assert!(header.label.contains(&view.route.name));
+    assert!(header.label.contains(&view.descent.name));
+    assert!(
+        fallback
+            .route
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::Runway)
+    );
+    Ok(())
+}
+
+#[test]
 fn the_briefing_offers_ready_without_highlighting_the_current_step() -> Result<(), String> {
     let view = engine("S00")?.view(CPT);
     let scene = scene_for(&view, &[]);

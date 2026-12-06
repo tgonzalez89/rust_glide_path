@@ -1,6 +1,8 @@
 //! Each board's elements.
 
-use glide_path_rules::{CockpitView, Panel, RouteEvent, Seat, SeatRule, Slot, StationKind, Step};
+use glide_path_rules::{
+    CockpitView, Panel, RouteEvent, Seat, SeatRule, Segment, Slot, StationKind, Step,
+};
 
 use super::hints;
 use super::{BoardScene, Click, Element, Input, Look};
@@ -15,8 +17,16 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
     } else {
         layout.route(route)
     });
+    let artwork = (!overview)
+        .then(|| layout.approach_art(&route.id))
+        .flatten();
+    if !overview {
+        add_header_and_track(&mut board, input.view, layout, artwork);
+    }
     for (index, segment) in route.segments.iter().enumerate() {
-        let art = if index == route.runway() {
+        let art = if artwork.is_some() {
+            ArtKey::RouteSpace
+        } else if index == route.runway() {
             ArtKey::Runway
         } else {
             ArtKey::RouteSegment
@@ -32,7 +42,7 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
         } else {
             String::new()
         };
-        let hint = hints::segment(index == route.runway());
+        let hint = route_hint(segment, index == route.runway(), artwork.is_some());
         board
             .elements
             .push(Element::new(art, label, Anchor::Segment(index)).hint(hint));
@@ -46,7 +56,7 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
                 .hint(hints::traffic(segment.traffic)),
             );
         }
-        if segment.traffic_dice > 0 {
+        if artwork.is_none() && segment.traffic_dice > 0 {
             board.elements.push(
                 Element::new(
                     ArtKey::TrafficDie,
@@ -56,7 +66,9 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
                 .hint(hints::traffic_dice(segment.traffic_dice)),
             );
         }
-        if let Some(heading) = &segment.heading {
+        if let Some(heading) = &segment.heading
+            && artwork.is_none()
+        {
             let tilts: Vec<String> = heading.iter().map(|t| format!("{t:+}")).collect();
             board.elements.push(
                 Element::new(
@@ -67,7 +79,12 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
                 .hint(hints::heading(&tilts)),
             );
         }
-        for (k, event) in segment.events.iter().enumerate() {
+        for (k, event) in segment
+            .events
+            .iter()
+            .enumerate()
+            .filter(|_| artwork.is_none())
+        {
             let (label, hint) = match event {
                 RouteEvent::Fault => ("FAULT", "Reveal a fault at the start of the round."),
                 RouteEvent::RadioSilence => (
@@ -86,6 +103,114 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
         }
     }
     board
+}
+
+fn add_header_and_track(
+    board: &mut BoardScene,
+    view: &CockpitView,
+    layout: &impl Layout,
+    artwork: Option<ArtKey>,
+) {
+    let (header, hint) = header_label(view);
+    let (art, anchor) = layout
+        .scenario_art(&view.scenario_id)
+        .map_or((ArtKey::ScenarioHeader, Anchor::ScenarioHeader), |art| {
+            (art, Anchor::ScenarioArtwork)
+        });
+    board
+        .elements
+        .push(Element::new(art, header, anchor).hint(hint));
+    if let Some(art) = artwork {
+        board
+            .elements
+            .push(Element::new(art, "", Anchor::ApproachArtwork).hint("Approach track."));
+    }
+}
+
+fn route_hint(segment: &Segment, runway: bool, illustrated: bool) -> String {
+    let mut hint = hints::segment(runway);
+    if illustrated {
+        if segment.traffic_dice > 0 {
+            hint.push(' ');
+            hint.push_str(&hints::traffic_dice(segment.traffic_dice));
+        }
+        if let Some(heading) = &segment.heading {
+            let tilts: Vec<String> = heading.iter().map(|t| format!("{t:+}")).collect();
+            hint.push(' ');
+            hint.push_str(&hints::heading(&tilts));
+        }
+        for event in &segment.events {
+            hint.push_str(match event {
+                RouteEvent::Fault => " Reveal a fault at the start of the round.",
+                RouteEvent::RadioSilence => {
+                    " Skip the next briefing if this is the current segment."
+                }
+            });
+        }
+    }
+    hint
+}
+
+fn header_label(view: &CockpitView) -> (String, String) {
+    let modules = &view.modules;
+    let mut names = Vec::new();
+    if let Some(fuel) = &modules.fuel {
+        names.push(if fuel.leak {
+            ("FL", "Fuel Leak")
+        } else {
+            ("F", "Fuel")
+        });
+    }
+    if modules.trainee.is_some() {
+        names.push(("TR", "Trainee"));
+    }
+    if let Some(wind) = &modules.wind {
+        names.push(if wind.reverse {
+            ("HW", "Headwind")
+        } else {
+            ("W", "Wind")
+        });
+    }
+    if modules.icy.is_some() {
+        names.push(("ICE", "Icy Runway"));
+    }
+    if modules.faults.is_some() {
+        names.push(("AL", "System Faults"));
+    }
+    if modules.radio_silence {
+        names.push(("RS", "Radio Silence"));
+    }
+    if modules.timer.is_some() {
+        names.push(("T", "Timer"));
+    }
+    if modules.engine_out {
+        names.push(("EO", "Engine Out"));
+    }
+    if modules.stuck_gear {
+        names.push(("SG", "Stuck Gear"));
+    }
+    if modules.late_clearance {
+        names.push(("LC", "Late Clearance"));
+    }
+    let short = names.iter().map(|(short, _)| *short).collect::<Vec<_>>();
+    let full = names.iter().map(|(_, full)| *full).collect::<Vec<_>>();
+    let modules = if full.is_empty() {
+        "No modules".to_owned()
+    } else {
+        full.join(", ")
+    };
+    let abilities = view.abilities.in_play.len();
+    let label = format!(
+        "{}\n{}  {}  {abilities}*",
+        view.route.name,
+        view.descent.name,
+        short.join(" ")
+    );
+    let hint = format!(
+        "{}; profile: {}; {modules}; {abilities} abilities.",
+        view.route.name, view.descent.name
+    );
+    (label, hint)
 }
 
 /// The descent: steps, who goes first, retry tokens still to collect, and weather.

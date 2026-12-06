@@ -246,6 +246,16 @@ impl Layout for SkinLayout<'_> {
     fn route(&self, route: &Route) -> BoardLayout {
         self.choose_track(CodeLayout.route(route))
     }
+    fn approach_art(&self, id: &str) -> Option<ArtKey> {
+        let (sheet, column) = artwork_id(id, "ART-R")?;
+        let key = ArtKey::ApproachTrack(sheet, column);
+        self.0.art(key).map(|_| key)
+    }
+    fn scenario_art(&self, id: &str) -> Option<ArtKey> {
+        let (sheet, column) = artwork_id(id, "ART-S")?;
+        let key = ArtKey::ScenarioArtwork(sheet, column);
+        self.0.art(key).map(|_| key)
+    }
     fn route_overview(&self, route: &Route) -> BoardLayout {
         self.choose(CodeLayout.route_overview(route))
     }
@@ -269,6 +279,14 @@ impl Layout for SkinLayout<'_> {
     fn modules(&self, rows: &[Row]) -> BoardLayout {
         self.choose(CodeLayout.modules(rows))
     }
+}
+
+fn artwork_id(id: &str, prefix: &str) -> Option<(u8, u8)> {
+    let (sheet, column) = id.strip_prefix(prefix)?.split_once('-')?;
+    if sheet.len() != 1 || column.len() != 2 {
+        return None;
+    }
+    Some((sheet.parse().ok()?, column.parse().ok()?))
 }
 
 #[cfg(test)]
@@ -322,6 +340,38 @@ mod tests {
     fn the_bundled_skin_is_valid() -> Result<(), String> {
         let skin = bundled()?;
         assert_ne!(skin.art, Vec::<ArtDef>::new());
+        Ok(())
+    }
+
+    #[test]
+    fn bundled_artwork_is_mapped_for_every_transcribed_scenario() -> Result<(), String> {
+        let skin = bundled()?;
+        let layout = SkinLayout(&skin);
+        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let mut count = 0;
+        for info in catalogue.scenarios() {
+            let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
+            if info.id.starts_with("ART-S") {
+                assert!(layout.scenario_art(&scenario.id).is_some(), "{}", info.id);
+                assert!(
+                    layout.approach_art(&scenario.route.id).is_some(),
+                    "{}",
+                    info.id
+                );
+                count += 1;
+            } else {
+                assert!(layout.scenario_art(&scenario.id).is_none());
+                assert!(layout.approach_art(&scenario.route.id).is_none());
+            }
+        }
+        assert_eq!(count, 55);
+        assert!(layout.approach_art("ART-R1-99").is_none());
+        assert!(layout.scenario_art("ART-S1-1").is_none());
+        assert!(
+            SkinLayout(&Skin::default())
+                .scenario_art("ART-S1-01")
+                .is_none()
+        );
         Ok(())
     }
 
@@ -455,6 +505,7 @@ mod tests {
         assert_eq!(bundled()?, Skin::from_files(files)?);
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/skin");
         let mut count = 0;
+        let mut headers = 0;
         for (name, embedded) in files {
             if !name.starts_with("prepared/") {
                 continue;
@@ -462,7 +513,7 @@ mod tests {
             count += 1;
             let external = std::fs::read(assets.join(name)).map_err(|error| error.to_string())?;
             assert_eq!(external, *embedded, "{name}");
-            Image::from_buffer(
+            let image = Image::from_buffer(
                 embedded,
                 ImageType::Extension("png"),
                 CompressedImageFormats::NONE,
@@ -471,8 +522,14 @@ mod tests {
                 RenderAssetUsages::default(),
             )
             .map_err(|error| format!("{name}: {error}"))?;
+            if name.starts_with("prepared/scenario/") {
+                headers += 1;
+                let size = image.texture_descriptor.size;
+                assert_eq!((size.width, size.height), (173, 35), "{name}");
+            }
         }
         assert!(count > 0, "no prepared images were embedded");
+        assert_eq!(headers, 55);
         Ok(())
     }
 
