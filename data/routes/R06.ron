@@ -1,0 +1,13 @@
+// R06 - Kestrel Sound. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R06",
+  name: "R06 (Kestrel Sound)",
+  segments: [
+    (traffic_dice: 2),
+    (traffic: 1, heading: Some([-1, 0])),
+    (traffic: 1),
+    (traffic: 1, heading: Some([0, 1])),
+    (events: [RadioSilence]),
+    (traffic: 2),
+  ],
+)

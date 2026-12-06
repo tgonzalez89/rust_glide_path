@@ -9,8 +9,8 @@ Built on the [rust_tabletop](https://github.com/tgonzalez89/rust_tabletop) engin
 ## Play
 
 ```sh
-cargo run --release -p glide-path-app             # window
-cargo run --release -p glide-path-app -- --ui cli  # terminal
+cargo run --release -p glide-path-app -- --data-dir data           # window
+cargo run --release -p glide-path-app -- --data-dir data --ui cli  # terminal
 ```
 
 In the window, click a die and then a lit slot; buttons on the right cover the steps that have
@@ -18,16 +18,47 @@ no spot on the boards, and "All choices" lists every option. Hover over anything
 does. Keys: 1–9 pick from the list, Backspace goes back a step, Enter makes the only choice,
 Esc opens the game menu, F2 switches to the text view, F3 outlines the anchors of the boards.
 
-The window draws everything in code, with hand-drawn art where the skin in
-`crates/glide-path-app/assets/skin` has it (see [docs/gui.md](docs/gui.md)). For
-a single file to hand out, build the skin into the binary:
+Artwork is not included in the repository: a clean checkout builds and runs using
+code-drawn graphics. The default skin can be distributed alongside the executable. To use a
+copy in the workspace root, place it under
+`assets/default` and run:
 
 ```sh
-cargo build --release -p glide-path-app --features embed-assets
+cargo run --release -p glide-path-app -- --data-dir data --assets-dir assets
 ```
 
-Without it, the program looks for `assets` next to itself (or in `GLIDE_PATH_ASSETS`) and draws
-in code if there is none.
+Without that argument, the program looks in `assets` next to the executable. Relative
+`--assets-dir` paths are relative to the working directory. An inaccessible explicitly
+configured directory produces a warning and code-drawn graphics; it does not fall through to
+the default directory. It also draws in
+code if there is no skin. Choose a discovered skin or None in the graphical Options menu;
+the choice is saved locally. Missing images fall back to the default skin and then to
+code-drawn graphics; None uses only code-drawn graphics. Run `glide-path --skin-version` to
+print the supported skin compatibility version. Version 5 uses conventional paths rather than
+an image list and configures board and sliding-track geometry in `skin.ron`. See
+[docs/gui.md](docs/gui.md) for the format. The
+Atkinson Hyperlegible Next font is embedded in the binary; its
+[license](crates/glide-path-app/assets/fonts/OFL.txt) is included in the repository.
+
+### Scenarios and custom data
+
+The tracked [data](data/) directory contains the official scenarios, routes and altitude
+profiles. The executable loads these RON files at startup instead of embedding them. When
+distributing the game, place `data` beside the executable; use `--data-dir PATH` to select
+another directory (relative paths are relative to the working directory).
+
+Add your own `.ron` files under `data/custom/routes`, `data/custom/profiles` and
+`data/custom/scenarios`. A custom definition with an existing ID replaces that definition;
+new IDs add entries. Duplicates within a layer, invalid references, malformed files, missing
+official directories and incompatible data versions are reported as errors. Intentional
+overrides are reported at startup. Restart the game to reload changes.
+
+`data/catalogue.ron` declares data format version 1 and the preferred scenario order.
+Unlisted scenarios follow in deterministic layer and filename order. Custom files use the same format
+version. See the existing files for examples. Scenarios refer to routes and profiles by ID.
+Saved and hosted games retain their resolved scenario data, so editing the files does not
+change an ongoing game; starting the application still requires a valid catalogue. Artwork is
+selected by ID; creators are responsible for keeping printed artwork consistent with the data.
 
 - 70 scenarios, from a tutorial to legendary approaches, with modules such as Fuel, Trainee,
   Crosswind, Icy Runway, System Faults, Engine Out and a Timer.

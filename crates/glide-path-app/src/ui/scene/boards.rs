@@ -1,7 +1,7 @@
 //! Each board's elements.
 
 use glide_path_rules::{
-    CockpitView, Panel, RouteEvent, Seat, SeatRule, Segment, Slot, StationKind, Step,
+    CockpitView, Panel, RouteEvent, Seat, SeatRule, Segment, Slot, StationKind, Step, TrafficMarker,
 };
 
 use super::hints;
@@ -15,11 +15,9 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
     let mut board = BoardScene::new(if overview {
         layout.route_overview(route)
     } else {
-        layout.route(route)
+        layout.route_for(route, &input.view.scenario_id)
     });
-    let artwork = (!overview)
-        .then(|| layout.approach_art(&route.id))
-        .flatten();
+    let artwork = (!overview).then(|| layout.approach_for(route)).flatten();
     if !overview {
         add_header_and_track(&mut board, input.view, layout, artwork);
     }
@@ -49,7 +47,10 @@ pub(super) fn route(input: Input<'_>, layout: &impl Layout, overview: bool) -> B
         for token in 0..usize::from(segment.traffic) {
             board.elements.push(
                 Element::new(
-                    ArtKey::Traffic,
+                    match route.traffic_marker {
+                        TrafficMarker::Airplane => ArtKey::Traffic,
+                        TrafficMarker::Penguin => ArtKey::Penguin,
+                    },
                     "",
                     Anchor::SegmentTrafficPiece(index, token),
                 )
@@ -217,24 +218,52 @@ fn header_label(view: &CockpitView) -> (String, String) {
 pub(super) fn descent(view: &CockpitView, layout: &impl Layout) -> BoardScene {
     let descent = &view.descent;
     let mut board = BoardScene::new(layout.descent(descent));
+    let artwork = layout.altitude_art(descent);
+    if let Some(art) = artwork {
+        board
+            .elements
+            .push(Element::new(art, "", Anchor::AltitudeArtwork).hint("Altitude track."));
+    }
     for (index, step) in descent.steps.iter().enumerate() {
-        let art = if index == descent.ground() {
+        let art = if artwork.is_some() {
+            ArtKey::RouteSpace
+        } else if index == descent.ground() {
             ArtKey::Ground
         } else {
             ArtKey::DescentStep
         };
-        board.elements.push(
-            Element::new(art, format!("{} ft", step.altitude), Anchor::Step(index))
-                .hint(hints::step(step, index == descent.ground())),
-        );
+        let mut hint = hints::step(step, index == descent.ground());
+        if artwork.is_some() {
+            hint.push(' ');
+            hint.push_str(&step.first.to_string());
+            hint.push_str(" places first this round.");
+            for weather in &step.weather {
+                hint.push(' ');
+                hint.push_str(hints::weather(*weather));
+            }
+        }
         board.elements.push(
             Element::new(
-                ArtKey::First(step.first),
-                step.first.to_string(),
-                Anchor::StepFirst(index),
+                art,
+                if artwork.is_some() {
+                    String::new()
+                } else {
+                    format!("{} ft", step.altitude)
+                },
+                Anchor::Step(index),
             )
-            .hint(format!("{} places first this round.", step.first)),
+            .hint(hint),
         );
+        if artwork.is_none() {
+            board.elements.push(
+                Element::new(
+                    ArtKey::First(step.first),
+                    step.first.to_string(),
+                    Anchor::StepFirst(index),
+                )
+                .hint(format!("{} places first this round.", step.first)),
+            );
+        }
         // A step's retry token is collected when the plane reaches it.
         if step.retry {
             board.elements.push(
@@ -242,7 +271,12 @@ pub(super) fn descent(view: &CockpitView, layout: &impl Layout) -> BoardScene {
                     .hint("A Retry token, collected when the plane reaches this step."),
             );
         }
-        for (k, weather) in step.weather.iter().enumerate() {
+        for (k, weather) in step
+            .weather
+            .iter()
+            .enumerate()
+            .filter(|_| artwork.is_none())
+        {
             board.elements.push(
                 Element::new(
                     ArtKey::Weather(*weather),

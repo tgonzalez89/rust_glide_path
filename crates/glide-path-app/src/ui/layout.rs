@@ -6,7 +6,9 @@
 //! stations wrap in rows); `SkinLayout` (`ui/skin.rs`) takes the anchors of hand-drawn plates
 //! instead where they cover the board.
 
-use glide_path_rules::{CockpitView, Descent, ModuleTag, Panel, Route, SlotId, StationKind};
+#[cfg(test)]
+use glide_path_rules::SlotId;
+use glide_path_rules::{CockpitView, Descent, ModuleTag, Panel, Route, StationKind};
 
 use super::art::Note;
 
@@ -35,7 +37,6 @@ impl Rect {
     }
 
     /// Whether `self` and `other` share any area.
-    #[cfg(test)]
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.w
             && other.x < self.x + self.w
@@ -48,23 +49,84 @@ impl Rect {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct BoardLayout {
     pub(crate) board: Board,
+    pub(crate) artwork: Option<ArtKey>,
     pub(crate) width: f32,
     pub(crate) height: f32,
     anchors: Vec<(Anchor, Rect)>,
+    pivots: Vec<(Anchor, (f32, f32))>,
 }
 
 impl BoardLayout {
     fn new(board: Board, width: f32, height: f32) -> Self {
         Self {
             board,
+            artwork: None,
             width,
             height,
             anchors: vec![(Anchor::Board, Rect::new(0.0, 0.0, width, height))],
+            pivots: Vec::new(),
         }
     }
 
-    fn put(&mut self, anchor: Anchor, rect: Rect) {
+    pub(crate) fn icy_fits(main: &BoardLayout, icy: &BoardLayout) -> bool {
+        main.get(Anchor::IcyOrigin).is_some_and(|origin| {
+            Rect::new(origin.x, origin.y, icy.width, icy.height).inside(&Rect::new(
+                0.0,
+                0.0,
+                main.width,
+                main.height,
+            ))
+        })
+    }
+
+    pub(crate) fn put(&mut self, anchor: Anchor, rect: Rect) {
         self.anchors.push((anchor, rect));
+    }
+
+    pub(crate) fn replace(&mut self, anchor: Anchor, rect: Rect) {
+        if let Some((_, existing)) = self.anchors.iter_mut().find(|(a, _)| *a == anchor) {
+            *existing = rect;
+        } else {
+            self.put(anchor, rect);
+        }
+    }
+
+    pub(crate) fn scale(&mut self, sx: f32, sy: f32) {
+        self.width *= sx;
+        self.height *= sy;
+        for (_, rect) in &mut self.anchors {
+            rect.x *= sx;
+            rect.y *= sy;
+            rect.w *= sx;
+            rect.h *= sy;
+        }
+        for (_, (x, y)) in &mut self.pivots {
+            *x *= sx;
+            *y *= sy;
+        }
+    }
+
+    pub(crate) fn shift_content_down(&mut self, dy: f32) {
+        self.height += dy;
+        for (anchor, rect) in &mut self.anchors {
+            if *anchor == Anchor::Board {
+                rect.h = self.height;
+            } else {
+                rect.y += dy;
+            }
+        }
+    }
+
+    pub(crate) fn set_pivot(&mut self, anchor: Anchor, pivot: (f32, f32)) {
+        self.pivots.push((anchor, pivot));
+    }
+
+    /// Pivot relative to the anchor's top-left, in display pixels.
+    pub(crate) fn pivot(&self, anchor: Anchor) -> Option<(f32, f32)> {
+        self.pivots
+            .iter()
+            .find(|(a, _)| *a == anchor)
+            .map(|(_, p)| *p)
     }
 
     /// Where `anchor` is, if this board has it.
@@ -114,11 +176,20 @@ pub(crate) trait Layout {
     fn track_frame(&self) -> BoardLayout;
     /// The route track for `route`'s segments.
     fn route(&self, route: &Route) -> BoardLayout;
+    fn route_for(&self, route: &Route, _scenario: &str) -> BoardLayout {
+        self.route(route)
+    }
     /// Artwork for a route or scenario, when supplied by the skin.
     fn approach_art(&self, _id: &str) -> Option<ArtKey> {
         None
     }
+    fn approach_for(&self, route: &Route) -> Option<ArtKey> {
+        self.approach_art(&route.id)
+    }
     fn scenario_art(&self, _id: &str) -> Option<ArtKey> {
+        None
+    }
+    fn altitude_art(&self, _descent: &Descent) -> Option<ArtKey> {
         None
     }
     /// A compact overview of the whole route.
@@ -175,21 +246,17 @@ const ART_FOOTER_H: f32 = (TILE_H + GAP) * 10.0 / 96.0;
 /// The top of the main board, scaled from the source image.
 pub(crate) const TRACK_FRAME_WIDTH: f32 = 485.6;
 pub(crate) const TRACK_FRAME_HEIGHT: f32 = 80.0;
+#[cfg(test)]
 pub(crate) const MAIN_HEIGHT: f32 = 680.0;
 /// Four spaces ahead can be seen above the openings.
+#[cfg(test)]
 pub(crate) const TRACK_PREVIEW_HEIGHT: f32 = 4.0 * (TILE_H + GAP);
 pub(crate) const TRACK_ROUTE_X: f32 = 90.0;
 pub(crate) const TRACK_DESCENT_X: f32 = 273.2;
 const TRACK_WINDOW_Y: f32 = 4.0;
 
-/// The board origin that places `current` in an opening.
-pub(crate) fn track_top(layout: &BoardLayout, current: Anchor) -> Option<f32> {
-    layout
-        .get(current)
-        .map(|rect| TRACK_PREVIEW_HEIGHT + TRACK_WINDOW_Y - rect.y)
-}
-
 /// The board origin that aligns its tiles with an opening.
+#[cfg(test)]
 pub(crate) const fn track_left(window_x: f32) -> f32 {
     window_x - PAD
 }
@@ -265,10 +332,12 @@ pub(crate) const fn main_station(station: StationKind) -> bool {
 }
 
 /// The main-board artwork is scaled uniformly from its 607 by 850 source.
+#[cfg(test)]
 fn main_rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::new(x * 0.8, y * 0.8, w * 0.8, h * 0.8)
 }
 
+#[cfg(test)]
 fn main_tokens(
     layout: &mut BoardLayout,
     count: u8,
@@ -293,6 +362,7 @@ fn main_tokens(
     }
 }
 
+#[cfg(test)]
 impl CodeLayout {
     pub(crate) fn module_board(board: Board, view: &CockpitView) -> Option<BoardLayout> {
         use StationKind::{Fault, Fuel, IcyRung, Training};
@@ -459,6 +529,7 @@ impl CodeLayout {
     }
 }
 
+#[cfg(test)]
 fn main_markers(layout: &mut BoardLayout, view: &CockpitView) {
     let speed = [
         (133.0, 266.0),
@@ -899,7 +970,9 @@ mod tests {
     use super::*;
 
     fn scenario(id: &str) -> Result<Scenario, String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         catalogue.scenario(id).map_err(|e| e.to_string())
     }
 
@@ -1089,7 +1162,9 @@ mod tests {
 
     #[test]
     fn every_bundled_panel_fits_beside_the_tracks() -> Result<(), String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         for info in catalogue.scenarios() {
             let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
             let (engine, _) =

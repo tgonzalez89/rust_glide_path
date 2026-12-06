@@ -1,0 +1,16 @@
+// R07 - Odenmark Ridge. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R07",
+  name: "R07 (Odenmark Ridge)",
+  segments: [
+    (),
+    (traffic: 1, heading: Some([-2, -1])),
+    (events: [Fault]),
+    (traffic: 1, traffic_dice: 1),
+    (heading: Some([-1, 0, 1])),
+    (traffic: 2),
+    (heading: Some([1, 2])),
+    (traffic: 1),
+    (traffic: 1),
+  ],
+)

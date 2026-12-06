@@ -1,0 +1,10 @@
+// Source: approach_2_04.png header.
+ScenarioDef(
+  id: "GIG-2",
+  name: "GIG (Galeão)",
+  tier: Expert,
+  route: "GIG-2",
+  profile: "Brisk",
+  modules: [Wind, FuelLeak],
+  abilities: 2,
+)

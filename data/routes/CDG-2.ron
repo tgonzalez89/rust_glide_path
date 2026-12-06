@@ -1,0 +1,15 @@
+// Source: approach_1_13.png. Spaces are start first.
+RouteDef(
+  id: "CDG-2",
+  name: "CDG (Paris-Charles de Gaulle)",
+  segments: [
+    (traffic_dice: 3),
+    (traffic: 1),
+    (),
+    (traffic_dice: 1),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 1),
+    (traffic: 2),
+  ],
+)

@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S10",
+  name: "Ridge Instructor",
+  tier: Expert,
+  route: "R07",
+  profile: "Fogbank",
+  modules: [Trainee, Wind, SystemFaults],
+  abilities: 0,
+)

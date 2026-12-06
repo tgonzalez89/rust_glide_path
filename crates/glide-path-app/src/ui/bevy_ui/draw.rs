@@ -17,62 +17,172 @@ use crate::ui::art::{ArtKey, Board, Zone};
 use crate::ui::layout::{TRACK_DESCENT_X, TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH, TRACK_ROUTE_X};
 use crate::ui::motion::{Changes, Motion};
 use crate::ui::scene::{BoardScene, Click, Element, Look};
-use crate::ui::skin::Skin;
+use crate::ui::skin::{ArtDef, Skin, TrackImage};
 
 use super::animate::Animate;
 
 /// Anchor outlines (F3).
 const ANCHOR_OUTLINE: Color = Color::srgb(1.0, 0.25, 0.85);
 
-/// The skin, with its images loading.
+/// The skin, with its successfully decoded images.
 #[derive(Resource)]
 pub(super) struct SkinArt {
     pub(super) skin: Skin,
     images: Vec<(ArtKey, Handle<Image>)>,
 }
 
-impl SkinArt {
-    pub(super) fn new(skin: Skin, server: &AssetServer) -> Self {
-        let images = skin
-            .art
+fn resolve_id(
+    art: &ArtDef,
+    skin: &Skin,
+    combined: &mut Skin,
+    image: &Image,
+) -> Result<(ArtKey, Option<TrackImage>, Option<f32>), String> {
+    let (ArtKey::ApproachTrack(index)
+    | ArtKey::AltitudeTrack(index)
+    | ArtKey::ScenarioArtwork(index)) = art.key
+    else {
+        return Ok((art.key, None, None));
+    };
+    let (kind, id) = skin.ids.get(index).ok_or("invalid artwork identity")?;
+    let mut geometry = skin.image_geometry(*kind, id, image.width(), image.height())?;
+    if let Some(track) = &mut geometry
+        && *kind == crate::ui::asset_paths::IdKind::Altitude
+    {
+        track.bind_profile()?;
+    }
+    let header = if *kind == crate::ui::asset_paths::IdKind::Scenario {
+        let width = f32::from(u16::try_from(image.width()).map_err(|_| "header is too wide")?);
+        let height = f32::from(u16::try_from(image.height()).map_err(|_| "header is too tall")?);
+        if width <= 0.0 || height <= 0.0 {
+            return Err("empty header image".into());
+        }
+        Some(height / width)
+    } else {
+        None
+    };
+    let index = if *kind == crate::ui::asset_paths::IdKind::Scenario {
+        combined
+            .ids
             .iter()
-            .map(|art| (art.key, server.load(format!("skin/{}", art.file))))
-            .collect();
-        Self { skin, images }
+            .position(|entry| entry == &(*kind, id.clone()))
+    } else {
+        None
+    }
+    .unwrap_or_else(|| {
+        combined.ids.push((*kind, id.clone()));
+        combined.ids.len() - 1
+    });
+    Ok((kind.key(index), geometry, header))
+}
+
+impl SkinArt {
+    #[cfg(test)]
+    pub(super) fn new(skin: Skin, root: &std::path::Path, assets: &mut Assets<Image>) -> Self {
+        let (art, diagnostics) = Self::from_layers(root, vec![("default", skin)], assets);
+        for diagnostic in diagnostics {
+            warn!("{diagnostic}");
+        }
+        art
     }
 
-    /// The skin built into the binary: each image is decoded now (one that does not decode
-    /// is logged and stays code-drawn).
-    #[cfg(feature = "embed-assets")]
-    pub(super) fn embedded(
-        skin: Skin,
-        files: &[(&str, &[u8])],
+    /// Decode each layer before merging so unavailable images do not hide lower layers.
+    pub(super) fn from_layers(
+        root: &std::path::Path,
+        layers: Vec<(&str, Skin)>,
         assets: &mut Assets<Image>,
-    ) -> Self {
+    ) -> (Self, Vec<String>) {
         use bevy::asset::RenderAssetUsages;
         use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
+
+        let mut combined = Skin::default();
         let mut images = Vec::new();
-        for art in &skin.art {
-            let Some((_, bytes)) = files.iter().find(|(name, _)| *name == art.file) else {
-                continue;
-            };
-            match Image::from_buffer(
-                bytes,
-                ImageType::Extension("png"),
-                CompressedImageFormats::NONE,
-                true,
-                ImageSampler::Default,
-                RenderAssetUsages::default(),
-            ) {
-                Ok(image) => images.push((art.key, assets.add(image))),
-                Err(error) => warn!("{}: {error}", art.file),
+        let mut diagnostics = Vec::new();
+        for (name, skin) in layers {
+            for art in &skin.art {
+                let path = root.join(name).join(&art.file);
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => {
+                        diagnostics
+                            .push(format!("{name}: cannot read {}: {error}", path.display()));
+                        continue;
+                    }
+                };
+                let image = match Image::from_buffer(
+                    &bytes,
+                    ImageType::Extension("png"),
+                    CompressedImageFormats::NONE,
+                    true,
+                    ImageSampler::Default,
+                    RenderAssetUsages::default(),
+                ) {
+                    Ok(image) => image,
+                    Err(error) => {
+                        diagnostics
+                            .push(format!("{name}: cannot decode {}: {error}", path.display()));
+                        continue;
+                    }
+                };
+                let mut resolved = art.clone();
+                let (key, geometry, header) = match resolve_id(art, &skin, &mut combined, &image) {
+                    Ok(resolved) => resolved,
+                    Err(error) => {
+                        diagnostics.push(format!("{name}: {}: {error}", path.display()));
+                        continue;
+                    }
+                };
+                resolved.key = key;
+                combined
+                    .track_images
+                    .retain(|(candidate, _)| *candidate != key);
+                combined.headers.retain(|(candidate, _)| *candidate != key);
+                if let Some(geometry) = geometry {
+                    combined.track_images.push((key, geometry));
+                }
+                if let Some(header) = header {
+                    combined.headers.push((key, header));
+                }
+                combined.art.retain(|entry| entry.key != resolved.key);
+                images.retain(|(key, _)| *key != resolved.key);
+                let handle = assets.add(image);
+                images.push((resolved.key, handle.clone()));
+                if let ArtKey::Plate(board) = resolved.key {
+                    combined.plates.retain(|plate| plate.board != board);
+                    if let Some(plate) = skin.plates.iter().find(|plate| plate.board == board) {
+                        if crate::ui::skin::is_illustrated_board(board) {
+                            let key = ArtKey::BoardArtwork(combined.board_candidates.len());
+                            let mut candidate = resolved.clone();
+                            candidate.key = key;
+                            combined
+                                .board_candidates
+                                .push((name.to_owned(), key, plate.clone()));
+                            combined.art.push(candidate);
+                            images.push((key, handle.clone()));
+                        }
+                        combined.plates.push(plate.clone());
+                    }
+                }
+                if matches!(
+                    resolved.key,
+                    ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_)
+                ) {
+                    combined.track_sources.push((resolved.key, name.to_owned()));
+                }
+                combined.art.push(resolved);
             }
         }
-        Self { skin, images }
+        (
+            Self {
+                skin: combined,
+                images,
+            },
+            diagnostics,
+        )
     }
 
     /// The image for `key`, and whether the element's text shows on it.
-    fn image(&self, key: ArtKey) -> Option<(Handle<Image>, bool)> {
+    pub(super) fn image(&self, key: ArtKey) -> Option<(Handle<Image>, bool)> {
         let label = self.skin.art(key)?.label;
         self.images
             .iter()
@@ -192,10 +302,15 @@ const fn seat_color(seat: Option<Seat>) -> Color {
 }
 
 /// How `art` is drawn without hand-drawn art.
+#[expect(
+    clippy::too_many_lines,
+    reason = "All code-drawn styles are kept together"
+)]
 fn code_drawn(art: ArtKey) -> Style {
     match art {
         ArtKey::Plate(Board::Hand | Board::TrackFrame) => Style::plate(Color::NONE, 12.0),
-        ArtKey::Plate(
+        ArtKey::BoardArtwork(_)
+        | ArtKey::Plate(
             Board::Main
             | Board::Panel
             | Board::Route
@@ -209,7 +324,8 @@ fn code_drawn(art: ArtKey) -> Style {
             | Board::Faults
             | Board::Wind,
         ) => Style::plate(PLATE, 12.0),
-        ArtKey::RouteSegment | ArtKey::ApproachTrack(..) => Style::plate(SKY, 12.0),
+        ArtKey::RouteSegment => route_segment_style(),
+        ArtKey::ApproachTrack(..) | ArtKey::AltitudeTrack(..) => Style::plate(SKY, 12.0),
         ArtKey::ScenarioHeader | ArtKey::ScenarioArtwork(..) => Style::plate(STATION, 9.0),
         ArtKey::RouteSpace => Style::piece(Color::NONE, Color::NONE, 1.0, 0.0),
         // The last tile of each track is the ground.
@@ -223,6 +339,7 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::Die(seat, _) => Style::piece(seat_color(Some(seat)), Color::WHITE, 24.0, 8.0),
         ArtKey::Plane => Style::piece(Color::WHITE, DARK_TEXT, 11.0, 14.0),
         ArtKey::Traffic => Style::piece(Color::NONE, Color::WHITE, 10.0, 0.0),
+        ArtKey::Penguin => Style::piece(DARK_TEXT, Color::WHITE, 12.0, 12.0),
         ArtKey::TrafficDie | ArtKey::TrafficFace(_) => {
             Style::piece(Color::WHITE, DARK_TEXT, 11.0, 4.0)
         }
@@ -294,6 +411,13 @@ fn code_drawn(art: ArtKey) -> Style {
     }
 }
 
+fn route_segment_style() -> Style {
+    Style {
+        radius: 0.0,
+        ..Style::plate(SKY, 12.0)
+    }
+}
+
 fn card_background(ability: AbilityId) -> Style {
     Style {
         fill: ability_color(ability),
@@ -318,6 +442,7 @@ fn card_description() -> Style {
 fn code_text(element: &Element) -> String {
     match element.art {
         ArtKey::Plane => "AC".to_owned(),
+        ArtKey::Penguin => "P".to_owned(),
         ArtKey::Weather(Weather::Turbulence) => "TURB".to_owned(),
         ArtKey::Weather(Weather::LowVisibility) => "LOW VIS".to_owned(),
         ArtKey::First(seat) => format!("{seat} 1st"),
@@ -342,7 +467,8 @@ pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene,
             for (order, element) in board.elements.iter().enumerate() {
                 if let Some(rect) = board.rect(element) {
                     let motion = paint.changes.of(id, order);
-                    spawn_element(area, element, rect, order, paint.art, motion);
+                    let pivot = board.layout.pivot(element.at);
+                    spawn_element(area, element, rect, order, paint.art, motion, pivot);
                 }
             }
             // Pieces that left shrink away where they were.
@@ -352,7 +478,15 @@ pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene,
                     hint: String::new(),
                     ..element.clone()
                 };
-                spawn_element(area, &ghost, *rect, 0, paint.art, Some(Motion::Vanish));
+                spawn_element(
+                    area,
+                    &ghost,
+                    *rect,
+                    0,
+                    paint.art,
+                    Some(Motion::Vanish),
+                    board.layout.pivot(element.at),
+                );
             }
             if paint.anchors {
                 for (_, rect) in board.layout.anchors() {
@@ -381,7 +515,11 @@ fn spawn_element(
     order: usize,
     art: &SkinArt,
     motion: Option<Motion>,
+    pivot: Option<(f32, f32)>,
 ) {
+    let pivot = pivot.map_or(Vec2::ZERO, |(x, y)| {
+        Vec2::new(x - rect.w / 2.0, y - rect.h / 2.0)
+    });
     let style = code_drawn(element.art);
     let image = art.image(element.art);
     let (fill, border, width) = match element.look {
@@ -420,7 +558,7 @@ fn spawn_element(
         },
         BackgroundColor(fill),
         BorderColor::all(border),
-        UiTransform::from_rotation(Rot2::degrees(element.turn)),
+        super::animate::resting(element.turn, pivot),
     ));
     let shows_text = match &image {
         Some((handle, label)) => {
@@ -475,14 +613,28 @@ fn spawn_element(
     };
     make_clickable(&mut node, element, hover, order);
     if let Some(motion) = motion {
-        let animate = Animate::new(motion, element.turn);
+        let animate = Animate::new(motion, element.turn).with_pivot(pivot);
         node.insert((animate.start(), animate));
     }
 }
 
 fn image_node(key: ArtKey, handle: Handle<Image>, tint: Color) -> ImageNode {
     let image = ImageNode::new(handle).with_color(tint);
-    if matches!(key, ArtKey::ApproachTrack(..)) {
+    if matches!(
+        key,
+        ArtKey::ApproachTrack(..)
+            | ArtKey::AltitudeTrack(..)
+            | ArtKey::ScenarioArtwork(..)
+            | ArtKey::BoardArtwork(..)
+            | ArtKey::Plate(
+                Board::Main
+                    | Board::Fuel
+                    | Board::Trainee
+                    | Board::Icy
+                    | Board::Faults
+                    | Board::Wind
+            )
+    ) {
         image.with_mode(NodeImageMode::Stretch)
     } else {
         image
@@ -497,10 +649,30 @@ fn code_details(node: &mut EntityCommands, art: ArtKey) {
         ArtKey::Traffic | ArtKey::Axis => {
             node.with_children(draw_traffic_plane);
         }
+        ArtKey::Runway => {
+            node.with_children(draw_runway);
+        }
         ArtKey::MainLight(on) => {
             node.with_children(|parent| draw_main_light(parent, on));
         }
         _ => {}
+    }
+}
+
+fn draw_runway(parent: &mut ChildSpawnerCommands) {
+    for top in [15.0, 40.0, 65.0] {
+        parent.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(48),
+                top: percent(top),
+                width: percent(4),
+                height: percent(15),
+                ..default()
+            },
+            BackgroundColor(Color::WHITE),
+            Pickable::IGNORE,
+        ));
     }
 }
 
@@ -610,16 +782,378 @@ fn make_clickable(node: &mut EntityCommands, element: &Element, hover: HoverColo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::asset_paths::IdKind;
+    use crate::ui::layout::Layout;
+
+    #[test]
+    fn generated_frame_leaves_track_openings_nonblocking() -> Result<(), String> {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands
+                .spawn(Node::default())
+                .with_children(draw_track_frame);
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<(&Node, &Pickable)>();
+        let parts: Vec<_> = query.iter(world).collect();
+        assert_eq!(parts.len(), 5);
+        assert!(
+            parts
+                .iter()
+                .all(|(_, pickable)| !pickable.should_block_lower)
+        );
+        let middle = parts
+            .iter()
+            .find(|(node, _)| node.left == px(TRACK_ROUTE_X + 124.0))
+            .ok_or("missing frame between openings")?;
+        assert_eq!(middle.0.width, px(TRACK_DESCENT_X - TRACK_ROUTE_X - 124.0));
+        Ok(())
+    }
+
+    #[test]
+    fn missing_die_art_shows_its_value() -> Result<(), String> {
+        use crate::ui::art::Anchor;
+        use crate::ui::layout::Rect;
+
+        let mut skin = Skin::parse("Skin(version: 5)")?;
+        skin.art.push(ArtDef {
+            key: ArtKey::Die(Seat::Captain, 4),
+            file: "missing.png".to_owned(),
+            label: false,
+        });
+        let art = SkinArt {
+            skin,
+            images: Vec::new(),
+        };
+        let mut app = App::new();
+        app.add_systems(Startup, move |mut commands: Commands| {
+            let die = Element {
+                art: ArtKey::Die(Seat::Captain, 4),
+                label: "4".to_owned(),
+                look: Look::Idle,
+                at: Anchor::HandDie(0),
+                click: None,
+                turn: 0.0,
+                hint: String::new(),
+            };
+            commands.spawn(Node::default()).with_children(|parent| {
+                spawn_element(
+                    parent,
+                    &die,
+                    Rect::new(0.0, 0.0, 40.0, 40.0),
+                    0,
+                    &art,
+                    None,
+                    None,
+                );
+            });
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut text = world.query::<&Text>();
+        assert!(text.iter(world).any(|text| text.0 == "4"));
+        Ok(())
+    }
+
+    #[test]
+    fn generated_runway_has_nonblocking_centre_markings() {
+        let mut app = App::new();
+        app.add_systems(Startup, |mut commands: Commands| {
+            commands.spawn(Node::default()).with_children(draw_runway);
+        });
+        app.update();
+        let world = app.world_mut();
+        let mut query = world.query::<(&Node, &BackgroundColor, &Pickable)>();
+        let markings: Vec<_> = query.iter(world).collect();
+        assert_eq!(markings.len(), 3);
+        for (node, color, pickable) in markings {
+            assert_eq!(node.left, percent(48));
+            assert_eq!(node.width, percent(4));
+            assert_eq!(color.0, Color::WHITE);
+            assert!(!pickable.should_block_lower);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires separately distributed artwork in GLIDE_PATH_TEST_ASSETS"]
+    fn external_default_skin_images_decode() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::var_os("GLIDE_PATH_TEST_ASSETS")
+            .ok_or("GLIDE_PATH_TEST_ASSETS must name the assets root")?;
+        let root = std::path::Path::new(&root);
+        let (_, diagnostics) = Skin::read(root, "default")?.ok_or("missing default skin")?;
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let skin = Skin::load(root)?;
+        for board in [
+            Board::Main,
+            Board::Fuel,
+            Board::Trainee,
+            Board::Icy,
+            Board::Faults,
+            Board::Wind,
+        ] {
+            assert!(
+                skin.art(ArtKey::Plate(board)).is_some(),
+                "missing {board:?} image"
+            );
+            assert!(skin.plate(board).is_some(), "missing {board:?} geometry");
+        }
+        let expected = skin.art.len();
+        assert!(expected > 100, "default skin is missing or incomplete");
+        let loaded = SkinArt::new(skin, root, &mut Assets::<Image>::default());
+        assert_eq!(
+            loaded
+                .skin
+                .art
+                .iter()
+                .filter(|art| !matches!(art.key, ArtKey::BoardArtwork(_)))
+                .count(),
+            expected,
+            "some images did not decode"
+        );
+        assert_eq!(loaded.skin.board_candidates.len(), 6);
+        assert!(loaded.image(ArtKey::Penguin).is_some());
+        let catalogue = glide_path_rules::Catalogue::load_official(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data"
+        ))?;
+        let layout = crate::ui::skin::SkinLayout(&loaded.skin);
+        let mut count = 0;
+        let mut profiles = std::collections::BTreeSet::new();
+        for info in catalogue.scenarios() {
+            if !crate::ui::skin::is_fictional_scenario(&info.id) {
+                let scenario = catalogue.scenario(&info.id)?;
+                profiles.insert(scenario.descent.id.clone());
+                assert!(
+                    layout.approach_for(&scenario.route).is_some(),
+                    "invalid route geometry for {}",
+                    info.id
+                );
+                assert!(
+                    layout.altitude_art(&scenario.descent).is_some(),
+                    "invalid altitude geometry for {}",
+                    info.id
+                );
+                let route = layout.route_for(&scenario.route, &scenario.id);
+                let descent = layout.descent(&scenario.descent);
+                for index in 0..scenario.route.segments.len() {
+                    assert!(route.get(crate::ui::art::Anchor::Segment(index)).is_some());
+                }
+                for index in 0..scenario.descent.steps.len() {
+                    assert!(descent.get(crate::ui::art::Anchor::Step(index)).is_some());
+                    assert!(
+                        descent
+                            .get(crate::ui::art::Anchor::StepRetry(index))
+                            .is_some()
+                    );
+                }
+                assert!(
+                    loaded
+                        .skin
+                        .id_key(IdKind::Approach, &scenario.route.id)
+                        .is_some(),
+                    "{}",
+                    info.id
+                );
+                assert!(
+                    loaded.skin.id_key(IdKind::Scenario, &scenario.id).is_some(),
+                    "{}",
+                    info.id
+                );
+                assert!(
+                    loaded
+                        .skin
+                        .id_key(IdKind::Altitude, &scenario.descent.id)
+                        .is_some(),
+                    "{}",
+                    info.id
+                );
+                count += 1;
+            }
+        }
+        assert_eq!(count, 55);
+        assert_eq!(profiles.len(), 6);
+        Ok(())
+    }
+
+    #[test]
+    fn undecodable_art_is_removed_before_building_scenes() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("glide-path-images-{}-{unique}", std::process::id()));
+        let directory = root.join("default");
+        std::fs::create_dir_all(directory.join("pieces").join("tokens"))?;
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,
+            255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        std::fs::write(directory.join("pieces/tokens/plane.png"), png)?;
+        std::fs::write(directory.join("pieces/tokens/traffic.png"), b"not a PNG")?;
+        std::fs::write(directory.join("skin.ron"), "Skin(version: 5)")?;
+        let skin = Skin::load(&root)?;
+        let art = SkinArt::new(skin, &root, &mut Assets::<Image>::default());
+        assert!(art.skin.art(ArtKey::Plane).is_some());
+        assert!(art.skin.art(ArtKey::Traffic).is_none());
+        std::fs::remove_dir_all(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn id_layers_override_only_the_matching_decoded_image() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("glide-path-layer-{}-{unique}", std::process::id()));
+        for name in ["default", "custom"] {
+            std::fs::create_dir_all(root.join(name))?;
+        }
+        let black: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 96, 96, 96,
+            248, 15, 0, 1, 4, 1, 0, 95, 229, 195, 75, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ];
+        let white: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,
+            255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        std::fs::write(root.join("default").join("route.png"), black)?;
+        std::fs::write(root.join("default").join("scenario.png"), black)?;
+        std::fs::write(root.join("custom").join("route.png"), white)?;
+        std::fs::write(root.join("custom").join("scenario.png"), b"broken")?;
+        let mut default = Skin::parse(crate::ui::skin::TINY_TRACK_SKIN)?;
+        default.add_id(IdKind::Approach, "same".into(), "route.png".into());
+        default.add_id(IdKind::Scenario, "same".into(), "scenario.png".into());
+        let mut custom = Skin::parse(crate::ui::skin::TINY_TRACK_SKIN)?;
+        custom.add_id(IdKind::Scenario, "same".into(), "scenario.png".into());
+        custom.add_id(IdKind::Approach, "same".into(), "route.png".into());
+        let mut images = Assets::<Image>::default();
+        let (art, errors) = SkinArt::from_layers(
+            &root,
+            vec![("default", default.clone()), ("custom", custom)],
+            &mut images,
+        );
+        assert_eq!(errors.len(), 1);
+        let pixels = |kind| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let key = art.skin.id_key(kind, "same").ok_or("missing id")?;
+            let (handle, _) = art.image(key).ok_or("missing handle")?;
+            Ok(images
+                .get(&handle)
+                .ok_or("missing image")?
+                .data
+                .clone()
+                .ok_or("missing pixels")?)
+        };
+        assert_eq!(pixels(IdKind::Approach)?, [255, 255, 255, 255]);
+        assert_eq!(pixels(IdKind::Scenario)?, [0, 0, 0, 255]);
+
+        check_track_layer_geometry(&root, default, &mut images)?;
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn check_track_layer_geometry(
+        root: &std::path::Path,
+        default: Skin,
+        images: &mut Assets<Image>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let three_rows = crate::ui::skin::TINY_TRACK_SKIN
+            .replace("pitch: 0.5", "pitch: 0.33333334")
+            .replace("(0, 0, 1, 0.5)", "(0, 0, 1, 0.33333334)");
+        let mut custom = Skin::parse(&three_rows)?;
+        custom.add_id(IdKind::Approach, "same".into(), "route.png".into());
+        let (art, errors) = SkinArt::from_layers(
+            root,
+            vec![("default", default.clone()), ("custom", custom)],
+            images,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        let mut route = glide_path_rules::Catalogue::load_official(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data"
+        ))?
+        .scenario("S00")?
+        .route;
+        route.id = "same".into();
+        route.segments.truncate(2);
+        let fallback = crate::ui::skin::SkinLayout(&art.skin)
+            .approach_for(&route)
+            .ok_or("fallback")?;
+        let scenario = glide_path_rules::Catalogue::load_official(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../data"
+        ))?
+        .scenario("S00")?;
+        let mut view = tabletop_core::Engine::<glide_path_rules::GlidePath>::new(scenario, 3)?
+            .0
+            .view(Seat::Captain);
+        view.route = route.clone();
+        let warnings = art.skin.live_diagnostics(&view);
+        assert!(
+            warnings.iter().any(|message| message.contains("custom")
+                && message.contains("route.png")
+                && message.contains("same")),
+            "{warnings:?}"
+        );
+        assert_eq!(
+            images
+                .get(&art.image(fallback).ok_or("fallback image")?.0)
+                .ok_or("image")?
+                .data
+                .as_deref(),
+            Some(&[0, 0, 0, 255][..])
+        );
+        route
+            .segments
+            .push(route.segments.first().ok_or("segment")?.clone());
+        let selected = crate::ui::skin::SkinLayout(&art.skin)
+            .approach_for(&route)
+            .ok_or("selected")?;
+        view.route = route.clone();
+        assert_eq!(art.skin.live_diagnostics(&view), Vec::<String>::new());
+        assert_eq!(
+            images
+                .get(&art.image(selected).ok_or("selected image")?.0)
+                .ok_or("image")?
+                .data
+                .as_deref(),
+            Some(&[255, 255, 255, 255][..])
+        );
+
+        let mut invalid = Skin::parse("Skin(version: 5)")?;
+        invalid.add_id(IdKind::Approach, "same".into(), "route.png".into());
+        let (art, errors) = SkinArt::from_layers(
+            root,
+            vec![("default", default), ("custom", invalid)],
+            images,
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|e| e.contains("custom") && e.contains("track geometry"))
+        );
+        route.segments.truncate(2);
+        assert!(
+            crate::ui::skin::SkinLayout(&art.skin)
+                .approach_for(&route)
+                .is_some()
+        );
+        Ok(())
+    }
 
     #[test]
     fn approach_art_stretches_to_the_track_space_geometry() {
-        let track = image_node(ArtKey::ApproachTrack(1, 1), Handle::default(), Color::WHITE);
+        let track = image_node(ArtKey::ApproachTrack(1), Handle::default(), Color::WHITE);
         assert_eq!(track.image_mode, NodeImageMode::Stretch);
-        let header = image_node(
-            ArtKey::ScenarioArtwork(1, 1),
-            Handle::default(),
-            Color::WHITE,
-        );
-        assert_eq!(header.image_mode, NodeImageMode::Auto);
+        let header = image_node(ArtKey::ScenarioArtwork(1), Handle::default(), Color::WHITE);
+        assert_eq!(header.image_mode, NodeImageMode::Stretch);
     }
 }

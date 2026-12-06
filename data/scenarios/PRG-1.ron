@@ -1,0 +1,10 @@
+// Source: approach_2_13.png header.
+ScenarioDef(
+  id: "PRG-1",
+  name: "PRG (Václav Havel)",
+  tier: Challenging,
+  route: "PRG-1",
+  profile: "Calm",
+  modules: [FuelLeak],
+  abilities: 2,
+)

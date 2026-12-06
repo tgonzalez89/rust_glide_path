@@ -162,6 +162,71 @@ fn working_together_exchanges_values_privately_and_restores_turn() -> Result<(),
     Ok(())
 }
 
+#[test]
+fn abilities_reassign_a_turn_when_the_active_die_no_longer_fits() -> Result<(), RuleError> {
+    let restricted = |game: &mut crate::game::GlidePath| {
+        crate::testing::hand(&mut game.core, CPT, &[6]);
+        crate::testing::hand(&mut game.core, FO, &[1, 2]);
+        for target in &mut game.core.panel.slots {
+            if target.id != slot(StationKind::Gear, 2) && target.id != slot(StationKind::Flaps, 0) {
+                target.occupant = Some(crate::panel::Placed::new(CPT, 1));
+            }
+        }
+        game.phase = Phase::Placement {
+            active: CPT,
+            retried: true,
+        };
+    };
+
+    let mut game = with(&[AbilityId::Adaptation]);
+    restricted(&mut game);
+    act(
+        &mut game,
+        CPT,
+        Action::UseAbility(AbilityUse::Adaptation { die: DieId(0) }),
+    )?;
+    assert!(matches!(
+        game.phase,
+        Phase::Placement {
+            active: FO,
+            retried: false
+        }
+    ));
+    assert!(game.view(FO).legal_actions().iter().any(|action| matches!(
+        action, Action::PlaceDie { slot: at, .. } if *at == slot(StationKind::Flaps, 0)
+    )));
+
+    let mut game = with(&[AbilityId::WorkingTogether]);
+    restricted(&mut game);
+    game.core.modules.radio_silence = true;
+    game.core
+        .route
+        .segments
+        .first_mut()
+        .ok_or(RuleError::Internal("missing route segment"))?
+        .events
+        .push(crate::flight::RouteEvent::RadioSilence);
+    act(
+        &mut game,
+        FO,
+        Action::UseAbility(AbilityUse::WorkingTogether { die: DieId(0) }),
+    )?;
+    let exchange = Action::ExchangeDie { die: DieId(0) };
+    assert_eq!(game.reversal(CPT, &exchange), Reversal::Never);
+    act(&mut game, CPT, exchange)?;
+    assert!(matches!(
+        game.phase,
+        Phase::Placement {
+            active: FO,
+            retried: false
+        }
+    ));
+    assert!(game.view(FO).legal_actions().iter().any(|action| matches!(
+        action, Action::PlaceDie { slot: at, .. } if *at == slot(StationKind::Flaps, 0)
+    )));
+    Ok(())
+}
+
 fn stalled_game(abilities: &[AbilityId]) -> Result<crate::game::GlidePath, RuleError> {
     let mut game = with(abilities);
     crate::testing::hand(&mut game.core, CPT, &[1]);
@@ -179,6 +244,51 @@ fn stalled_game(abilities: &[AbilityId]) -> Result<crate::game::GlidePath, RuleE
     };
     put(&mut game, FO, 0, comms)?;
     Ok(game)
+}
+
+#[test]
+fn dice_changing_abilities_can_end_a_round_and_trigger_radio_silence() -> Result<(), RuleError> {
+    for ability in [AbilityId::Adaptation, AbilityId::WorkingTogether] {
+        let mut game = stalled_game(&[ability])?;
+        crate::testing::hand(&mut game.core, CPT, &[6]);
+        crate::testing::hand(&mut game.core, FO, &[1]);
+        game.core.abilities.adapted.push(FO);
+        game.phase = Phase::Placement {
+            active: CPT,
+            retried: false,
+        };
+        game.core.modules.radio_silence = true;
+        game.core
+            .route
+            .segments
+            .first_mut()
+            .ok_or(RuleError::Internal("missing route segment"))?
+            .events
+            .push(crate::flight::RouteEvent::RadioSilence);
+        let action = if ability == AbilityId::Adaptation {
+            Action::UseAbility(AbilityUse::Adaptation { die: DieId(0) })
+        } else {
+            act(
+                &mut game,
+                FO,
+                Action::UseAbility(AbilityUse::WorkingTogether { die: DieId(0) }),
+            )?;
+            Action::ExchangeDie { die: DieId(0) }
+        };
+        assert_eq!(game.reversal(CPT, &action), Reversal::Never);
+        let events = act(&mut game, CPT, action)?;
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.event, Event::BriefingSkipped { .. }))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e.event, Event::DiceRolled { .. }))
+        );
+    }
+    Ok(())
 }
 
 #[test]

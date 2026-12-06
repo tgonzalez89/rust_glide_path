@@ -13,10 +13,12 @@ use crate::types::StationKind::{Attitude, Brakes, Comms, Flaps, Focus, Gear, Thr
 #[test]
 fn scenario_identity_is_public_and_older_views_remain_readable()
 -> Result<(), Box<dyn std::error::Error>> {
-    let scenario = crate::Catalogue::bundled()?.scenario("ART-S1-01")?;
+    let scenario =
+        crate::Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+            .scenario("YUL")?;
     let (engine, _) = Engine::<GlidePath>::new(scenario, 1)?;
     let view = engine.view(CPT);
-    assert_eq!(view.scenario_id, "ART-S1-01");
+    assert_eq!(view.scenario_id, "YUL");
     let encoded = ron::to_string(&view)?;
     let field = format!("scenario_id:{:?},", view.scenario_id);
     assert!(encoded.contains(&field));

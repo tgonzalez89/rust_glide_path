@@ -1,0 +1,10 @@
+// Source: approach_1_06.png header.
+ScenarioDef(
+  id: "TGU-2",
+  name: "TGU (Toncontín)",
+  tier: Challenging,
+  route: "TGU-2",
+  profile: "Calm",
+  modules: [Fuel],
+  abilities: 2,
+)

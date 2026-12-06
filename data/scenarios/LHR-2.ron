@@ -1,0 +1,8 @@
+// Source: approach_2_12.png header.
+ScenarioDef(
+  id: "LHR-2",
+  name: "LHR (Heathrow)",
+  tier: Routine,
+  route: "LHR-2",
+  profile: "Calm",
+)

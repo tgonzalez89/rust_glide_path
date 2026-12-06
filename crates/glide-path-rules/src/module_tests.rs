@@ -645,7 +645,9 @@ fn stuck_gear_restricts_faults_to_those_clearable_by_the_captain() -> Result<(),
 
 #[test]
 fn stuck_gear_reveals_only_blue_faults_and_replays() -> Result<(), Box<dyn std::error::Error>> {
-    let mut scenario = crate::data::Catalogue::bundled()?.scenario("S12")?;
+    let mut scenario =
+        crate::data::Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+            .scenario("S12")?;
     if let Some(first) = scenario.route.segments.first_mut() {
         first.events.push(RouteEvent::Fault);
     }

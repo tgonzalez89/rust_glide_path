@@ -1,0 +1,10 @@
+// Source: approach_1_19.png header.
+ScenarioDef(
+  id: "BUD-2",
+  name: "BUD (Budapest)",
+  tier: Expert,
+  route: "BUD-2",
+  profile: "Brisk",
+  modules: [Wind, LateClearance],
+  abilities: 2,
+)

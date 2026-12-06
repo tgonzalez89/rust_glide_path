@@ -1,0 +1,9 @@
+// Source: approach_3_13.png header.
+ScenarioDef(
+  id: "CPT-1",
+  name: "CPT (Cape Town)",
+  tier: Legendary,
+  route: "CPT-1",
+  profile: "Tempest",
+  modules: [SystemFaults, Wind, Trainee],
+)

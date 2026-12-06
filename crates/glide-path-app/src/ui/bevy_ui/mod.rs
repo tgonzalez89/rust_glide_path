@@ -8,6 +8,7 @@ mod animate;
 mod draw;
 mod play;
 mod screens;
+mod skins;
 mod state;
 mod systems;
 mod widgets;
@@ -18,16 +19,16 @@ use bevy::asset::AssetId;
 use bevy::prelude::*;
 use bevy::window::WindowResizeConstraints;
 
-use self::animate::{animate, scale_ui};
-use self::draw::SkinArt;
+use self::animate::{DesignSize, animate, scale_ui};
 use self::screens::rebuild_screen;
+use self::skins::{Skins, report};
 use self::state::{Shared, State};
 use self::systems::{
     advance, game_keys, on_activate, on_escape, refresh_message, refresh_status, show_hint,
-    show_hover, sync_text_inputs, toggle_drawn,
+    show_hover, sync_skin_selection, sync_text_inputs, toggle_drawn,
 };
 use crate::menu::GpMenu;
-use crate::ui::skin::{Skin, assets_root};
+use crate::ui::skin::assets_root;
 
 pub(super) const BACKGROUND: Color = Color::srgb(0.10, 0.12, 0.16);
 pub(super) const PANEL: Color = Color::srgb(0.14, 0.17, 0.22);
@@ -44,9 +45,17 @@ pub(super) const SELECTION: Color = Color::srgb(0.25, 0.45, 0.80);
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/AtkinsonHyperlegibleNext.ttf");
 
 /// Open a window and run until it is closed or the user quits.
-pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(
+    assets_dir: Option<&std::path::Path>,
+    catalogue: glide_path_rules::Catalogue,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = App::new();
-    let assets = assets_root();
+    let root = assets_root(assets_dir);
+    let warning = root
+        .as_ref()
+        .err()
+        .map(|error| format!("{error}; using code-drawn graphics"));
+    let assets = root.ok();
     app.add_plugins(
         DefaultPlugins
             .set(WindowPlugin {
@@ -62,17 +71,33 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }),
                 ..default()
             })
+            .set(bevy::winit::WinitPlugin {
+                run_on_any_thread: cfg!(test),
+            })
             .set(AssetPlugin {
-                file_path: assets.to_string_lossy().into_owned(),
+                file_path: assets
+                    .as_deref()
+                    .map_or_else(String::new, |path| path.to_string_lossy().into_owned()),
                 ..default()
             }),
     );
     use_bundled_font(&mut app)?;
-    let art = skin_art(&mut app, &assets);
+    let (skins, mut diagnostics) = Skins::start(assets);
+    if let Some(warning) = warning {
+        diagnostics.insert(0, warning);
+    }
+    let (art, art_diagnostics) =
+        skins.load_art(&mut app.world_mut().resource_mut::<Assets<Image>>());
+    diagnostics.extend(art_diagnostics);
     app.insert_resource(art);
+    let mut menu = GpMenu::with_catalogue(catalogue);
+    menu.spec_mut().set_skins(skins.names(), skins.selected());
+    report(&mut menu, &diagnostics);
+    app.insert_resource(skins);
+    app.init_resource::<DesignSize>();
     let exit = app
         .insert_resource(ClearColor(BACKGROUND))
-        .insert_resource(Shared(Mutex::new(State::new(GpMenu::new_menu()))))
+        .insert_resource(Shared(Mutex::new(State::new(menu))))
         .add_systems(Startup, |mut commands: Commands| {
             commands.spawn(Camera2d);
         })
@@ -80,6 +105,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             Update,
             (
                 advance,
+                sync_skin_selection,
                 on_escape,
                 toggle_drawn,
                 game_keys,
@@ -103,29 +129,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// The skin built into the binary.
-#[cfg(feature = "embed-assets")]
-const SKIN_FILES: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/embedded_skin.rs"));
-
-/// The skin: built into the binary (unless `GLIDE_PATH_ASSETS` names a folder to use instead),
-/// else from the assets folder. A broken skin is logged and not used.
-fn skin_art(app: &mut App, assets: &std::path::Path) -> SkinArt {
-    #[cfg(feature = "embed-assets")]
-    if std::env::var_os("GLIDE_PATH_ASSETS").is_none() {
-        let skin = Skin::from_files(SKIN_FILES).unwrap_or_else(|error| {
-            warn!("the skin is not used: {error}");
-            Skin::default()
-        });
-        let mut images = app.world_mut().resource_mut::<Assets<Image>>();
-        return SkinArt::embedded(skin, SKIN_FILES, &mut images);
-    }
-    let skin = Skin::load(assets).unwrap_or_else(|error| {
-        warn!("the skin is not used: {error}");
-        Skin::default()
-    });
-    SkinArt::new(skin, app.world().resource::<AssetServer>())
-}
-
 /// Make the bundled font the default one, so every text uses it without naming it.
 fn use_bundled_font(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     app.world_mut()
@@ -133,4 +136,22 @@ fn use_bundled_font(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .insert(AssetId::default(), Font::from_bytes(FONT.to_vec()))
         .map_err(|error| format!("could not install the font: {error:?}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "opens an interactive window; set TEMP to an isolated test directory"]
+    fn graphical_acceptance_window() -> Result<(), Box<dyn std::error::Error>> {
+        let assets = std::env::var_os("GLIDE_PATH_TEST_ASSETS");
+        let catalogue = if let Some(root) = std::env::var_os("GLIDE_PATH_TEST_DATA") {
+            glide_path_rules::Catalogue::load(root)?
+        } else {
+            glide_path_rules::Catalogue::load_official(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../data"
+            ))?
+        };
+        super::run(assets.as_deref().map(std::path::Path::new), catalogue)
+    }
 }

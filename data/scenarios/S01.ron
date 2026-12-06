@@ -1,0 +1,8 @@
+// S01 - the first flight with weather.
+ScenarioDef(
+  id: "S01",
+  name: "Rough Air",
+  tier: Routine,
+  route: "R01",
+  profile: "Turbulent",
+)

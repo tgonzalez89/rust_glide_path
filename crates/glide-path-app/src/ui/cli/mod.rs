@@ -14,13 +14,15 @@ use crate::setup::{self, Pending, Table};
 const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 /// Run the terminal front end until the user quits.
-pub(crate) fn run() -> Result<(), Box<dyn std::error::Error>> {
-    Ok(run_menus()?)
+pub(crate) fn run(
+    catalogue: glide_path_rules::Catalogue,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Ok(run_menus(catalogue)?)
 }
 
-fn run_menus() -> std::io::Result<()> {
+fn run_menus(catalogue: glide_path_rules::Catalogue) -> std::io::Result<()> {
     let keyboard = Keyboard::spawn();
-    let mut menu = GpMenu::new_menu();
+    let mut menu = GpMenu::with_catalogue(catalogue);
     loop {
         menu.spec_mut().refresh_saves();
         let Some(action) = run_menu(&mut menu, &keyboard)? else {

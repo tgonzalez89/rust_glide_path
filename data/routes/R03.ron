@@ -1,0 +1,14 @@
+// R03 - Highvale Pass. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R03",
+  name: "R03 (Highvale Pass)",
+  segments: [
+    (),
+    (traffic: 1, heading: Some([-2, -1, 0])),
+    (),
+    (heading: Some([-1, 0, 1])),
+    (traffic: 2),
+    (traffic: 1, heading: Some([0, 1, 2])),
+    (traffic: 1),
+  ],
+)

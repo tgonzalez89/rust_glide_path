@@ -1,9 +1,0 @@
-ScenarioDef(
-  id: "S10",
-  name: "Ridge Instructor",
-  tier: Expert,
-  route: "ODN",
-  profile: "Fogbank",
-  modules: [Trainee, Wind, SystemFaults],
-  abilities: 0,
-)

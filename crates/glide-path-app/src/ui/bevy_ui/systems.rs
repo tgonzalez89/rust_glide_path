@@ -10,12 +10,47 @@ use tabletop_core::choice::Picked;
 use tabletop_menu::{ItemKind, MenuInput};
 use tabletop_table::ShareInfo;
 
+use super::draw::SkinArt;
+use super::skins::{Skins, report};
 use super::state::{
     Hint, HintText, MenuText, MessageText, Overlay, Phase, Playing, SaveName, Shared, State,
     StatusText, UiAction,
 };
 use super::widgets::HoverColors;
-use crate::menu::Screen;
+use crate::menu::{Field, Screen};
+
+/// Apply and persist a changed skin choice before the screen is rebuilt.
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Bevy passes system parameters by value"
+)]
+pub(super) fn sync_skin_selection(
+    shared: Res<Shared>,
+    mut skins: ResMut<Skins>,
+    mut art: ResMut<SkinArt>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    let Ok(mut state) = shared.0.lock() else {
+        return;
+    };
+    if !state.skin_selection_dirty {
+        return;
+    }
+    state.skin_selection_dirty = false;
+    let selected = state.menu.spec().selected_skin().map(str::to_owned);
+    let changed = selected.as_deref() != skins.selected();
+    let mut diagnostics = Vec::new();
+    if let Err(error) = skins.select(selected) {
+        diagnostics.push(format!("{error}; skin selection may not be saved"));
+    }
+    if changed {
+        let (new_art, errors) = skins.load_art(&mut images);
+        diagnostics.extend(errors);
+        *art = new_art;
+        state.phase_id += 1;
+    }
+    report(&mut state.menu, &diagnostics);
+}
 
 /// Move between phases: setup progress and its end, game updates and the game's end.
 #[expect(
@@ -162,9 +197,24 @@ pub(super) fn on_activate(
         return;
     };
     match *action {
-        UiAction::MenuItem(index) => menu_item(&mut state, MenuInput::Activate(index), &mut exit),
+        UiAction::MenuItem(index) => {
+            let skin_choice = matches!(
+                state.menu.items().get(index).map(|item| &item.kind),
+                Some(ItemKind::Choice {
+                    field: Field::Skin,
+                    ..
+                })
+            );
+            menu_item(&mut state, MenuInput::Activate(index), &mut exit);
+            state.skin_selection_dirty |= skin_choice;
+        }
         UiAction::Choose { item, option } => {
+            let skin_choice = matches!(
+                state.menu.items().get(item).map(|item| &item.kind),
+                Some(ItemKind::Choice { field: Field::Skin, options, .. }) if option < options.len()
+            );
             menu_item(&mut state, MenuInput::Choose { item, option }, &mut exit);
+            state.skin_selection_dirty |= skin_choice;
         }
         UiAction::CancelWaiting => {
             if let Phase::Waiting(waiting) = &state.phase {

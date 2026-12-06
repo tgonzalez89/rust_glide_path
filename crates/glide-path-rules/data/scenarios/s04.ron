@@ -1,9 +1,0 @@
-ScenarioDef(
-  id: "S04",
-  name: "Training Flight",
-  tier: Routine,
-  route: "MRB",
-  profile: "Calm",
-  modules: [Trainee],
-  abilities: 1,
-)

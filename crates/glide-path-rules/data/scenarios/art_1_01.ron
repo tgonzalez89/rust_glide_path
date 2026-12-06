@@ -1,8 +1,0 @@
-// Source: approach_1_01.png header.
-ScenarioDef(
-  id: "ART-S1-01",
-  name: "Montréal-Trudeau (YUL, 1-01)",
-  tier: Routine,
-  route: "ART-R1-01",
-  profile: "Calm",
-)

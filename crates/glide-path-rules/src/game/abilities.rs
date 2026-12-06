@@ -90,10 +90,12 @@ impl GlidePath {
         }
         self.core.abilities.spend(ability, seat);
         fx.emit(Event::AbilityUsed { seat, ability });
-        if let Resume::Stalled { order, retried } = resume {
-            Ok(self.give_turn(order, retried, fx))
-        } else {
-            Ok(Ok(()))
+        match resume {
+            Resume::Placement { active, retried } => {
+                Ok(self.give_turn([active, active.partner()], retried, fx))
+            }
+            Resume::Stalled { order, retried } => Ok(self.give_turn(order, retried, fx)),
+            _ => Ok(Ok(())),
         }
     }
 
@@ -134,11 +136,15 @@ impl GlidePath {
             },
         );
         fx.private(seat, Event::DieExchanged { seat, die: second });
-        if let Resume::Stalled { order, retried } = resume {
-            Ok(self.give_turn(order, retried, fx))
-        } else {
-            self.phase = resume.restore();
-            Ok(Ok(()))
+        match resume {
+            Resume::Placement { active, retried } => {
+                Ok(self.give_turn([active, active.partner()], retried, fx))
+            }
+            Resume::Stalled { order, retried } => Ok(self.give_turn(order, retried, fx)),
+            _ => {
+                self.phase = resume.restore();
+                Ok(Ok(()))
+            }
         }
     }
 

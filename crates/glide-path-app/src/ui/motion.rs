@@ -75,6 +75,7 @@ const fn appears(art: ArtKey) -> bool {
     matches!(
         art,
         ArtKey::Traffic
+            | ArtKey::Penguin
             | ArtKey::Light(true)
             | ArtKey::Fault(Some(_))
             | ArtKey::Rung(true)
@@ -85,7 +86,10 @@ const fn appears(art: ArtKey) -> bool {
 
 /// Pieces that shrink away when they leave.
 const fn vanishes(art: ArtKey) -> bool {
-    matches!(art, ArtKey::Traffic | ArtKey::Fault(Some(_)))
+    matches!(
+        art,
+        ArtKey::Traffic | ArtKey::Penguin | ArtKey::Fault(Some(_))
+    )
 }
 
 /// Whether two elements are the same piece in the same spot.
@@ -178,7 +182,9 @@ mod tests {
     use crate::ui::scene::{self, Input};
 
     fn view(id: &str) -> Result<CockpitView, String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
         let (mut engine, _) = Engine::<GlidePath>::new(scenario, 3).map_err(|e| e.to_string())?;
         for seat in Seat::ALL {

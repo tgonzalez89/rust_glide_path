@@ -467,61 +467,61 @@ Segments are listed **from start (index 0) to runway**. Notation per segment:
 `traffic` / `+Nd` traffic dice / `H[...]` heading window (allowed tilts) / `!F` fault / `!S` radio silence.
 Unlisted fields are zero/none.
 
-**YUL — Yulmere Field (7 segments)**
+**R00 — Yulmere Field (7 segments)**
 `0` · `0` · `1` · `2` · `1` · `3` · `2 (runway)`
 
-**RVK — Ravenkirk Field (7 segments)**
+**R01 — Ravenkirk Field (7 segments)**
 `0` · `0` · `1` · `0` · `1` · `0` · `2 (runway)`
 
-**MRB — Marbella Coast (8 segments)**
+**R02 — Marbella Coast (8 segments)**
 `+1d` · `1` · `0` · `2` · `1 +1d` · `0` · `2` · `1 (runway)`
 
-**HLV — Highvale Pass (7 segments)**
+**R03 — Highvale Pass (7 segments)**
 `0` · `1 H[-2..0]` · `0` · `0 H[-1..1]` · `2` · `1 H[0..2]` · `1 (runway)`
 
-**PNT — Port Nantes (8 segments)**
+**R04 — Port Nantes (8 segments)**
 `+2d` · `1` · `1 +1d` · `0` · `2 !F` · `1` · `0 +1d` · `1 (runway)`
 
-**TVL — Tarnvale Field (7 segments)**
+**R05 — Tarnvale Field (7 segments)**
 `0` · `1` · `0` · `1` · `0` · `1` · `1 (runway)`
 
-**KRS — Kestrel Sound (6 segments)**
+**R06 — Kestrel Sound (6 segments)**
 `+2d` · `1 H[-1..0]` · `1` · `1 H[0..1]` · `0 !S` · `2 (runway)`
 
-**ODN — Odenmark Ridge (9 segments)**
+**R07 — Odenmark Ridge (9 segments)**
 `0` · `1 H[-2..-1]` · `0 !F` · `1 +1d` · `0 H[-1..1]` · `2` · `0 H[1..2]` · `1` · `1 (runway)`
 
-**SLT — Saltmere International (7 segments)**
+**R08 — Saltmere International (7 segments)**
 `+1d` · `1` · `0 H[-1..1]` · `0` · `1 H[0]` · `1` · `2 (runway)`
 
-**GLC — Glacier Strip (7 segments)**
+**R09 — Glacier Strip (7 segments)**
 `+2d` · `0 H[-1..0]` · `1` · `0 H[0..1] !S` · `1 +1d` · `0 H[0]` · `1 (runway)`
 
 ### 9.4 Scenarios (original sample set)
 
 The original 15 scenarios below coexist with 55 scenarios transcribed from the approach artwork.
-Artwork-derived route and scenario IDs include their source sheet and column, for example
-`ART-R3-01` and `ART-S3-01`. NZIR's penguin marker is recorded on the route; its display is
-deferred to the artwork presentation phase.
+Artwork-derived routes and scenarios share airport-based IDs, with a suffix where an airport
+has multiple tracks (for example `KBP-1`). NZIR's penguin marker is recorded on the route
+and displayed on the track.
 Difficulty is assigned to each scenario, so scenarios sharing a route may have different tiers.
 
 | ID | Name | Tier | Route | Profile | Modules / rules | Abilities | Extra setup |
 |---|---|---|---|---|---|---|---|
-| S00 | First Flight | Routine | YUL | Calm | — | 0 | Tutorial: traffic only. |
-| S01 | Rough Air | Routine | RVK | Turbulent | — | 0 | |
-| S02 | Coastal Approach | Routine | MRB | Calm | — | 1 | |
-| S03 | Fuel Watch | Routine | RVK | Calm | Fuel | 2 | |
-| S04 | Training Flight | Routine | MRB | Calm | Trainee | 1 | |
-| S05 | Mountain Gusts | Challenging | HLV | Brisk | Wind, Late Clearance | 1 | |
-| S06 | Warning Lights | Challenging | PNT | Brisk | System Faults | 2 | |
-| S07 | Running on Fumes | Challenging | HLV | Calm | Fuel | 2 | |
-| S08 | Black Ice | Challenging | TVL | Calm | Icy Runway | 2 | |
-| S09 | Leaking Tank | Expert | KRS | Squall | Fuel Leak, Timer, Radio Silence | 1 | |
-| S10 | Ridge Instructor | Expert | ODN | Fogbank | Trainee, Wind, System Faults | 0 | |
-| S11 | Dead Stick | Challenging | HLV | Calm | Engine Out, Icy Runway | 2 | |
-| S12 | Jammed Wheels | Expert | ODN | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
-| S13 | Holding Over Saltmere | Legendary | SLT | Tempest | Fuel, Timer | 2 | |
-| S14 | Glacier Checkride | Legendary | GLC | Calm | Wind (reversed), Icy Runway, Trainee, Radio Silence | 2 | |
+| S00 | First Flight | Routine | R00 | Calm | — | 0 | Tutorial: traffic only. |
+| S01 | Rough Air | Routine | R01 | Turbulent | — | 0 | |
+| S02 | Coastal Approach | Routine | R02 | Calm | — | 1 | |
+| S03 | Fuel Watch | Routine | R01 | Calm | Fuel | 2 | |
+| S04 | Training Flight | Routine | R02 | Calm | Trainee | 1 | |
+| S05 | Mountain Gusts | Challenging | R03 | Brisk | Wind, Late Clearance | 1 | |
+| S06 | Warning Lights | Challenging | R04 | Brisk | System Faults | 2 | |
+| S07 | Running on Fumes | Challenging | R03 | Calm | Fuel | 2 | |
+| S08 | Black Ice | Challenging | R05 | Calm | Icy Runway | 2 | |
+| S09 | Leaking Tank | Expert | R06 | Squall | Fuel Leak, Timer, Radio Silence | 1 | |
+| S10 | Ridge Instructor | Expert | R07 | Fogbank | Trainee, Wind, System Faults | 0 | |
+| S11 | Dead Stick | Challenging | R03 | Calm | Engine Out, Icy Runway | 2 | |
+| S12 | Jammed Wheels | Expert | R07 | Turbulent | Stuck Gear, System Faults (F1, F4, F6 only) | 1 | +1 traffic on segment 3. |
+| S13 | Holding Over Saltmere | Legendary | R08 | Tempest | Fuel, Timer | 2 | |
+| S14 | Glacier Checkride | Legendary | R09 | Calm | Wind (reversed), Icy Runway, Trainee, Radio Silence | 2 | |
 
 Every module, route and profile is used by at least one scenario, as is extra traffic (data tests
 check this). Abilities are dealt

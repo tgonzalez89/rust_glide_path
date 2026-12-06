@@ -73,12 +73,30 @@ impl GlidePath {
                     ..
                 }
             );
-        if stalled
+        let may_end_round = (stalled
             && matches!(
                 action,
                 Action::DeclineAbility | Action::UseAbility(_) | Action::ExchangeDie { .. }
-            )
-        {
+            ))
+            || matches!(
+                (&self.phase, action),
+                (
+                    Phase::Placement { .. },
+                    Action::UseAbility(
+                        AbilityUse::Anticipation { .. } | AbilityUse::Adaptation { .. }
+                    )
+                ) | (
+                    Phase::Window {
+                        window: Window::WorkingTogether {
+                            resume: Resume::Placement { .. },
+                            ..
+                        },
+                        ..
+                    },
+                    Action::ExchangeDie { .. }
+                )
+            );
+        if may_end_round {
             return self.core.modules.radio_silence
                 && self
                     .core

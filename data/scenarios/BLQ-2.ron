@@ -1,0 +1,9 @@
+// Source: approach_1_21.png header.
+ScenarioDef(
+  id: "BLQ-2",
+  name: "BLQ (Guglielmo Marconi)",
+  tier: Routine,
+  route: "BLQ-2",
+  profile: "Calm",
+  modules: [FuelLeak],
+)

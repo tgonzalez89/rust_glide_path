@@ -1,0 +1,10 @@
+// Source: approach_1_05.png header.
+ScenarioDef(
+  id: "KUL-2",
+  name: "KUL (Kuala Lumpur)",
+  tier: Legendary,
+  route: "KUL-2",
+  profile: "Brisk",
+  modules: [Fuel, Timer],
+  abilities: 2,
+)

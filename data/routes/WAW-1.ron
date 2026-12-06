@@ -1,0 +1,12 @@
+// Source: approach_3_07.png. Spaces are start first.
+RouteDef(
+  id: "WAW-1",
+  name: "WAW (Warsaw)",
+  segments: [
+    (traffic_dice: 3, heading: Some([1, 2])),
+    (traffic: 1, heading: Some([-2, -1]), events: [Fault]),
+    (traffic: 1, heading: Some([1]), events: [Fault]),
+    (traffic: 1, events: [Fault]),
+    (traffic: 1),
+  ],
+)

@@ -1,0 +1,10 @@
+ScenarioDef(
+  id: "S12",
+  name: "Jammed Wheels",
+  tier: Expert,
+  route: "R07",
+  profile: "Turbulent",
+  modules: [StuckGear, SystemFaults],
+  abilities: 1,
+  extra_traffic: [(segment: 3, count: 1)],
+)

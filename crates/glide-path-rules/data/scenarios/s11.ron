@@ -1,9 +1,0 @@
-ScenarioDef(
-  id: "S11",
-  name: "Dead Stick",
-  tier: Challenging,
-  route: "HLV",
-  profile: "Calm",
-  modules: [EngineOut, IcyRunway],
-  abilities: 2,
-)

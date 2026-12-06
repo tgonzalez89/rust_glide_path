@@ -1,0 +1,10 @@
+// Source: approach_1_09.png header.
+ScenarioDef(
+  id: "LGA-2",
+  name: "LGA (LaGuardia)",
+  tier: Challenging,
+  route: "LGA-2",
+  profile: "Calm",
+  modules: [IcyRunway],
+  abilities: 2,
+)

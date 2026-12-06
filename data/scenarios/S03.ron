@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S03",
+  name: "Fuel Watch",
+  tier: Routine,
+  route: "R01",
+  profile: "Calm",
+  modules: [Fuel],
+  abilities: 2,
+)

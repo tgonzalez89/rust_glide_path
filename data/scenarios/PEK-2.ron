@@ -1,0 +1,9 @@
+// Source: approach_3_04.png header.
+ScenarioDef(
+  id: "PEK-2",
+  name: "PEK (Beijing Capital)",
+  tier: Routine,
+  route: "PEK-2",
+  profile: "Fogbank",
+  abilities: 1,
+)

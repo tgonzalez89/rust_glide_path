@@ -1,9 +1,10 @@
-//! Routes, descent profiles and scenarios as data (RON files embedded in the crate).
+//! Routes, descent profiles and scenarios loaded from external RON files.
 //!
 //! Definitions are checked when the [`Catalogue`] is built, and resolved into a playable
 //! [`Scenario`] on demand.
 
 mod defs;
+mod load;
 #[cfg(test)]
 mod tests;
 mod validate;
@@ -77,9 +78,27 @@ pub enum DataError {
     #[error("{file}: {message}")]
     Parse {
         /// The file.
-        file: &'static str,
+        file: String,
         /// What went wrong.
         message: String,
+    },
+    /// A data file or directory could not be read.
+    #[error("{path}: {message}")]
+    Io {
+        /// The file or directory.
+        path: String,
+        /// What went wrong.
+        message: String,
+    },
+    /// The data format is not supported.
+    #[error("{path}: data version {version} is not supported (expected {supported})")]
+    Version {
+        /// The metadata file.
+        path: String,
+        /// The version in the file.
+        version: u32,
+        /// The supported version.
+        supported: u32,
     },
     /// Two definitions of one kind share an id.
     #[error("two {kind}s are called {id}")]
@@ -120,130 +139,6 @@ pub enum DataError {
     NoSuchScenario(String),
 }
 
-/// The bundled data files, by kind.
-const ROUTES: &[(&str, &str)] = &[
-    ("routes/rvk.ron", include_str!("../../data/routes/rvk.ron")),
-    ("routes/mrb.ron", include_str!("../../data/routes/mrb.ron")),
-    ("routes/hlv.ron", include_str!("../../data/routes/hlv.ron")),
-    ("routes/pnt.ron", include_str!("../../data/routes/pnt.ron")),
-    ("routes/krs.ron", include_str!("../../data/routes/krs.ron")),
-    ("routes/odn.ron", include_str!("../../data/routes/odn.ron")),
-    ("routes/slt.ron", include_str!("../../data/routes/slt.ron")),
-    ("routes/glc.ron", include_str!("../../data/routes/glc.ron")),
-    ("routes/tvl.ron", include_str!("../../data/routes/tvl.ron")),
-    ("routes/yul.ron", include_str!("../../data/routes/yul.ron")),
-];
-const PROFILES: &[(&str, &str)] = &[
-    (
-        "profiles/calm.ron",
-        include_str!("../../data/profiles/calm.ron"),
-    ),
-    (
-        "profiles/brisk.ron",
-        include_str!("../../data/profiles/brisk.ron"),
-    ),
-    (
-        "profiles/squall.ron",
-        include_str!("../../data/profiles/squall.ron"),
-    ),
-    (
-        "profiles/fogbank.ron",
-        include_str!("../../data/profiles/fogbank.ron"),
-    ),
-    (
-        "profiles/tempest.ron",
-        include_str!("../../data/profiles/tempest.ron"),
-    ),
-    (
-        "profiles/turbulent.ron",
-        include_str!("../../data/profiles/turbulent.ron"),
-    ),
-];
-const SCENARIOS: &[(&str, &str)] = &[
-    (
-        "scenarios/s00.ron",
-        include_str!("../../data/scenarios/s00.ron"),
-    ),
-    (
-        "scenarios/s01.ron",
-        include_str!("../../data/scenarios/s01.ron"),
-    ),
-    (
-        "scenarios/s02.ron",
-        include_str!("../../data/scenarios/s02.ron"),
-    ),
-    (
-        "scenarios/s03.ron",
-        include_str!("../../data/scenarios/s03.ron"),
-    ),
-    (
-        "scenarios/s04.ron",
-        include_str!("../../data/scenarios/s04.ron"),
-    ),
-    (
-        "scenarios/s05.ron",
-        include_str!("../../data/scenarios/s05.ron"),
-    ),
-    (
-        "scenarios/s06.ron",
-        include_str!("../../data/scenarios/s06.ron"),
-    ),
-    (
-        "scenarios/s07.ron",
-        include_str!("../../data/scenarios/s07.ron"),
-    ),
-    (
-        "scenarios/s08.ron",
-        include_str!("../../data/scenarios/s08.ron"),
-    ),
-    (
-        "scenarios/s09.ron",
-        include_str!("../../data/scenarios/s09.ron"),
-    ),
-    (
-        "scenarios/s10.ron",
-        include_str!("../../data/scenarios/s10.ron"),
-    ),
-    (
-        "scenarios/s11.ron",
-        include_str!("../../data/scenarios/s11.ron"),
-    ),
-    (
-        "scenarios/s12.ron",
-        include_str!("../../data/scenarios/s12.ron"),
-    ),
-    (
-        "scenarios/s13.ron",
-        include_str!("../../data/scenarios/s13.ron"),
-    ),
-    (
-        "scenarios/s14.ron",
-        include_str!("../../data/scenarios/s14.ron"),
-    ),
-];
-
-// Each artwork has one route and one scenario with the same source-sheet identifier.
-macro_rules! artwork_catalogue {
-    ($($id:literal),+ $(,)?) => {
-        const ART_ROUTES: &[(&str, &str)] = &[
-            $((concat!("routes/art_", $id, ".ron"),
-               include_str!(concat!("../../data/routes/art_", $id, ".ron")))),+
-        ];
-        const ART_SCENARIOS: &[(&str, &str)] = &[
-            $((concat!("scenarios/art_", $id, ".ron"),
-               include_str!(concat!("../../data/scenarios/art_", $id, ".ron")))),+
-        ];
-    };
-}
-
-artwork_catalogue!(
-    "1_01", "1_02", "1_03", "1_04", "1_05", "1_06", "1_07", "1_08", "1_09", "1_10", "1_11", "1_12",
-    "1_13", "1_14", "1_15", "1_16", "1_17", "1_18", "1_19", "1_20", "1_21", "2_01", "2_02", "2_03",
-    "2_04", "2_05", "2_06", "2_07", "2_08", "2_09", "2_10", "2_11", "2_12", "2_13", "2_14", "2_15",
-    "2_16", "2_17", "2_18", "2_19", "2_20", "3_01", "3_02", "3_03", "3_04", "3_05", "3_06", "3_07",
-    "3_08", "3_09", "3_10", "3_11", "3_12", "3_13", "3_14",
-);
-
 /// Every route, profile and scenario, checked.
 #[derive(Debug, Clone)]
 pub struct Catalogue {
@@ -251,22 +146,10 @@ pub struct Catalogue {
     profiles: Vec<ProfileDef>,
     scenarios: Vec<ScenarioDef>,
     tuning: Tuning,
+    overrides: Vec<String>,
 }
 
 impl Catalogue {
-    /// The data bundled with the game.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if a file does not parse or a definition is invalid.
-    pub fn bundled() -> Result<Self, DataError> {
-        let mut routes = parse(ROUTES)?;
-        routes.extend(parse(ART_ROUTES)?);
-        let mut scenarios = parse(SCENARIOS)?;
-        scenarios.extend(parse(ART_SCENARIOS)?);
-        Self::new(routes, parse(PROFILES)?, scenarios)
-    }
-
     /// A catalogue of these definitions, checked against the default [`Tuning`].
     ///
     /// # Errors
@@ -282,9 +165,16 @@ impl Catalogue {
             profiles,
             scenarios,
             tuning: Tuning::default(),
+            overrides: Vec::new(),
         };
         catalogue.check()?;
         Ok(catalogue)
+    }
+
+    /// Definitions replaced by the custom data layer.
+    #[must_use]
+    pub fn overrides(&self) -> &[String] {
+        &self.overrides
     }
 
     /// The scenarios, in file order.
@@ -375,18 +265,4 @@ impl Catalogue {
     fn profile(&self, id: &str) -> Option<&ProfileDef> {
         self.profiles.iter().find(|p| p.id == id)
     }
-}
-
-fn parse<T: for<'de> Deserialize<'de>>(
-    files: &[(&'static str, &str)],
-) -> Result<Vec<T>, DataError> {
-    files
-        .iter()
-        .map(|(file, text)| {
-            ron::from_str(text).map_err(|e| DataError::Parse {
-                file,
-                message: e.to_string(),
-            })
-        })
-        .collect()
 }

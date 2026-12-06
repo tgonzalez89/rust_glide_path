@@ -61,6 +61,8 @@ pub(crate) enum Field {
     SecondAbility,
     /// Pause before computer moves.
     AiSpeed,
+    /// Graphical artwork selection.
+    Skin,
     /// What happens when the other pilot leaves.
     Leave,
     /// Whether hosted games allow takebacks.
@@ -128,7 +130,7 @@ pub(crate) struct Briefing {
 /// Everything the menus edit (always valid).
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
-    /// The bundled data, or why it failed to load.
+    /// The loaded data, or why it failed to load.
     catalogue: Result<Catalogue, String>,
     /// The scenarios that can be played.
     scenarios: Vec<ScenarioInfo>,
@@ -151,9 +153,18 @@ pub(crate) struct Settings {
     name: String,
 }
 
+#[cfg(test)]
 impl Default for Settings {
     fn default() -> Self {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string());
+        Self::from_catalogue(
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string()),
+        )
+    }
+}
+
+impl Settings {
+    fn from_catalogue(catalogue: Result<Catalogue, String>) -> Self {
         let scenarios = catalogue.as_ref().map_or_else(
             |_| Vec::new(),
             |c| {
@@ -326,7 +337,8 @@ impl Settings {
 }
 
 /// The menu definition: settings plus what the after-game screen should say.
-#[derive(Debug, Default)]
+#[derive(Debug)]
+#[cfg_attr(test, derive(Default))]
 pub(crate) struct GpMenu {
     /// The current settings.
     pub(crate) settings: Settings,
@@ -334,12 +346,44 @@ pub(crate) struct GpMenu {
     last_result: String,
     /// Saved games.
     saves: SaveList,
+    skin_choices: Option<(Vec<String>, usize)>,
 }
 
 impl GpMenu {
     /// The menu, on the main screen.
+    #[cfg(test)]
     pub(crate) fn new_menu() -> Menu<Self> {
         Menu::new(Self::default(), Screen::Main)
+    }
+
+    pub(crate) fn with_catalogue(catalogue: Catalogue) -> Menu<Self> {
+        Menu::new(
+            Self {
+                settings: Settings::from_catalogue(Ok(catalogue)),
+                last_game: None,
+                last_result: String::new(),
+                saves: SaveList::default(),
+                skin_choices: None,
+            },
+            Screen::Main,
+        )
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn set_skins(&mut self, names: &[String], selected: Option<&str>) {
+        let selected = selected
+            .and_then(|name| names.iter().position(|candidate| candidate == name))
+            .map_or(0, |index| index + 1);
+        self.skin_choices = Some((names.to_vec(), selected));
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn selected_skin(&self) -> Option<&str> {
+        let (names, selected) = self.skin_choices.as_ref()?;
+        selected
+            .checked_sub(1)
+            .and_then(|index| names.get(index))
+            .map(String::as_str)
     }
 
     /// Read the list of saved games again.
@@ -610,15 +654,22 @@ impl MenuSpec for GpMenu {
                 ),
                 MenuItem::new("Back", ItemKind::Back),
             ],
-            Screen::Options => vec![
-                Self::choice(
+            Screen::Options => {
+                let mut items = vec![Self::choice(
                     "Computer speed",
                     Field::AiSpeed,
                     AI_SPEEDS.iter().map(|(_, l)| (*l).to_owned()).collect(),
                     s.ai_speed,
-                ),
-                MenuItem::new("Back", ItemKind::Back),
-            ],
+                )];
+                if let Some((names, selected)) = &self.skin_choices {
+                    let options = std::iter::once("None (code-drawn)".to_owned())
+                        .chain(names.iter().cloned())
+                        .collect();
+                    items.push(Self::choice("Skin", Field::Skin, options, *selected));
+                }
+                items.push(MenuItem::new("Back", ItemKind::Back));
+                items
+            }
             Screen::AfterGame => {
                 let mut items = Vec::new();
                 if let Some(kind) = self.last_game {
@@ -657,6 +708,13 @@ impl MenuSpec for GpMenu {
                 };
             }
             Field::AiSpeed if option < AI_SPEEDS.len() => s.ai_speed = option,
+            Field::Skin => {
+                if let Some((names, selected)) = &mut self.skin_choices
+                    && option <= names.len()
+                {
+                    *selected = option;
+                }
+            }
             Field::Leave if option < LeavePolicy::ALL.len() => s.leave = option,
             Field::Takebacks if option < 2 => s.takebacks = option == 1,
             _ => {}
@@ -718,6 +776,35 @@ mod tests {
     }
 
     #[test]
+    fn injected_catalogue_is_used_for_the_menu_and_launch() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let route =
+            ron::from_str(r#"RouteDef(id: "CUSTOM-R", name: "Custom route", segments: [(), ()])"#)?;
+        let profile = ron::from_str(
+            r#"ProfileDef(id: "CUSTOM-P", name: "Custom profile", steps: [(altitude: 1000, first: Captain), (altitude: 0, first: FirstOfficer)])"#,
+        )?;
+        let scenario = ron::from_str(
+            r#"ScenarioDef(id: "CUSTOM-S", name: "Custom scenario", tier: Expert, route: "CUSTOM-R", profile: "CUSTOM-P")"#,
+        )?;
+        let menu =
+            GpMenu::with_catalogue(Catalogue::new(vec![route], vec![profile], vec![scenario])?);
+        assert_eq!(
+            menu.spec()
+                .settings
+                .scenarios
+                .first()
+                .map(|info| info.id.as_str()),
+            Some("CUSTOM-S")
+        );
+        let Launch::Local { scenario, .. } = menu.spec().settings.launch(GameKind::Local)? else {
+            return Err("expected a local game".into());
+        };
+        assert_eq!(scenario.route.id, "CUSTOM-R");
+        assert_eq!(scenario.descent.id, "CUSTOM-P");
+        Ok(())
+    }
+
+    #[test]
     fn pilots_reach_the_launch() -> Result<(), String> {
         let mut menu = GpMenu::new_menu();
         menu.handle(MenuInput::Activate(LOCAL));
@@ -770,7 +857,7 @@ mod tests {
         let mut settings = GpMenu::new_menu().spec().settings.clone();
         let briefing = settings.briefing().ok_or("no briefing")?;
         assert_eq!(briefing.info.id, "S00");
-        assert_eq!(briefing.route, Some(("Yulmere Field".to_owned(), 7)));
+        assert_eq!(briefing.route, Some(("R00 (Yulmere Field)".to_owned(), 7)));
         assert!(
             briefing
                 .descent

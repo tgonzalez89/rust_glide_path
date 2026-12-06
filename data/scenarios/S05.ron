@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S05",
+  name: "Mountain Gusts",
+  tier: Challenging,
+  route: "R03",
+  profile: "Brisk",
+  modules: [Wind, LateClearance],
+  abilities: 1,
+)

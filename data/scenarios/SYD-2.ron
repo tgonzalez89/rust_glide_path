@@ -1,0 +1,10 @@
+// Source: approach_3_10.png header.
+ScenarioDef(
+  id: "SYD-2",
+  name: "SYD (Kingsford Smith)",
+  tier: Routine,
+  route: "SYD-2",
+  profile: "Calm",
+  modules: [SystemFaults],
+  abilities: 1,
+)

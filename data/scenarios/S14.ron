@@ -1,0 +1,10 @@
+ScenarioDef(
+  id: "S14",
+  name: "Glacier Checkride",
+  tier: Legendary,
+  route: "R09",
+  profile: "Calm",
+  modules: [Wind, IcyRunway, Trainee, RadioSilence],
+  wind_reverse: true,
+  abilities: 2,
+)

@@ -1,0 +1,10 @@
+// Source: approach_2_09.png header.
+ScenarioDef(
+  id: "KEF-1",
+  name: "KEF (Keflavík)",
+  tier: Legendary,
+  route: "KEF-1",
+  profile: "Brisk",
+  modules: [Wind, IcyRunway],
+  abilities: 2,
+)

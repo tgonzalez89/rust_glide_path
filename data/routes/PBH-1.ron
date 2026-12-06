@@ -1,0 +1,13 @@
+// Source: approach_2_05.png. Spaces are start first.
+RouteDef(
+  id: "PBH-1",
+  name: "PBH (Paro)",
+  segments: [
+    (traffic: 1, traffic_dice: 3),
+    (),
+    (traffic: 1, traffic_dice: 1, heading: Some([-2, -1])),
+    (traffic: 1, traffic_dice: 1, heading: Some([-2, -1])),
+    (traffic: 1, traffic_dice: 1, heading: Some([2])),
+    (traffic: 1),
+  ],
+)

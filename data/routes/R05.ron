@@ -1,0 +1,14 @@
+// R05 - Tarnvale Field. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R05",
+  name: "R05 (Tarnvale Field)",
+  segments: [
+    (),
+    (traffic: 1),
+    (),
+    (traffic: 1),
+    (),
+    (traffic: 1),
+    (traffic: 1),
+  ],
+)

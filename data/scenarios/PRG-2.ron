@@ -1,0 +1,10 @@
+// Source: approach_2_14.png header.
+ScenarioDef(
+  id: "PRG-2",
+  name: "PRG (Václav Havel)",
+  tier: Routine,
+  route: "PRG-2",
+  profile: "Calm",
+  modules: [Fuel],
+  abilities: 2,
+)

@@ -1,0 +1,15 @@
+// R02 - Marbella Coast. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R02",
+  name: "R02 (Marbella Coast)",
+  segments: [
+    (traffic_dice: 1),
+    (traffic: 1),
+    (),
+    (traffic: 2),
+    (traffic: 1, traffic_dice: 1),
+    (),
+    (traffic: 2),
+    (traffic: 1),
+  ],
+)

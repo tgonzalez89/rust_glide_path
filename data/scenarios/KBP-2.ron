@@ -1,0 +1,10 @@
+// Source: approach_3_02.png header.
+ScenarioDef(
+  id: "KBP-2",
+  name: "KBP (Boryspil)",
+  tier: Challenging,
+  route: "KBP-2",
+  profile: "Calm",
+  modules: [RadioSilence],
+  abilities: 2,
+)

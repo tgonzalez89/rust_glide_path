@@ -1,9 +1,0 @@
-// Source: approach_3_12.png header.
-ScenarioDef(
-  id: "ART-S3-12",
-  name: "Princess Juliana (SXM, 3-12)",
-  tier: Challenging,
-  route: "ART-R3-12",
-  profile: "Turbulent",
-  modules: [LateClearance, Trainee],
-)

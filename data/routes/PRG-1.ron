@@ -1,0 +1,15 @@
+// Source: approach_2_13.png. Spaces are start first.
+RouteDef(
+  id: "PRG-1",
+  name: "PRG (Václav Havel)",
+  segments: [
+    (),
+    (),
+    (traffic: 1),
+    (traffic: 3, traffic_dice: 1),
+    (),
+    (traffic: 3, traffic_dice: 1),
+    (traffic: 2),
+    (traffic: 3),
+  ],
+)

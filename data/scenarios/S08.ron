@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S08",
+  name: "Black Ice",
+  tier: Challenging,
+  route: "R05",
+  profile: "Calm",
+  modules: [IcyRunway],
+  abilities: 2,
+)

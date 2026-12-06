@@ -106,7 +106,8 @@ fn main() -> Result<(), String> {
         ),
         other => return Err(format!("unknown group {other}: use icy, fuel or default")),
     };
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     let scenarios = ids
         .iter()
         .map(|id| catalogue.scenario(id).map_err(|e| e.to_string()))

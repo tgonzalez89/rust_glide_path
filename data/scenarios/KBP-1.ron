@@ -1,0 +1,10 @@
+// Source: approach_3_01.png header.
+ScenarioDef(
+  id: "KBP-1",
+  name: "KBP (Boryspil)",
+  tier: Legendary,
+  route: "KBP-1",
+  profile: "Brisk",
+  modules: [SystemFaults, RadioSilence],
+  abilities: 2,
+)

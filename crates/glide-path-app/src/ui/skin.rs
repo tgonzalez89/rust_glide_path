@@ -1,147 +1,227 @@
 //! Skins: hand-drawn art in place of the code-drawn look, one piece at a time.
 //!
-//! `assets/skin/skin.ron` lists images for art keys (a die face, a route tile, a board's plate)
-//! and, for hand-drawn plates, the anchors on them. Anything the skin does not name stays
-//! code-drawn. A plate's anchors replace the code layout of its board only when they cover
-//! every anchor the code layout has for the data at hand; otherwise the board falls back to
-//! the code layout (and the tests name the missing anchors). Sliding track plates must also
-//! match the code geometry so the spaces stay aligned with the frame.
+//! The conventional asset tree supplies images; `skin.ron` supplies board geometry.
+//! Illustrated control and module boards use validated geometry from their own image layer.
+//! Other plates are used only when their anchors cover the current code layout; sliding track
+//! plates must also match its geometry so the spaces stay aligned with the frame.
 //!
-//! ```ron
-//! Skin(
-//!     art: [
-//!         (key: Die(Captain, 4), file: "pieces/die_cpt_4.png", label: false),
-//!         (key: Plate(Instruments), file: "boards/instruments.png"),
-//!     ],
-//!     plates: [
-//!         (board: Instruments, width: 424, height: 156, anchors: [
-//!             (TiltDial, (304, 8, 112, 112)),
-//!         ]),
-//!     ],
-//! )
-//! ```
+//! See `docs/gui.md` for the supported asset paths.
 
 use std::path::Path;
 
 use glide_path_rules::{CockpitView, Descent, Panel, Route};
 use serde::Deserialize;
 
-use super::art::{Anchor, ArtKey, Board};
-use super::layout::{BoardLayout, CodeLayout, Layout, Rect, Row};
+use crate::SKIN_VERSION;
 
-/// The skin file, under the assets folder.
-pub(crate) const SKIN_FILE: &str = "skin/skin.ron";
+mod geometry;
+mod track;
+pub(crate) use geometry::PlateDef;
+#[cfg(feature = "bevy")]
+pub(crate) use geometry::illustrated as is_illustrated_board;
+pub(crate) use track::TrackImage;
+
+#[cfg(test)]
+pub(crate) const TINY_TRACK_SKIN: &str = r"Skin(version: 5, track_layouts: [
+    (kind: Approach, width: 1, top: 0, pitch: 0.5, bottom: 0,
+     space: (0, 0, 1, 0.5), traffic: Some((0, 0, 1, 0.5)), token_size: Some(0.1)),
+    (kind: Altitude, width: 1, top: 0, pitch: 0.14285714, bottom: 0,
+     space: (0, 0, 1, 0.14), retry: Some((0, 0, 0.1, 0.1))),
+])";
+
+use super::art::{ArtKey, Board};
+use super::asset_paths::{self, IdKind};
+use super::layout::{BoardLayout, CodeLayout, Layout, Row};
+
+/// The metadata file in each skin folder.
+pub(crate) const SKIN_FILE: &str = "skin.ron";
+#[cfg(test)]
+pub(crate) fn fixture_skin() -> Result<Skin, String> {
+    let mut skin = Skin::parse(include_str!("../../tests/fixtures/board-geometry.ron"))?;
+    for key in ArtKey::all() {
+        let included = matches!(
+            key,
+            ArtKey::Plate(
+                Board::Main
+                    | Board::Fuel
+                    | Board::Trainee
+                    | Board::Icy
+                    | Board::Faults
+                    | Board::Wind
+            ) | ArtKey::Die(..)
+                | ArtKey::TrafficFace(2..=5)
+                | ArtKey::TraineeToken(_)
+                | ArtKey::Fault(_)
+                | ArtKey::Ability(_)
+                | ArtKey::Traffic
+                | ArtKey::Penguin
+                | ArtKey::Retry
+                | ArtKey::Focus
+                | ArtKey::Blocker
+                | ArtKey::FuelLeakMarker
+                | ArtKey::FuelMarker
+                | ArtKey::BrakeMarker
+                | ArtKey::DragMarker(_)
+                | ArtKey::Switch
+                | ArtKey::Axis
+                | ArtKey::WindPlane
+        );
+        if included && let Some((file, label)) = asset_paths::fixed(key) {
+            skin.art.push(ArtDef { key, file, label });
+        }
+    }
+    let catalogue = glide_path_rules::Catalogue::load_official(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../data"
+    ))
+    .map_err(|error| error.to_string())?;
+    for info in catalogue.scenarios() {
+        if !is_fictional_scenario(&info.id) {
+            let scenario = catalogue
+                .scenario(&info.id)
+                .map_err(|error| error.to_string())?;
+            skin.add_id(IdKind::Approach, scenario.route.id, String::new());
+            skin.add_id(IdKind::Scenario, scenario.id, String::new());
+        }
+    }
+    Ok(skin)
+}
+
+#[cfg(test)]
+pub(crate) fn is_fictional_scenario(id: &str) -> bool {
+    id.len() == 3 && id.starts_with('S') && id[1..].bytes().all(|byte| byte.is_ascii_digit())
+}
 
 /// An image for an art key.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArtDef {
     pub(crate) key: ArtKey,
     /// The PNG, relative to the skin folder.
     pub(crate) file: String,
     /// Whether the element's text still shows on the image (a die face with pips does not
     /// need its number; a slot's allowed values do).
-    #[serde(default = "shows_label")]
     pub(crate) label: bool,
-}
-
-const fn shows_label() -> bool {
-    true
-}
-
-/// A hand-drawn plate's size and anchors, in board pixels (the image may be larger; it is
-/// scaled to the plate).
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-pub(crate) struct PlateDef {
-    pub(crate) board: Board,
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    pub(crate) anchors: Vec<(Anchor, (f32, f32, f32, f32))>,
-}
-
-impl PlateDef {
-    fn layout(&self) -> BoardLayout {
-        let anchors: Vec<(Anchor, Rect)> = self
-            .anchors
-            .iter()
-            .map(|(anchor, (x, y, w, h))| (*anchor, Rect::new(*x, *y, *w, *h)))
-            .collect();
-        BoardLayout::plate(self.board, self.width, self.height, &anchors)
-    }
 }
 
 /// The skin: which art is hand-drawn, and the anchors of hand-drawn plates.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct Skin {
-    #[serde(default)]
+    pub(crate) version: u32,
+    #[serde(skip)]
     pub(crate) art: Vec<ArtDef>,
+    #[serde(skip)]
+    pub(crate) ids: Vec<(IdKind, String)>,
+    #[serde(skip)]
+    invalid_boards: Vec<ArtKey>,
     #[serde(default)]
     pub(crate) plates: Vec<PlateDef>,
+    #[serde(default)]
+    track_layouts: Vec<track::TrackDef>,
+    #[serde(skip)]
+    pub(crate) track_images: Vec<(ArtKey, TrackImage)>,
+    #[serde(skip)]
+    pub(crate) headers: Vec<(ArtKey, f32)>,
+    #[serde(skip)]
+    pub(crate) board_candidates: Vec<(String, ArtKey, PlateDef)>,
+    #[serde(skip)]
+    pub(crate) track_sources: Vec<(ArtKey, String)>,
 }
 
 impl Skin {
     /// Read and check a skin; `Err` says what is wrong.
+    #[cfg(test)]
     pub(crate) fn parse(text: &str) -> Result<Self, String> {
-        let skin: Self = ron::from_str(text).map_err(|e| format!("{SKIN_FILE}: {e}"))?;
+        let skin = Self::parse_raw(text)?;
         skin.check()?;
         Ok(skin)
     }
 
-    /// The skin in `assets` (empty if there is no skin file), with every file it names
-    /// checked.
-    pub(crate) fn load(assets: &Path) -> Result<Self, String> {
-        let path = assets.join(SKIN_FILE);
-        let Ok(text) = std::fs::read_to_string(&path) else {
-            return Ok(Self::default());
-        };
-        let skin = Self::parse(&text)?;
-        for art in &skin.art {
-            if !assets.join("skin").join(&art.file).is_file() {
-                return Err(format!("{SKIN_FILE}: {:?}: no file {}", art.key, art.file));
-            }
+    fn parse_raw(text: &str) -> Result<Self, String> {
+        #[derive(Deserialize)]
+        #[serde(rename = "Skin")]
+        struct Version {
+            version: u32,
         }
+
+        let version: Version = ron::from_str(text).map_err(|e| format!("{SKIN_FILE}: {e}"))?;
+        if version.version != SKIN_VERSION {
+            return Err(format!(
+                "{SKIN_FILE}: unsupported skin version {}; expected {SKIN_VERSION}; use a compatible skin",
+                version.version
+            ));
+        }
+        ron::from_str(text).map_err(|e| format!("{SKIN_FILE}: {e}"))
+    }
+
+    /// Read one skin, returning `None` when it has no manifest.
+    pub(crate) fn read(assets: &Path, name: &str) -> Result<Option<(Self, Vec<String>)>, String> {
+        let path = assets.join(name).join(SKIN_FILE);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+        };
+        Self::parse_raw(&text)
+            .map(|skin| {
+                let (mut skin, mut diagnostics) = skin.valid_assets();
+                let folder = assets.join(name);
+                for key in ArtKey::all() {
+                    if let Some((file, label)) = asset_paths::fixed(key) {
+                        if let ArtKey::Plate(board) = key
+                            && geometry::illustrated(board)
+                            && !skin.plates.iter().any(|plate| plate.board == board)
+                        {
+                            if !skin.invalid_boards.contains(&key) {
+                                match std::fs::metadata(folder.join(&file)) {
+                                    Ok(_) => diagnostics
+                                        .push(format!("{board:?}: {file} requires board geometry")),
+                                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                                    Err(error) => {
+                                        diagnostics.push(format!("cannot inspect {file}: {error}"));
+                                    }
+                                }
+                            }
+                            continue;
+                        }
+                        if !skin.invalid_boards.contains(&key) {
+                            skin.art.push(ArtDef { key, file, label });
+                        }
+                    }
+                }
+                skin.discover_ids(&folder, &mut diagnostics);
+                let diagnostics = diagnostics
+                    .into_iter()
+                    .map(|error| format!("{}: {error}", path.display()))
+                    .collect();
+                Some((skin, diagnostics))
+            })
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load(assets: &Path) -> Result<Self, String> {
+        let mut skin = Self::read(assets, "default")?.map_or_else(Self::default, |(skin, _)| skin);
+        skin.art.retain(|art| {
+            let file = assets.join("default").join(&art.file);
+            file.is_file()
+        });
+        skin.retain_available_plates();
         Ok(skin)
     }
 
-    /// The skin among `files` (paths relative to the skin folder, with their contents), as
-    /// built into the binary; empty if there is no `skin.ron`.
-    #[cfg_attr(
-        not(any(feature = "embed-assets", test)),
-        expect(
-            dead_code,
-            reason = "only a binary with the skin built in reads it this way"
-        )
-    )]
-    pub(crate) fn from_files(files: &[(&str, &[u8])]) -> Result<Self, String> {
-        let Some((_, text)) = files.iter().find(|(name, _)| *name == "skin.ron") else {
-            return Ok(Self::default());
-        };
-        let text = std::str::from_utf8(text).map_err(|e| format!("{SKIN_FILE}: {e}"))?;
-        let skin = Self::parse(text)?;
-        for art in &skin.art {
-            if !files.iter().any(|(name, _)| *name == art.file) {
-                return Err(format!("{SKIN_FILE}: {:?}: no file {}", art.key, art.file));
-            }
-        }
-        Ok(skin)
+    #[cfg(test)]
+    pub(crate) fn retain_available_plates(&mut self) {
+        self.plates.retain(|plate| {
+            self.art
+                .iter()
+                .any(|art| art.key == ArtKey::Plate(plate.board))
+        });
     }
 
     fn check(&self) -> Result<(), String> {
-        for (n, art) in self.art.iter().enumerate() {
-            if self
-                .art
-                .iter()
-                .skip(n + 1)
-                .any(|other| other.key == art.key)
-            {
-                return Err(format!("{SKIN_FILE}: {:?} is listed twice", art.key));
-            }
-            let png = Path::new(&art.file)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
-            if !png {
-                return Err(format!("{SKIN_FILE}: {} is not a PNG", art.file));
-            }
-        }
         for (n, plate) in self.plates.iter().enumerate() {
             let name = format!("{SKIN_FILE}: the {:?} plate", plate.board);
             if self
@@ -152,23 +232,203 @@ impl Skin {
             {
                 return Err(format!("{name} is listed twice"));
             }
-            if self.art(ArtKey::Plate(plate.board)).is_none() {
+            plate.check().map_err(|error| format!("{name}: {error}"))?;
+        }
+        for (index, definition) in self.track_layouts.iter().enumerate() {
+            if self
+                .track_layouts
+                .iter()
+                .skip(index + 1)
+                .any(|other| other.kind == definition.kind && other.id == definition.id)
+            {
                 return Err(format!(
-                    "{name} has no image (add Plate({:?}))",
-                    plate.board
+                    "{SKIN_FILE}: duplicate {:?} track geometry for {:?}",
+                    definition.kind, definition.id
                 ));
             }
-            let whole = Rect::new(0.0, 0.0, plate.width, plate.height);
-            for (k, (anchor, (x, y, w, h))) in plate.anchors.iter().enumerate() {
-                if plate.anchors.iter().skip(k + 1).any(|(a, _)| a == anchor) {
-                    return Err(format!("{name}: {anchor:?} is listed twice"));
-                }
-                if !Rect::new(*x, *y, *w, *h).inside(&whole) {
-                    return Err(format!("{name}: {anchor:?} lies outside the plate"));
+            if let Some(id) = &definition.id {
+                asset_paths::id_filename(id)?;
+            }
+            definition.check()?;
+        }
+        Ok(())
+    }
+
+    /// Validate each supplied image and its plate together so other assets remain usable.
+    fn valid_assets(self) -> (Self, Vec<String>) {
+        let mut valid = Self {
+            version: self.version,
+            track_layouts: self.track_layouts.clone(),
+            ..Self::default()
+        };
+        let mut diagnostics = Vec::new();
+        for plate in &self.plates {
+            if valid.invalid_boards.contains(&ArtKey::Plate(plate.board)) {
+                continue;
+            }
+            let plates = self
+                .plates
+                .iter()
+                .filter(|p| p.board == plate.board)
+                .cloned()
+                .collect();
+            let candidate = Self {
+                version: self.version,
+                plates,
+                ..Self::default()
+            };
+            match candidate.check() {
+                Ok(()) => valid.plates.extend(candidate.plates),
+                Err(error) => {
+                    valid.invalid_boards.push(ArtKey::Plate(plate.board));
+                    diagnostics.push(error);
                 }
             }
         }
-        Ok(())
+        (valid, diagnostics)
+    }
+
+    fn discover_ids(&mut self, root: &Path, diagnostics: &mut Vec<String>) {
+        for kind in IdKind::ALL {
+            let directory = root.join(kind.directory());
+            let entries = match std::fs::read_dir(&directory) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    diagnostics.push(format!("cannot list {}: {error}", directory.display()));
+                    continue;
+                }
+            };
+            let mut names = Vec::new();
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        diagnostics.push(format!("cannot list {}: {error}", directory.display()));
+                        continue;
+                    }
+                };
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    diagnostics.push(format!("invalid filename in {}", directory.display()));
+                    continue;
+                };
+                if !Path::new(name)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                {
+                    continue;
+                }
+                names.push(name.to_owned());
+            }
+            names.sort();
+            let mut found = Vec::new();
+            for name in &names {
+                if collides_case_insensitively(&names, name) {
+                    diagnostics.push(format!(
+                        "{}: case-colliding artwork filename {name:?}",
+                        directory.display()
+                    ));
+                    continue;
+                }
+                match asset_paths::filename_id(name) {
+                    Ok(id) => found.push((id, format!("{}/{name}", kind.directory()))),
+                    Err(error) => diagnostics.push(format!("{}: {error}", directory.display())),
+                }
+            }
+            found.sort();
+            for (id, file) in found {
+                self.add_id(kind, id, file);
+            }
+        }
+    }
+
+    pub(crate) fn add_id(&mut self, kind: IdKind, id: String, file: String) {
+        #[cfg(test)]
+        let geometry = track::Kind::from_id(kind)
+            .and_then(|track_kind| self.track_definition(track_kind, &id).ok())
+            .map(track::TrackDef::fixture_image);
+        let index = self.ids.len();
+        self.ids.push((kind, id));
+        self.art.push(ArtDef {
+            key: kind.key(index),
+            file,
+            label: false,
+        });
+        #[cfg(test)]
+        if let Some(geometry) = geometry {
+            self.track_images.push((kind.key(index), geometry));
+        } else if kind == IdKind::Scenario {
+            self.headers.push((kind.key(index), 35.0 / 173.0));
+        }
+    }
+
+    fn track_definition(&self, kind: track::Kind, id: &str) -> Result<&track::TrackDef, String> {
+        let select = |name: Option<&str>| {
+            self.track_layouts
+                .iter()
+                .filter(|d| d.kind == kind && d.id.as_deref() == name)
+                .collect::<Vec<_>>()
+        };
+        let specific = select(Some(id));
+        let candidates = if specific.is_empty() {
+            select(None)
+        } else {
+            specific
+        };
+        let [definition] = candidates.as_slice() else {
+            return Err(format!(
+                "{kind:?} {id:?}: missing or duplicate track geometry"
+            ));
+        };
+        definition.check()?;
+        Ok(definition)
+    }
+
+    pub(crate) fn image_geometry(
+        &self,
+        kind: IdKind,
+        id: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<Option<TrackImage>, String> {
+        let Some(kind) = track::Kind::from_id(kind) else {
+            return Ok(None);
+        };
+        self.track_definition(kind, id)?
+            .image(width, height)
+            .map(Some)
+    }
+
+    fn track_image(&self, key: ArtKey) -> Option<&TrackImage> {
+        self.track_images
+            .iter()
+            .find(|(candidate, _)| *candidate == key)
+            .map(|(_, geometry)| geometry)
+    }
+
+    pub(crate) fn id_key(&self, kind: IdKind, id: &str) -> Option<ArtKey> {
+        let index = self
+            .ids
+            .iter()
+            .rposition(|(candidate, name)| *candidate == kind && name == id)?;
+        let key = kind.key(index);
+        self.art(key).map(|_| key)
+    }
+
+    fn matching_track(
+        &self,
+        kind: IdKind,
+        id: &str,
+        compatible: impl Fn(&TrackImage) -> bool,
+    ) -> Option<ArtKey> {
+        self.ids
+            .iter()
+            .enumerate()
+            .rev()
+            .filter(|(_, (candidate, name))| *candidate == kind && name == id)
+            .map(|(index, _)| kind.key(index))
+            .find(|key| self.art(*key).is_some() && self.track_image(*key).is_some_and(&compatible))
     }
 
     /// The image for `key`, if the skin has one.
@@ -183,22 +443,136 @@ impl Skin {
             .find(|plate| plate.board == board)
             .map(PlateDef::layout)
     }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn live_diagnostics(&self, view: &CockpitView) -> Vec<String> {
+        let layout = SkinLayout(self);
+        let mut messages = Vec::new();
+        let main = layout.illustrated(Board::Main, view);
+        for board in [
+            Board::Main,
+            Board::Fuel,
+            Board::Trainee,
+            Board::Icy,
+            Board::Faults,
+            Board::Wind,
+        ] {
+            let active = match board {
+                Board::Main => true,
+                Board::Fuel => view.modules.fuel.is_some(),
+                Board::Trainee => view.modules.trainee.is_some(),
+                Board::Icy => view.modules.icy.is_some(),
+                Board::Faults => view.modules.faults.is_some(),
+                Board::Wind => view.modules.wind.is_some(),
+                _ => false,
+            };
+            if !active || (board != Board::Main && main.is_none()) {
+                continue;
+            }
+            for (name, key, plate) in self
+                .board_candidates
+                .iter()
+                .rev()
+                .filter(|(_, _, p)| p.board == board)
+            {
+                let compatible = plate.for_view(view).is_some_and(|candidate| {
+                    board != Board::Icy
+                        || main
+                            .as_ref()
+                            .is_some_and(|main| BoardLayout::icy_fits(main, &candidate))
+                });
+                if compatible {
+                    break;
+                }
+                if let Some(art) = self.art(*key) {
+                    messages.push(format!(
+                        "{name}: {} is incompatible with the current view; using fallback",
+                        art.file
+                    ));
+                }
+            }
+        }
+        for (kind, id) in [
+            (IdKind::Approach, view.route.id.as_str()),
+            (IdKind::Altitude, view.descent.id.as_str()),
+        ] {
+            for (index, _) in self
+                .ids
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, (k, name))| *k == kind && name == id)
+            {
+                let key = kind.key(index);
+                let Some(track) = self.track_image(key) else {
+                    continue;
+                };
+                let compatible = match kind {
+                    IdKind::Approach => track.supports(view.route.segments.len()),
+                    IdKind::Altitude => track.supports_profile(&view.descent),
+                    IdKind::Scenario => true,
+                };
+                if compatible {
+                    break;
+                }
+                if let (Some(art), Some((_, name))) = (
+                    self.art(key),
+                    self.track_sources
+                        .iter()
+                        .find(|(candidate, _)| *candidate == key),
+                ) {
+                    messages.push(format!(
+                        "{name}: {} ({id}) is incompatible with the current track; using fallback",
+                        art.file
+                    ));
+                }
+            }
+        }
+        messages
+    }
+}
+
+fn collides_case_insensitively(names: &[String], name: &str) -> bool {
+    let name = name.to_lowercase();
+    names
+        .iter()
+        .filter(|other| other.to_lowercase() == name)
+        .count()
+        > 1
 }
 
 #[cfg(feature = "bevy")]
-/// Where the assets are: `GLIDE_PATH_ASSETS`, else `assets` next to the program, else the
-/// crate's `assets` folder (running from a build).
-pub(crate) fn assets_root() -> std::path::PathBuf {
-    if let Some(dir) = std::env::var_os("GLIDE_PATH_ASSETS") {
-        return std::path::PathBuf::from(dir);
+/// Locate the assets root, giving explicit configuration precedence.
+pub(crate) fn assets_root(argument: Option<&Path>) -> Result<std::path::PathBuf, String> {
+    let exe =
+        std::env::current_exe().map_err(|error| format!("cannot locate executable: {error}"))?;
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot locate current directory: {error}"))?;
+    select_assets_root(argument, &exe, &cwd)
+}
+
+#[cfg(feature = "bevy")]
+fn select_assets_root(
+    argument: Option<&Path>,
+    exe: &Path,
+    cwd: &Path,
+) -> Result<std::path::PathBuf, String> {
+    if let Some(dir) = argument {
+        let dir = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            cwd.join(dir)
+        };
+        std::fs::read_dir(&dir).map_err(|error| {
+            format!(
+                "--assets-dir: cannot read assets directory {}: {error}",
+                dir.display()
+            )
+        })?;
+        return Ok(dir);
     }
-    let beside = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("assets")));
-    match beside {
-        Some(dir) if dir.is_dir() => dir,
-        _ => Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"),
-    }
+    let parent = exe.parent().ok_or("executable has no parent directory")?;
+    Ok(parent.join("assets"))
 }
 
 /// Anchors from the skin's plates where they cover the board, else from the code layout.
@@ -206,6 +580,40 @@ pub(crate) fn assets_root() -> std::path::PathBuf {
 pub(crate) struct SkinLayout<'a>(pub(crate) &'a Skin);
 
 impl SkinLayout<'_> {
+    fn illustrated(self, board: Board, view: &CockpitView) -> Option<BoardLayout> {
+        if self
+            .0
+            .board_candidates
+            .iter()
+            .any(|(_, _, plate)| plate.board == board)
+        {
+            return self
+                .0
+                .board_candidates
+                .iter()
+                .rev()
+                .filter(|(_, _, plate)| plate.board == board)
+                .find_map(|(_, key, plate)| {
+                    let mut layout = plate.for_view(view)?;
+                    if board == Board::Icy
+                        && !self
+                            .illustrated(Board::Main, view)
+                            .is_some_and(|main| BoardLayout::icy_fits(&main, &layout))
+                    {
+                        return None;
+                    }
+                    layout.artwork = Some(*key);
+                    Some(layout)
+                });
+        }
+        self.0.art(ArtKey::Plate(board))?;
+        self.0
+            .plates
+            .iter()
+            .find(|p| p.board == board)?
+            .for_view(view)
+    }
+
     fn choose(self, code: BoardLayout) -> BoardLayout {
         match self.0.plate(code.board) {
             Some(plate) if plate.missing(&code).is_empty() => plate,
@@ -232,36 +640,80 @@ impl SkinLayout<'_> {
 
 impl Layout for SkinLayout<'_> {
     fn main(&self, view: &CockpitView) -> Option<BoardLayout> {
-        self.0.art(ArtKey::Plate(Board::Main))?;
-        Some(CodeLayout::main_board(view))
+        self.illustrated(Board::Main, view)
     }
     fn module_board(&self, board: Board, view: &CockpitView) -> Option<BoardLayout> {
-        self.0.art(ArtKey::Plate(board))?;
-        CodeLayout::module_board(board, view)
+        self.illustrated(board, view)
     }
     fn track_frame(&self) -> BoardLayout {
         self.choose_track(CodeLayout.track_frame())
     }
 
     fn route(&self, route: &Route) -> BoardLayout {
-        self.choose_track(CodeLayout.route(route))
+        self.route_for(route, "")
+    }
+    fn route_for(&self, route: &Route, scenario: &str) -> BoardLayout {
+        let header = self.scenario_art(scenario).and_then(|key| {
+            self.0
+                .headers
+                .iter()
+                .find(|(candidate, _)| *candidate == key)
+                .map(|(_, ratio)| *ratio)
+        });
+        let key = self.approach_for(route);
+        if let Some(layout) = key
+            .and_then(|key| self.0.track_image(key))
+            .and_then(|track| track.route(route, header.unwrap_or(48.0 / 124.0)))
+        {
+            return layout;
+        }
+        let mut code = self.choose_track(CodeLayout.route(route));
+        if let Some(ratio) = header
+            && let Some(track) = code.get(super::art::Anchor::ApproachArtwork)
+        {
+            let height = track.w * ratio;
+            let shift = (height - track.y).max(0.0);
+            code.shift_content_down(shift);
+            code.replace(
+                super::art::Anchor::ScenarioArtwork,
+                super::layout::Rect::new(track.x, track.y + shift - height, track.w, height),
+            );
+        }
+        code
     }
     fn approach_art(&self, id: &str) -> Option<ArtKey> {
-        let (sheet, column) = artwork_id(id, "ART-R")?;
-        let key = ArtKey::ApproachTrack(sheet, column);
-        self.0.art(key).map(|_| key)
+        let key = self.0.id_key(IdKind::Approach, id)?;
+        self.0.track_image(key)?;
+        Some(key)
+    }
+    fn approach_for(&self, route: &Route) -> Option<ArtKey> {
+        self.0.matching_track(IdKind::Approach, &route.id, |track| {
+            track.supports(route.segments.len())
+        })
     }
     fn scenario_art(&self, id: &str) -> Option<ArtKey> {
-        let (sheet, column) = artwork_id(id, "ART-S")?;
-        let key = ArtKey::ScenarioArtwork(sheet, column);
-        self.0.art(key).map(|_| key)
+        self.0.id_key(IdKind::Scenario, id)
     }
     fn route_overview(&self, route: &Route) -> BoardLayout {
         self.choose(CodeLayout.route_overview(route))
     }
 
     fn descent(&self, descent: &Descent) -> BoardLayout {
+        if let Some(layout) = self
+            .altitude_art(descent)
+            .and_then(|key| self.0.track_image(key))
+            .and_then(|track| track.descent(descent))
+        {
+            return layout;
+        }
         self.choose_track(CodeLayout.descent(descent))
+    }
+
+    fn altitude_art(&self, descent: &Descent) -> Option<ArtKey> {
+        self.0
+            .matching_track(IdKind::Altitude, &descent.id, |track| {
+                track.supports_profile(descent)
+            })
     }
 
     fn panel(&self, panel: &Panel) -> BoardLayout {
@@ -281,14 +733,6 @@ impl Layout for SkinLayout<'_> {
     }
 }
 
-fn artwork_id(id: &str, prefix: &str) -> Option<(u8, u8)> {
-    let (sheet, column) = id.strip_prefix(prefix)?.split_once('-')?;
-    if sheet.len() != 1 || column.len() != 2 {
-        return None;
-    }
-    Some((sheet.parse().ok()?, column.parse().ok()?))
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -300,14 +744,198 @@ mod tests {
     use super::*;
     use crate::ui::scene::{self, Input, Scene};
 
+    #[test]
+    fn track_geometry_supports_overrides_and_rejects_bad_dimensions() -> Result<(), String> {
+        let definition = r#"(kind: Approach, id: Some("special"), width: 1, top: 0, pitch: 0.33333334, bottom: 0,
+            space: (0, 0, 1, 0.33333334), traffic: Some((0, 0, 1, 0.33333334)), token_size: Some(0.1))"#;
+        let text = TINY_TRACK_SKIN.replace(
+            "track_layouts: [",
+            &format!("track_layouts: [{definition},"),
+        );
+        let skin = Skin::parse(&text)?;
+        assert!(
+            skin.image_geometry(IdKind::Approach, "special", 1, 1)?
+                .ok_or("special")?
+                .supports(3)
+        );
+        assert!(
+            skin.image_geometry(IdKind::Approach, "other", 1, 1)?
+                .ok_or("shared")?
+                .supports(2)
+        );
+        let duplicate = text.replace(
+            "track_layouts: [",
+            &format!("track_layouts: [{definition},"),
+        );
+        let skin = Skin::parse_raw(&duplicate)?;
+        assert!(
+            skin.image_geometry(IdKind::Approach, "special", 1, 1)
+                .is_err()
+        );
+        let bad = text.replace("pitch: 0.33333334", "pitch: 0");
+        let skin = Skin::parse_raw(&bad)?;
+        assert!(
+            skin.image_geometry(IdKind::Approach, "special", 1, 1)
+                .is_err()
+        );
+        assert!(
+            skin.image_geometry(IdKind::Approach, "other", 1, 1)?
+                .is_some()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn custom_profile_accepts_optional_printed_steps() -> Result<(), String> {
+        let text = r#"Skin(version: 5, track_layouts: [
+          (kind: Altitude, id: Some("custom"), width: 1, top: 0, pitch: 0.5, bottom: 0,
+           space: (0, 0, 1, 0.5), retry: Some((0, 0, 0.1, 0.1)),
+           printed_steps: Some([
+             (altitude: 6000, first: Captain, retry: true),
+             (altitude: 0, first: FirstOfficer, retry: false),
+           ])),
+        ])"#;
+        let skin = Skin::parse(text)?;
+        let mut track = skin
+            .image_geometry(IdKind::Altitude, "custom", 1, 1)?
+            .ok_or("track")?;
+        track.bind_profile()?;
+        let mut descent =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?
+                .scenario("S00")
+                .map_err(|e| e.to_string())?
+                .descent;
+        descent.steps.truncate(2);
+        let first = descent.steps.first_mut().ok_or("first step")?;
+        first.altitude = 6000;
+        first.first = Seat::Captain;
+        first.weather.clear();
+        let ground = descent.steps.get_mut(1).ok_or("ground")?;
+        ground.altitude = 0;
+        ground.first = Seat::FirstOfficer;
+        ground.weather.clear();
+        assert!(track.supports_profile(&descent));
+        descent.steps.first_mut().ok_or("step")?.retry = false;
+        assert!(track.supports_profile(&descent));
+        descent
+            .steps
+            .first_mut()
+            .ok_or("step")?
+            .weather
+            .push(glide_path_rules::Weather::Turbulence);
+        assert!(!track.supports_profile(&descent));
+        let missing = Skin::parse(&text.replace(
+            "printed_steps: Some([\n             (altitude: 6000, first: Captain, retry: true),\n             (altitude: 0, first: FirstOfficer, retry: false),\n           ])",
+            "",
+        ))?;
+        let mut track = missing
+            .image_geometry(IdKind::Altitude, "custom", 1, 1)?
+            .ok_or("track")?;
+        track.bind_profile()?;
+        assert!(track.supports_profile(&descent));
+        Ok(())
+    }
+
     fn bundled() -> Result<Skin, String> {
-        Skin::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        fixture_skin()
+    }
+
+    #[cfg(feature = "bevy")]
+    #[test]
+    fn assets_roots_use_argument_or_executable_and_report_invalid_paths() -> Result<(), String> {
+        let cwd = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let exe = cwd.join("bin").join("example.exe");
+        let valid = cwd.join("src");
+        let file = cwd.join("src").join("main.rs");
+        let missing = file.join("missing");
+        let root = select_assets_root(Some(Path::new("src")), &exe, cwd)?;
+        assert_eq!(root, valid);
+        assert_eq!(select_assets_root(Some(&valid), &exe, cwd)?, valid);
+        for invalid in [&missing, &file] {
+            let error = select_assets_root(Some(invalid), &exe, cwd)
+                .err()
+                .ok_or("accepted invalid --assets-dir")?;
+            assert!(error.contains("--assets-dir"), "{error}");
+            assert!(error.contains(&invalid.display().to_string()), "{error}");
+        }
+
+        assert_eq!(
+            select_assets_root(None, &exe, cwd)?,
+            cwd.join("bin").join("assets")
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "bevy")]
+    #[test]
+    fn default_assets_root_is_beside_executable() -> Result<(), String> {
+        let exe = std::env::current_exe()
+            .map_err(|error| format!("cannot locate executable: {error}"))?;
+        let parent = exe.parent().ok_or("executable has no parent directory")?;
+        if std::env::var_os("GLIDE_PATH_ASSETS_TEST_CHILD").is_some() {
+            assert_eq!(assets_root(None)?, parent.join("assets"));
+        } else {
+            let output = std::process::Command::new(&exe)
+                .args([
+                    "--exact",
+                    "ui::skin::tests::default_assets_root_is_beside_executable",
+                ])
+                .env("GLIDE_PATH_ASSETS_TEST_CHILD", "1")
+                .env("GLIDE_PATH_ASSETS", parent.join("ignored-assets-override"))
+                .output()
+                .map_err(|error| format!("cannot run asset root test: {error}"))?;
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "asset root test failed:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn case_colliding_filenames_are_rejected() {
+        let names = vec!["YUL.png".to_owned(), "yul.PNG".to_owned()];
+        assert!(collides_case_insensitively(&names, "YUL.png"));
+        assert!(!collides_case_insensitively(&names, "HND-1.png"));
+    }
+
+    #[test]
+    fn a_missing_image_does_not_discard_other_art() -> Result<(), Box<dyn std::error::Error>> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root =
+            std::env::temp_dir().join(format!("glide-path-skin-{}-{unique}", std::process::id()));
+        let skin_dir = root.join("default");
+        std::fs::create_dir_all(&skin_dir)?;
+        std::fs::create_dir_all(skin_dir.join("pieces").join("tokens"))?;
+        std::fs::write(
+            skin_dir.join("pieces").join("tokens").join("plane.png"),
+            b"fixture",
+        )?;
+        std::fs::write(skin_dir.join("skin.ron"), "Skin(version: 5)")?;
+        let skin = Skin::load(&root)?;
+        assert!(skin.art(ArtKey::Plane).is_some());
+        assert!(skin.art(ArtKey::Traffic).is_none());
+        std::fs::remove_file(skin_dir.join("pieces").join("tokens").join("plane.png"))?;
+        std::fs::remove_dir(skin_dir.join("pieces").join("tokens"))?;
+        std::fs::remove_dir(skin_dir.join("pieces"))?;
+        std::fs::remove_file(skin_dir.join("skin.ron"))?;
+        std::fs::remove_dir(&skin_dir)?;
+        std::fs::remove_dir(&root)?;
+        Ok(())
     }
 
     /// The code-laid-out scene of each bundled scenario, for both pilots, at the first
     /// placement.
     fn scenes() -> Result<Vec<(String, Scene)>, String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let mut scenes = Vec::new();
         for info in catalogue.scenarios() {
             let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
@@ -344,14 +972,34 @@ mod tests {
     }
 
     #[test]
+    fn default_skin_uses_generated_frame_and_instruments() -> Result<(), String> {
+        let skin = bundled()?;
+        for board in [Board::TrackFrame, Board::Instruments] {
+            assert!(skin.art(ArtKey::Plate(board)).is_none());
+            assert!(skin.plate(board).is_none());
+        }
+        assert_eq!(SkinLayout(&skin).track_frame(), CodeLayout.track_frame());
+        assert_eq!(
+            SkinLayout(&skin).instruments(4, 3),
+            CodeLayout.instruments(4, 3)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn bundled_artwork_is_mapped_for_every_transcribed_scenario() -> Result<(), String> {
         let skin = bundled()?;
         let layout = SkinLayout(&skin);
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let mut count = 0;
         for info in catalogue.scenarios() {
             let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
-            if info.id.starts_with("ART-S") {
+            if is_fictional_scenario(&info.id) {
+                assert!(layout.scenario_art(&scenario.id).is_none());
+                assert!(layout.approach_art(&scenario.route.id).is_none());
+            } else {
                 assert!(layout.scenario_art(&scenario.id).is_some(), "{}", info.id);
                 assert!(
                     layout.approach_art(&scenario.route.id).is_some(),
@@ -359,41 +1007,31 @@ mod tests {
                     info.id
                 );
                 count += 1;
-            } else {
-                assert!(layout.scenario_art(&scenario.id).is_none());
-                assert!(layout.approach_art(&scenario.route.id).is_none());
             }
         }
         assert_eq!(count, 55);
-        assert!(layout.approach_art("ART-R1-99").is_none());
-        assert!(layout.scenario_art("ART-S1-1").is_none());
-        assert!(
-            SkinLayout(&Skin::default())
-                .scenario_art("ART-S1-01")
-                .is_none()
-        );
+        assert!(layout.approach_art("missing-route").is_none());
+        assert!(layout.scenario_art("missing-scenario").is_none());
+        assert!(SkinLayout(&Skin::default()).scenario_art("YUL").is_none());
         Ok(())
     }
 
     #[test]
-    fn sliding_track_plates_cannot_change_window_geometry() {
+    fn sliding_track_plates_cannot_change_window_geometry() -> Result<(), String> {
         let code = CodeLayout.track_frame();
-        let anchors = code
+        let anchors: Vec<_> = code
             .anchors()
             .iter()
             .skip(1)
             .map(|(anchor, rect)| (*anchor, (rect.x + 1.0, rect.y, rect.w, rect.h)))
             .collect();
-        let skin = Skin {
-            plates: vec![PlateDef {
-                board: Board::TrackFrame,
-                width: code.width,
-                height: code.height,
-                anchors,
-            }],
-            ..Skin::default()
-        };
+        let text = format!(
+            "Skin(version: 5, plates: [(board: TrackFrame, width: {}, height: {}, anchors: {:?})])",
+            code.width, code.height, anchors
+        );
+        let skin = Skin::parse(&text)?;
         assert_eq!(SkinLayout(&skin).track_frame(), code);
+        Ok(())
     }
 
     #[test]
@@ -452,21 +1090,10 @@ mod tests {
     #[test]
     fn mistakes_in_a_skin_are_reported() -> Result<(), String> {
         let cases = [
+            ("Skin(version: 5, art: [])", "art"),
+            ("Skin(version: 5, versoin: 1)", "versoin"),
             (
-                "Skin(art: [(key: NoSuchKey, file: \"a.png\")])",
-                "NoSuchKey",
-            ),
-            (
-                "Skin(art: [(key: Plane, file: \"a.png\"), (key: Plane, file: \"b.png\")])",
-                "twice",
-            ),
-            ("Skin(art: [(key: Plane, file: \"a.jpg\")])", "PNG"),
-            (
-                "Skin(plates: [(board: Hand, width: 10, height: 10, anchors: [])])",
-                "no image",
-            ),
-            (
-                "Skin(art: [(key: Plate(Hand), file: \"h.png\")], plates: [(board: Hand, \
+                "Skin(version: 5, plates: [(board: Hand, \
                  width: 10, height: 10, anchors: [(HandDie(0), (5, 5, 20, 20))])])",
                 "outside",
             ),
@@ -477,59 +1104,63 @@ mod tests {
                 .ok_or_else(|| format!("accepted: {text}"))?;
             assert!(error.contains(expected), "{error}");
         }
-        assert_eq!(Skin::parse("Skin()"), Ok(Skin::default()));
-        Ok(())
-    }
-
-    #[test]
-    fn a_built_in_skin_reads_its_files_from_memory() -> Result<(), String> {
-        let ron = b"Skin(art: [(key: Plane, file: \"pieces/plane.png\")])".as_slice();
-        let png = b"not checked here".as_slice();
-        let skin = Skin::from_files(&[("skin.ron", ron), ("pieces/plane.png", png)])?;
-        assert!(skin.art(ArtKey::Plane).is_some());
-        let missing = Skin::from_files(&[("skin.ron", ron)])
+        let missing = Skin::parse("Skin()")
             .err()
-            .ok_or("accepted")?;
-        assert!(missing.contains("no file"), "{missing}");
-        assert_eq!(Skin::from_files(&[]), Ok(Skin::default()));
+            .ok_or("accepted missing version")?;
+        assert!(missing.contains("version"), "{missing}");
+        let unsupported = Skin::parse("Skin(version: 1, future_field: true)")
+            .err()
+            .ok_or("accepted unsupported version")?;
+        assert!(
+            unsupported.contains("unsupported skin version 1"),
+            "{unsupported}"
+        );
+        assert!(unsupported.contains("expected 5"), "{unsupported}");
+        let previous = Skin::parse("Skin(version: 4)")
+            .err()
+            .ok_or("accepted the previous filename contract")?;
+        assert!(
+            previous.contains("unsupported skin version 4"),
+            "{previous}"
+        );
+        assert!(Skin::parse("Skin(version: 5)").is_ok());
         Ok(())
     }
 
-    #[cfg(feature = "embed-assets")]
     #[test]
-    fn prepared_images_decode_and_match_embedded_files() -> Result<(), String> {
-        use bevy::asset::RenderAssetUsages;
-        use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
-
-        let files: &[(&str, &[u8])] = include!(concat!(env!("OUT_DIR"), "/embedded_skin.rs"));
-        assert_eq!(bundled()?, Skin::from_files(files)?);
-        let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("assets/skin");
-        let mut count = 0;
-        let mut headers = 0;
-        for (name, embedded) in files {
-            if !name.starts_with("prepared/") {
-                continue;
-            }
-            count += 1;
-            let external = std::fs::read(assets.join(name)).map_err(|error| error.to_string())?;
-            assert_eq!(external, *embedded, "{name}");
-            let image = Image::from_buffer(
-                embedded,
-                ImageType::Extension("png"),
-                CompressedImageFormats::NONE,
-                true,
-                ImageSampler::Default,
-                RenderAssetUsages::default(),
-            )
-            .map_err(|error| format!("{name}: {error}"))?;
-            if name.starts_with("prepared/scenario/") {
-                headers += 1;
-                let size = image.texture_descriptor.size;
-                assert_eq!((size.width, size.height), (173, 35), "{name}");
-            }
+    fn illustrated_geometry_rejects_invalid_tracks_and_regions() -> Result<(), String> {
+        let geometry = include_str!("../../tests/fixtures/board-geometry.ron");
+        for (text, expected) in [
+            (geometry.replace("scale: 0.8", "scale: 0"), "scale"),
+            (
+                geometry.replace("(LowDrag, [", "(HighDrag, ["),
+                "track is listed twice",
+            ),
+            (
+                geometry.replace("columns: 6, fill: 0.9", "columns: 0, fill: 0.9"),
+                "supply has invalid geometry",
+            ),
+            (
+                geometry.replace("(Fuel, [", "(Brakes, ["),
+                "Fuel track requires 22",
+            ),
+            (
+                geometry.replace("(Axis, (127, 127))", "(Axis, (NaN, 127))"),
+                "pivot is invalid",
+            ),
+            (
+                geometry.replace(
+                    "(DescentWindow, (341.5, 5, 155, 90))",
+                    "(DescentWindow, (200, 5, 155, 90))",
+                ),
+                "track openings overlap",
+            ),
+        ] {
+            let error = Skin::parse(&text)
+                .err()
+                .ok_or("accepted invalid geometry")?;
+            assert!(error.contains(expected), "{error}");
         }
-        assert!(count > 0, "no prepared images were embedded");
-        assert_eq!(headers, 55);
         Ok(())
     }
 
@@ -543,7 +1174,7 @@ mod tests {
             .map(|(anchor, r)| format!("({anchor:?}, ({}, {}, {}, {}))", r.x, r.y, r.w, r.h))
             .collect();
         let text = format!(
-            "Skin(art: [(key: Plate(Hand), file: \"h.png\")], plates: [(board: Hand, \
+            "Skin(version: 5, plates: [(board: Hand, \
              width: {}, height: {}, anchors: [{}])])",
             code.width,
             code.height,

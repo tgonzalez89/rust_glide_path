@@ -29,6 +29,8 @@ pub(super) struct State {
     pub(super) phase_id: u64,
     /// Outline every anchor on the boards (F3), to check hand-drawn plates.
     pub(super) show_anchors: bool,
+    /// A skin choice was explicitly made, even if it matches the current choice.
+    pub(super) skin_selection_dirty: bool,
 }
 
 /// What the window is doing.
@@ -78,6 +80,9 @@ pub(super) struct Playing {
     pub(super) kind: GameKind,
     /// The narration, oldest first.
     pub(super) log: Vec<Line>,
+    /// Most recent live skin warning, also retained in the narration.
+    pub(super) skin_warning: Option<String>,
+    pub(super) skin_reported: std::collections::HashSet<String>,
     /// How the game ended, once it has.
     pub(super) result: Option<String>,
     pub(super) overlay: Overlay,
@@ -103,6 +108,8 @@ impl Playing {
             flight,
             kind,
             log: Vec::new(),
+            skin_warning: None,
+            skin_reported: std::collections::HashSet::new(),
             result: None,
             overlay: Overlay::None,
             drawn: true,
@@ -226,6 +233,7 @@ impl State {
             phase: Phase::Menu,
             phase_id: 0,
             show_anchors: false,
+            skin_selection_dirty: false,
         }
     }
 

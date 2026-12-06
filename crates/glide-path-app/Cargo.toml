@@ -30,12 +30,11 @@ clap.workspace = true
 ron.workspace = true
 serde.workspace = true
 bevy = { workspace = true, optional = true }
+directories = { version = "6", optional = true }
 
 [features]
 default = ["bevy"]
-bevy = ["dep:bevy"]
-# Build the skin (assets/skin) into the binary, for a single-file release.
-embed-assets = ["bevy"]
+bevy = ["dep:bevy", "dep:directories"]
 
 [lints]
 workspace = true

@@ -1,9 +1,0 @@
-// Source: approach_1_21.png header.
-ScenarioDef(
-  id: "ART-S1-21",
-  name: "Guglielmo Marconi (BLQ, 1-21)",
-  tier: Routine,
-  route: "ART-R1-21",
-  profile: "Calm",
-  modules: [FuelLeak],
-)

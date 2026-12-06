@@ -1,0 +1,10 @@
+// Source: approach_2_15.png header.
+ScenarioDef(
+  id: "DUS-3",
+  name: "DUS (Düsseldorf)",
+  tier: Challenging,
+  route: "DUS-3",
+  profile: "Fogbank",
+  modules: [FuelLeak],
+  abilities: 2,
+)

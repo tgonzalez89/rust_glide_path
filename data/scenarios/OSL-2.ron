@@ -1,0 +1,9 @@
+// Source: approach_2_08.png header.
+ScenarioDef(
+  id: "OSL-2",
+  name: "OSL (Gardermoen)",
+  tier: Routine,
+  route: "OSL-2",
+  profile: "Calm",
+  modules: [Fuel],
+)

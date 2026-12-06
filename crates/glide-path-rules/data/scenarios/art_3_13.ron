@@ -1,9 +1,0 @@
-// Source: approach_3_13.png header.
-ScenarioDef(
-  id: "ART-S3-13",
-  name: "Cape Town (CPT, 3-13)",
-  tier: Legendary,
-  route: "ART-R3-13",
-  profile: "Tempest",
-  modules: [SystemFaults, Wind, Trainee],
-)

@@ -1,0 +1,9 @@
+// Source: approach_3_11.png header.
+ScenarioDef(
+  id: "SXM-1",
+  name: "SXM (Princess Juliana)",
+  tier: Expert,
+  route: "SXM-1",
+  profile: "Tempest",
+  modules: [LateClearance, Fuel, Trainee],
+)

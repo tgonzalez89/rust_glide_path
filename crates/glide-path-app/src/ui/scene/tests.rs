@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::Duration;
 
 use glide_path_rules::{
@@ -12,15 +11,16 @@ use tabletop_core::{Engine, Status};
 use super::{BoardScene, Click, Element, Input, Look, Prompt, Scene, build};
 use crate::ui::art::{Anchor, ArtKey, Board, Note, Zone};
 use crate::ui::layout::{
-    CodeLayout, TRACK_DESCENT_X, TRACK_PREVIEW_HEIGHT, TRACK_ROUTE_X, track_left,
+    CodeLayout, Layout, TRACK_DESCENT_X, TRACK_PREVIEW_HEIGHT, TRACK_ROUTE_X, track_left,
 };
-use crate::ui::skin::{Skin, SkinLayout};
+use crate::ui::skin::{Skin, SkinLayout, fixture_skin};
 
 const CPT: Seat = Seat::Captain;
 const FO: Seat = Seat::FirstOfficer;
 
 fn engine(id: &str) -> Result<Engine<GlidePath>, String> {
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
     Ok(Engine::<GlidePath>::new(scenario, 3)
         .map_err(|e| e.to_string())?
@@ -60,7 +60,7 @@ fn scene_for(view: &CockpitView, steps: &[Step]) -> Scene {
 }
 
 fn main_scene(view: &CockpitView, steps: &[Step]) -> Result<Scene, String> {
-    let skin = Skin::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))?;
+    let skin = fixture_skin()?;
     let options = view.options(steps);
     Ok(build(
         Input {
@@ -71,6 +71,173 @@ fn main_scene(view: &CockpitView, steps: &[Step]) -> Result<Scene, String> {
         },
         &SkinLayout(&skin),
     ))
+}
+
+#[test]
+fn reference_geometry_preserves_original_board_positions() -> Result<(), String> {
+    let skin = fixture_skin()?;
+    let layout = SkinLayout(&skin);
+    for id in [
+        "S00",
+        "S05",
+        "S14",
+        &scenario_with(ModuleTag::Fuel)?,
+        &scenario_with(ModuleTag::SystemFaults)?,
+    ] {
+        let view = placing(id)?.view(CPT);
+        let mut pairs = vec![(
+            CodeLayout::main_board(&view),
+            layout.main(&view).ok_or("main")?,
+        )];
+        for kind in [
+            Board::Fuel,
+            Board::Trainee,
+            Board::Icy,
+            Board::Faults,
+            Board::Wind,
+        ] {
+            if let Some(old) = CodeLayout::module_board(kind, &view) {
+                pairs.push((old, layout.module_board(kind, &view).ok_or("module")?));
+            }
+        }
+        for (old, new) in pairs {
+            for (anchor, expected) in old.anchors() {
+                let actual = new.get(*anchor).ok_or_else(|| format!("{id} {anchor:?}"))?;
+                for (a, b) in [
+                    (actual.x, expected.x),
+                    (actual.y, expected.y),
+                    (actual.w, expected.w),
+                    (actual.h, expected.h),
+                ] {
+                    assert!(
+                        (a - b).abs() < 0.001,
+                        "{id} {anchor:?}: {actual:?} != {expected:?}"
+                    );
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String> {
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron")
+        .replace(
+            "board: Main, width: 607, height: 850, scale: 0.8",
+            "board: Main, width: 800, height: 950, scale: 1",
+        )
+        .replace(
+            "(Slot((station: Attitude, index: 0)), (112, 126, 60, 60))",
+            "(Slot((station: Attitude, index: 0)), (220, 150, 70, 50))",
+        )
+        .replace("(Axis, (127, 127))", "(Axis, (100, 110))")
+        .replace(
+            "board: Fuel, width: 118, height: 637, scale: 0.8",
+            "board: Fuel, width: 118, height: 637, scale: 1",
+        );
+    let mut skin = Skin::parse(&text)?;
+    let fixture = fixture_skin()?;
+    skin.art = fixture.art;
+    let view = placing(&scenario_with(ModuleTag::Fuel)?)?.view(CPT);
+    let layout = SkinLayout(&skin);
+    let main = layout.main(&view).ok_or("main")?;
+    let slot = SlotId::new(StationKind::Attitude, 0);
+    assert_eq!(main.width, 800.0);
+    assert_eq!(main.height, 950.0);
+    assert_eq!(
+        main.get(Anchor::Slot(slot)),
+        Some(crate::ui::layout::Rect::new(220.0, 150.0, 70.0, 50.0))
+    );
+    assert_eq!(main.pivot(Anchor::Axis), Some((100.0, 110.0)));
+    assert_eq!(
+        layout.module_board(Board::Fuel, &view).ok_or("fuel")?.width,
+        118.0
+    );
+    let die = *view.hand.first().ok_or("no die")?;
+    let steps = [Step::Die(die)];
+    let options = view.options(&steps);
+    let choice = options
+        .iter()
+        .position(|choice| *choice.step() == Step::Slot(slot))
+        .ok_or("no attitude choice")?;
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &options,
+            steps: &steps,
+            marked: &[],
+        },
+        &layout,
+    );
+    assert_eq!(
+        scene
+            .main
+            .as_ref()
+            .and_then(|b| b.layout.get(Anchor::Slot(slot))),
+        main.get(Anchor::Slot(slot))
+    );
+    assert_eq!(
+        element(scene.main.as_ref().ok_or("main scene")?, Anchor::Slot(slot))?.click,
+        Some(Click::Pick(choice))
+    );
+    let mut changed = view.clone();
+    changed.low = 12;
+    changed.focus_tokens = 7;
+    assert_ne!(
+        layout.main(&changed).and_then(|b| b.get(Anchor::LowMarker)),
+        main.get(Anchor::LowMarker)
+    );
+    assert!(
+        layout
+            .main(&changed)
+            .and_then(|b| b.get(Anchor::FocusToken(6)))
+            .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn unexpected_main_slot_keeps_the_generated_panel() -> Result<(), String> {
+    let mut view = placing("S00")?.view(CPT);
+    let mut extra = view.panel.slots.first().cloned().ok_or("no slot")?;
+    extra.id.index = 9;
+    let id = extra.id;
+    view.panel.slots.push(extra);
+    let scene = main_scene(&view, &[])?;
+    assert!(scene.main.is_none());
+    assert!(element(&scene.panel, Anchor::Slot(id)).is_ok());
+    Ok(())
+}
+
+#[test]
+fn oversized_icy_board_falls_back_without_losing_its_controls() -> Result<(), String> {
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron").replace(
+        "board: Icy, width: 402, height: 233, scale: 0.8",
+        "board: Icy, width: 402, height: 233, scale: 2",
+    );
+    let mut skin = Skin::parse(&text)?;
+    skin.art = fixture_skin()?.art;
+    let view = placing(&scenario_with(ModuleTag::IcyRunway)?)?.view(CPT);
+    let options = view.options(&[]);
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &options,
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    assert!(scene.module_board(Board::Icy).is_none());
+    assert!(
+        scene
+            .panel
+            .elements
+            .iter()
+            .any(|e| matches!(e.at, Anchor::Slot(id) if id.station == StationKind::IcyRung))
+    );
+    Ok(())
 }
 
 /// Choices whose actions do not matter to the scene.
@@ -108,6 +275,38 @@ fn every_element_sits_on_an_anchor_of_its_board() -> Result<(), String> {
 }
 
 #[test]
+fn missing_assets_use_the_code_drawn_scene() -> Result<(), String> {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| error.to_string())?
+        .as_nanos();
+    let root = std::env::temp_dir().join(format!(
+        "glide-path-no-assets-{}-{unique}",
+        std::process::id()
+    ));
+    assert!(!root.exists());
+    let skin = Skin::load(&root)?;
+    for id in ["S00", "S14", "YUL"] {
+        let engine = placing(id)?;
+        for seat in [CPT, FO] {
+            let view = engine.view(seat);
+            let options = view.options(&[]);
+            let scene = build(
+                Input {
+                    view: &view,
+                    choices: &options,
+                    steps: &[],
+                    marked: &[],
+                },
+                &SkinLayout(&skin),
+            );
+            assert_eq!(scene, scene_for(&view, &[]), "{id} {seat:?}");
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), String> {
     let mut view = engine("S00")?.view(CPT);
     view.route.segments.first_mut().ok_or("no segment")?.traffic = 3;
@@ -133,16 +332,41 @@ fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), S
 }
 
 #[test]
+fn penguin_routes_use_penguin_pieces_on_both_tracks() -> Result<(), String> {
+    let mut view = engine("S00")?.view(CPT);
+    view.route.traffic_marker = glide_path_rules::TrafficMarker::Penguin;
+    view.route.segments.first_mut().ok_or("segment")?.traffic = 2;
+    for scene in [scene_for(&view, &[]), main_scene(&view, &[])?] {
+        for board in [&scene.route, &scene.route_overview] {
+            assert_eq!(
+                element(board, Anchor::SegmentTrafficPiece(0, 0))?.art,
+                ArtKey::Penguin
+            );
+            assert_eq!(
+                element(board, Anchor::SegmentTrafficPiece(0, 1))?.art,
+                ArtKey::Penguin
+            );
+            assert_eq!(count(board, |e| e.art == ArtKey::Traffic), 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(), String> {
-    let mut view = engine("ART-S3-01")?.view(CPT);
+    let mut view = engine("KBP-1")?.view(CPT);
     let before = main_scene(&view, &[])?;
     assert_eq!(
         element(&before.route, Anchor::ScenarioArtwork)?.art,
-        ArtKey::ScenarioArtwork(3, 1)
+        SkinLayout(&fixture_skin()?)
+            .scenario_art("KBP-1")
+            .ok_or("header")?
     );
     assert_eq!(
         element(&before.route, Anchor::ApproachArtwork)?.art,
-        ArtKey::ApproachTrack(3, 1)
+        SkinLayout(&fixture_skin()?)
+            .approach_art(&view.route.id)
+            .ok_or("track")?
     );
     assert_eq!(count(&before.route, |e| e.art == ArtKey::TrafficDie), 0);
     assert_eq!(count(&before.route, |e| e.art == ArtKey::Heading), 0);
@@ -199,8 +423,202 @@ fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(),
 }
 
 #[test]
+fn custom_openings_align_both_track_kinds_through_every_position() -> Result<(), String> {
+    use crate::ui::asset_paths::IdKind;
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron")
+        .replace(
+            "(ApproachWindow, (112.5, 5, 155, 90))",
+            "(ApproachWindow, (20, 20, 180, 110))",
+        )
+        .replace(
+            "(DescentWindow, (341.5, 5, 155, 90))",
+            "(DescentWindow, (320, 30, 200, 80))",
+        )
+        .replace("pitch: 96, bottom: 10", "pitch: 120, bottom: 10");
+    let fixture = fixture_skin()?;
+    let mut skin = Skin::parse(&text)?;
+    skin.art = fixture
+        .art
+        .iter()
+        .filter(|a| !matches!(a.key, ArtKey::ApproachTrack(_) | ArtKey::ScenarioArtwork(_)))
+        .cloned()
+        .collect();
+    let view = engine("YUL")?.view(CPT);
+    skin.add_id(IdKind::Approach, view.route.id.clone(), "route.png".into());
+    skin.add_id(
+        IdKind::Scenario,
+        view.scenario_id.clone(),
+        "header.png".into(),
+    );
+    skin.add_id(
+        IdKind::Altitude,
+        view.descent.id.clone(),
+        "altitude.png".into(),
+    );
+    let altitude_key = skin
+        .id_key(IdKind::Altitude, &view.descent.id)
+        .ok_or("altitude")?;
+    skin.track_images
+        .iter_mut()
+        .find(|(key, _)| *key == altitude_key)
+        .ok_or("geometry")?
+        .1
+        .bind_profile()?;
+    for main in [false, true] {
+        for illustrated in [false, true] {
+            let mut variant = skin.clone();
+            if !main {
+                variant
+                    .art
+                    .retain(|art| art.key != ArtKey::Plate(Board::Main));
+            }
+            if !illustrated {
+                variant.art.retain(|art| {
+                    !matches!(art.key, ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_))
+                });
+            }
+            check_track_alignment(view.clone(), &variant, main, illustrated)?;
+        }
+    }
+    Ok(())
+}
+
+fn check_track_alignment(
+    mut view: CockpitView,
+    skin: &Skin,
+    main: bool,
+    illustrated: bool,
+) -> Result<(), String> {
+    let layout = SkinLayout(skin);
+    let mut previous: Option<f32> = None;
+    for index in 0..view.descent.steps.len() {
+        view.route.current = index;
+        view.descent.current = index;
+        let scene = build(
+            Input {
+                view: &view,
+                choices: &[],
+                steps: &[],
+                marked: &[],
+            },
+            &layout,
+        );
+        assert_eq!(scene.main.is_some(), main);
+        assert_eq!(
+            scene
+                .route
+                .elements
+                .iter()
+                .any(|e| matches!(e.art, ArtKey::ApproachTrack(_))),
+            illustrated
+        );
+        assert_eq!(
+            scene
+                .descent
+                .elements
+                .iter()
+                .any(|e| matches!(e.art, ArtKey::AltitudeTrack(_))),
+            illustrated
+        );
+        for (board, cells, anchor) in [
+            (Board::Route, &scene.route.layout, Anchor::Segment(index)),
+            (Board::Descent, &scene.descent.layout, Anchor::Step(index)),
+        ] {
+            let window = scene.track_window(board).ok_or("window")?;
+            let cell = cells.get(anchor).ok_or("cell")?;
+            let (left, top) = scene.track_position(board).ok_or("position")?;
+            assert!((left + cell.x - window.x).abs() < 0.01);
+            assert!((top + cell.y - scene.preview_height() - window.y).abs() < 0.01);
+            assert!((cell.w - window.w).abs() < 0.01 && (cell.h - window.h).abs() < 0.01);
+        }
+        let header = scene
+            .route
+            .layout
+            .get(Anchor::ScenarioArtwork)
+            .ok_or("header")?;
+        let track = scene
+            .route
+            .layout
+            .get(Anchor::ApproachArtwork)
+            .ok_or("track")?;
+        assert!((header.y + header.h - track.y).abs() < 0.01);
+        if let Some(old) = previous {
+            let dy = scene.track_top(Board::Route).ok_or("top")? - old;
+            let pitch = scene.route.layout.get(Anchor::Segment(0)).ok_or("first")?.y
+                - scene
+                    .route
+                    .layout
+                    .get(Anchor::Segment(1))
+                    .ok_or("second")?
+                    .y;
+            assert!((dy - pitch).abs() < 0.01);
+        }
+        previous = scene.track_top(Board::Route);
+    }
+    Ok(())
+}
+
+#[test]
+fn illustrated_altitude_tracks_follow_live_retry_without_inspecting_printing() -> Result<(), String>
+{
+    use crate::ui::asset_paths::IdKind;
+    let mut view = engine("YUL")?.view(CPT);
+    let mut skin = fixture_skin()?;
+    skin.add_id(
+        IdKind::Altitude,
+        view.descent.id.clone(),
+        "altitude.png".into(),
+    );
+    let key = skin
+        .id_key(IdKind::Altitude, &view.descent.id)
+        .ok_or("altitude")?;
+    skin.track_images
+        .iter_mut()
+        .find(|(candidate, _)| *candidate == key)
+        .ok_or("geometry")?
+        .1
+        .bind_profile()?;
+    let build_scene = |view: &CockpitView| {
+        build(
+            Input {
+                view,
+                choices: &[],
+                steps: &[],
+                marked: &[],
+            },
+            &SkinLayout(&skin),
+        )
+    };
+    let scene = build_scene(&view);
+    assert_eq!(element(&scene.descent, Anchor::AltitudeArtwork)?.art, key);
+    assert_eq!(
+        count(&scene.descent, |e| e.art == ArtKey::Retry),
+        view.descent.steps.iter().filter(|s| s.retry).count()
+    );
+    assert!(
+        element(&scene.descent, Anchor::Step(0))?
+            .hint
+            .contains("places first")
+    );
+    view.descent.steps.first_mut().ok_or("step")?.retry = false;
+    let collected = build_scene(&view);
+    assert!(
+        !collected
+            .descent
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::StepRetry(0))
+    );
+    assert!(collected.descent.elements.iter().any(|e| e.art == key));
+    view.descent.steps.first_mut().ok_or("step")?.altitude += 100;
+    let updated = build_scene(&view);
+    assert!(updated.descent.elements.iter().any(|e| e.art == key));
+    Ok(())
+}
+
+#[test]
 fn artwork_and_generated_fallbacks_are_selected_independently() -> Result<(), String> {
-    let mut view = engine("ART-S1-01")?.view(CPT);
+    let mut view = engine("YUL")?.view(CPT);
     view.scenario_id = "custom".to_owned();
     let scene = main_scene(&view, &[])?;
     assert_eq!(
@@ -209,14 +627,18 @@ fn artwork_and_generated_fallbacks_are_selected_independently() -> Result<(), St
     );
     assert_eq!(
         element(&scene.route, Anchor::ApproachArtwork)?.art,
-        ArtKey::ApproachTrack(1, 1)
+        SkinLayout(&fixture_skin()?)
+            .approach_art(&view.route.id)
+            .ok_or("track")?
     );
-    view.scenario_id = "ART-S1-01".to_owned();
+    view.scenario_id = "YUL".to_owned();
     view.route.id = "custom".to_owned();
     let scene = main_scene(&view, &[])?;
     assert_eq!(
         element(&scene.route, Anchor::ScenarioArtwork)?.art,
-        ArtKey::ScenarioArtwork(1, 1)
+        SkinLayout(&fixture_skin()?)
+            .scenario_art(&view.scenario_id)
+            .ok_or("header")?
     );
     assert!(scene.route.elements.iter().any(|e| e.art == ArtKey::Runway));
     let fallback = scene_for(&view, &[]);
@@ -229,6 +651,37 @@ fn artwork_and_generated_fallbacks_are_selected_independently() -> Result<(), St
             .elements
             .iter()
             .any(|e| e.art == ArtKey::Runway)
+    );
+    Ok(())
+}
+
+#[test]
+fn custom_rules_ids_select_route_and_header_art_independently() -> Result<(), String> {
+    use crate::ui::asset_paths::IdKind;
+
+    let mut skin = fixture_skin()?;
+    let mut view = engine("S00")?.view(CPT);
+    view.route.id = "RVK".to_owned();
+    view.scenario_id = "Custom scenario".to_owned();
+    skin.add_id(IdKind::Approach, view.route.id.clone(), String::new());
+    skin.add_id(IdKind::Scenario, view.scenario_id.clone(), String::new());
+    let options = view.options(&[]);
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &options,
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    assert_eq!(
+        Some(element(&scene.route, Anchor::ApproachArtwork)?.art),
+        skin.id_key(IdKind::Approach, "RVK")
+    );
+    assert_eq!(
+        Some(element(&scene.route, Anchor::ScenarioArtwork)?.art),
+        skin.id_key(IdKind::Scenario, "Custom scenario")
     );
     Ok(())
 }
@@ -879,8 +1332,9 @@ fn check_tree(
 
 #[test]
 fn every_choice_has_a_place_on_the_boards_or_a_prompt() -> Result<(), String> {
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
-    let skin = Skin::load(&Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
+    let skin = fixture_skin()?;
     let mut seen = BTreeSet::new();
     for info in catalogue.scenarios() {
         let scenario = catalogue.scenario(&info.id).map_err(|e| e.to_string())?;
@@ -913,7 +1367,8 @@ fn every_choice_has_a_place_on_the_boards_or_a_prompt() -> Result<(), String> {
 
 /// The first bundled scenario with `tag`.
 fn scenario_with(tag: ModuleTag) -> Result<String, String> {
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     catalogue
         .scenarios()
         .into_iter()
@@ -924,7 +1379,8 @@ fn scenario_with(tag: ModuleTag) -> Result<String, String> {
 
 #[test]
 fn every_module_in_play_shows_on_the_modules_board() -> Result<(), String> {
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     let mut met = BTreeSet::new();
     for info in catalogue.scenarios() {
         let view = engine(&info.id)?.view(CPT);

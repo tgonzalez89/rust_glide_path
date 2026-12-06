@@ -1,0 +1,15 @@
+// Source: approach_1_07.png. Spaces are start first.
+RouteDef(
+  id: "HND-2",
+  name: "HND (Haneda)",
+  segments: [
+    (traffic: 1, traffic_dice: 3),
+    (heading: Some([-1, 0])),
+    (traffic: 1),
+    (traffic: 1, traffic_dice: 1, heading: Some([-2, -1])),
+    (traffic: 1, traffic_dice: 1, heading: Some([-1, 0])),
+    (traffic: 2, traffic_dice: 1),
+    (traffic: 1, heading: Some([-2, -1])),
+    (traffic: 1),
+  ],
+)

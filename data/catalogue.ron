@@ -1,0 +1,16 @@
+(
+    version: 1,
+    scenario_order: [
+        "S00", "S01", "S02", "S03", "S04", "S05", "S06", "S07",
+        "S08", "S09", "S10", "S11", "S12", "S13", "S14",
+        "YUL", "HND-1", "KUL-1", "TGU-1", "KUL-2", "TGU-2", "HND-2",
+        "LGA-1", "LGA-2", "DUS-1", "DUS-2", "CDG-1", "CDG-2",
+        "TER-1", "TER-2", "NZIR-1", "NZIR-2", "BUD-1", "BUD-2",
+        "BLQ-1", "BLQ-2", "ATL-1", "ATL-2", "GIG-1", "GIG-2",
+        "PBH-1", "PBH-2", "OSL-1", "OSL-2", "KEF-1", "KEF-2",
+        "LHR-1", "LHR-2", "PRG-1", "PRG-2", "DUS-3", "DUS-4",
+        "TER-3", "TER-4", "NZIR-3", "NZIR-4", "KBP-1", "KBP-2",
+        "PEK-1", "PEK-2", "MAD-1", "MAD-2", "WAW-1", "WAW-2",
+        "SYD-1", "SYD-2", "SXM-1", "SXM-2", "CPT-1", "CPT-2",
+    ],
+)

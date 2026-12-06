@@ -48,7 +48,7 @@ fn plain() -> Vec<SegmentDef> {
 
 #[test]
 fn bundled_data_loads_and_every_scenario_resolves() -> Result<(), DataError> {
-    let catalogue = Catalogue::bundled()?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     let scenarios = catalogue.scenarios();
     assert_ne!(scenarios.len(), 0);
     for info in scenarios {
@@ -60,6 +60,28 @@ fn bundled_data_loads_and_every_scenario_resolves() -> Result<(), DataError> {
     let expected: Vec<String> = (0..=14).map(|n| format!("S{n:02}")).collect();
     assert_eq!(ids.get(..expected.len()), Some(expected.as_slice()));
     assert_eq!(ids.len(), expected.len() + 55);
+    Ok(())
+}
+
+#[test]
+fn bundled_route_and_scenario_filenames_match_ids() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"));
+    for entry in std::fs::read_dir(root.join("routes"))? {
+        let path = entry?.path();
+        let definition: RouteDef = ron::from_str(&std::fs::read_to_string(&path)?)?;
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{}.ron", definition.id).as_str())
+        );
+    }
+    for entry in std::fs::read_dir(root.join("scenarios"))? {
+        let path = entry?.path();
+        let definition: ScenarioDef = ron::from_str(&std::fs::read_to_string(&path)?)?;
+        assert_eq!(
+            path.file_name().and_then(|name| name.to_str()),
+            Some(format!("{}.ron", definition.id).as_str())
+        );
+    }
     Ok(())
 }
 
@@ -119,7 +141,7 @@ fn artwork_space(segment: &Segment) -> String {
 
 #[test]
 fn artwork_scenarios_match_the_transcribed_reference() -> Result<(), Box<dyn std::error::Error>> {
-    let catalogue = Catalogue::bundled()?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     let reference = include_str!("../../tests/fixtures/approach-tracks.txt");
     let mut count = 0;
     for line in reference.lines().filter(|line| !line.starts_with('#')) {
@@ -127,6 +149,7 @@ fn artwork_scenarios_match_the_transcribed_reference() -> Result<(), Box<dyn std
         let [
             asset,
             airport,
+            id,
             tier,
             profile,
             abilities,
@@ -138,15 +161,10 @@ fn artwork_scenarios_match_the_transcribed_reference() -> Result<(), Box<dyn std
         else {
             return Err(format!("invalid reference: {line}").into());
         };
-        let variant = asset.replace('_', "-");
-        let scenario = catalogue.scenario(&format!("ART-S{variant}"))?;
-        assert_eq!(scenario.route.id, format!("ART-R{variant}"));
-        assert!(
-            scenario
-                .route
-                .name
-                .contains(&format!("({airport}, {variant})"))
-        );
+        let scenario = catalogue.scenario(id)?;
+        assert_eq!(scenario.route.id, *id);
+        assert!(scenario.route.name.starts_with(&format!("{airport} (")));
+        assert_eq!(scenario.name, scenario.route.name);
         assert_eq!(format!("{:?}", scenario.tier), *tier, "{asset}");
         assert_eq!(scenario.descent.id, *profile, "{asset}");
         assert_eq!(scenario.abilities.to_string(), *abilities, "{asset}");
@@ -190,7 +208,7 @@ fn artwork_scenarios_match_the_transcribed_reference() -> Result<(), Box<dyn std
 fn altitude_profiles_match_the_six_track_images() -> Result<(), DataError> {
     use crate::flight::Weather::{LowVisibility, Turbulence};
 
-    let catalogue = Catalogue::bundled()?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     // Image columns, from left to right. Bits: turbulence = 1, low visibility = 2.
     let profiles = [
         ("Calm", vec![6000, 2000], [0, 0, 0, 0, 0, 0, 0]),
@@ -242,7 +260,8 @@ fn altitude_profiles_match_the_six_track_images() -> Result<(), DataError> {
 #[test]
 fn games_refuse_scenarios_that_bundled_data_would_reject() -> Result<(), DataError> {
     type Break = fn(&mut Scenario);
-    let good = Catalogue::bundled()?.scenario("S01")?;
+    let good = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+        .scenario("S01")?;
     assert_eq!(good.validate(), Ok(()));
     let breaks: Vec<(&str, Break)> = vec![
         ("empty heading", |s| {
@@ -311,7 +330,8 @@ fn the_network_id_carries_the_rules_version() {
 
 #[test]
 fn every_module_is_in_a_bundled_scenario() -> Result<(), DataError> {
-    let scenarios = Catalogue::bundled()?.scenarios();
+    let scenarios =
+        Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?.scenarios();
     let used = |tag: ModuleTag| scenarios.iter().any(|s| s.modules.contains(&tag));
     // The match makes a new module fail to compile here until it is listed.
     let all = [
@@ -349,7 +369,7 @@ fn every_module_is_in_a_bundled_scenario() -> Result<(), DataError> {
 
 #[test]
 fn every_route_profile_and_extra_rule_is_in_a_bundled_scenario() -> Result<(), DataError> {
-    let catalogue = Catalogue::bundled()?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     let defs = &catalogue.scenarios;
     for route in &catalogue.routes {
         assert!(
@@ -555,7 +575,9 @@ fn unused_profile_cannot_have_more_than_three_retry_tokens() {
 
 #[test]
 fn clashing_modules_are_rejected() -> Result<(), DataError> {
-    let mut resolved = Catalogue::bundled()?.scenario("S00")?;
+    let mut resolved =
+        Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+            .scenario("S00")?;
     for pair in [
         [ModuleTag::Fuel, ModuleTag::FuelLeak],
         [ModuleTag::FuelLeak, ModuleTag::Fuel],
@@ -605,7 +627,9 @@ fn clashing_modules_are_rejected() -> Result<(), DataError> {
 
 #[test]
 fn engine_out_requires_at_least_two_dice_per_pilot() -> Result<(), DataError> {
-    let mut resolved = Catalogue::bundled()?.scenario("S11")?;
+    let mut resolved =
+        Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+            .scenario("S11")?;
     resolved.modules = vec![ModuleTag::EngineOut];
     resolved.tuning.dice_per_seat = 1;
     resolved.tuning.low_visibility_hand = 1;
@@ -680,7 +704,7 @@ fn route_events_and_modules_require_each_other() -> Result<(), DataError> {
         )
         .is_ok()
     );
-    let catalogue = Catalogue::bundled()?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     assert!(
         catalogue
             .scenario("S10")?
@@ -703,7 +727,8 @@ fn scenarios_reject_removed_fault_selection() -> Result<(), Box<dyn std::error::
     let definition =
         r#"(id: "X", name: "X", tier: Routine, route: "R", profile: "P", faults: [F1])"#;
     assert!(ron::from_str::<ScenarioDef>(definition).is_err());
-    let scenario = Catalogue::bundled()?.scenario("S12")?;
+    let scenario = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+        .scenario("S12")?;
     let encoded = ron::to_string(&scenario)?;
     let old = format!("{},faults:[F1])", encoded.trim_end_matches(')'));
     assert!(ron::from_str::<Scenario>(&old).is_err());
@@ -734,7 +759,7 @@ fn wind_orientation_is_configurable() -> Result<(), Box<dyn std::error::Error>> 
     assert!(scenario.wind_reverse);
     let encoded = ron::to_string(&scenario)?;
     assert_eq!(ron::from_str::<Scenario>(&encoded)?, scenario);
-    let bundled = Catalogue::bundled()?;
+    let bundled = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?;
     for id in ["S05", "S10"] {
         assert!(!bundled.scenario(id)?.wind_reverse);
     }
@@ -765,7 +790,8 @@ fn late_clearance_offset_is_configurable() -> Result<(), Box<dyn std::error::Err
 
 #[test]
 fn late_clearance_requires_two_remaining_steps_and_a_valid_offset() -> Result<(), DataError> {
-    let mut flight = Catalogue::bundled()?.scenario("S00")?;
+    let mut flight = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+        .scenario("S00")?;
     flight.descent.steps.truncate(5);
     flight.modules = vec![ModuleTag::LateClearance];
     for offset in 1..=3 {

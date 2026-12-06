@@ -2,6 +2,8 @@
 
 #[cfg(any(feature = "bevy", test))]
 mod art;
+#[cfg(any(feature = "bevy", test))]
+mod asset_paths;
 #[cfg(feature = "bevy")]
 mod bevy_ui;
 pub(crate) mod cli;
@@ -16,12 +18,18 @@ mod skin;
 
 /// Run the Bevy front end.
 #[cfg(feature = "bevy")]
-pub(crate) fn run_bevy() -> Result<(), Box<dyn std::error::Error>> {
-    bevy_ui::run()
+pub(crate) fn run_bevy(
+    assets_dir: Option<&std::path::Path>,
+    catalogue: glide_path_rules::Catalogue,
+) -> Result<(), Box<dyn std::error::Error>> {
+    bevy_ui::run(assets_dir, catalogue)
 }
 
 /// Fallback when the binary was built without the `bevy` feature.
 #[cfg(not(feature = "bevy"))]
-pub(crate) fn run_bevy() -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn run_bevy(
+    _assets_dir: Option<&std::path::Path>,
+    _catalogue: glide_path_rules::Catalogue,
+) -> Result<(), Box<dyn std::error::Error>> {
     Err("this binary was built without the `bevy` feature".into())
 }

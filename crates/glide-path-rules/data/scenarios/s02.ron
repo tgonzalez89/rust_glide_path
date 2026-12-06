@@ -1,8 +1,0 @@
-ScenarioDef(
-  id: "S02",
-  name: "Coastal Approach",
-  tier: Routine,
-  route: "MRB",
-  profile: "Calm",
-  abilities: 1,
-)

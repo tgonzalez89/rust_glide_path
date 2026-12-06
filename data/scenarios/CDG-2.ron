@@ -1,0 +1,9 @@
+// Source: approach_1_13.png header.
+ScenarioDef(
+  id: "CDG-2",
+  name: "CDG (Paris-Charles de Gaulle)",
+  tier: Challenging,
+  route: "CDG-2",
+  profile: "Calm",
+  modules: [Wind, Trainee],
+)

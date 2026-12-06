@@ -1,0 +1,10 @@
+// Source: approach_1_10.png header.
+ScenarioDef(
+  id: "DUS-1",
+  name: "DUS (Düsseldorf)",
+  tier: Legendary,
+  route: "DUS-1",
+  profile: "Brisk",
+  modules: [Timer, FuelLeak],
+  abilities: 1,
+)

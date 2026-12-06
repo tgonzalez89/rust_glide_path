@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S09",
+  name: "Leaking Tank",
+  tier: Expert,
+  route: "R06",
+  profile: "Squall",
+  modules: [FuelLeak, Timer, RadioSilence],
+  abilities: 1,
+)

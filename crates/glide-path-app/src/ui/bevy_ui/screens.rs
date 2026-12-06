@@ -7,8 +7,9 @@ use bevy::text::TextReadWriteMode;
 use tabletop_menu::{ItemKind, Menu, MenuItem};
 use tabletop_table::{PublicIp, ShareInfo};
 
+use super::animate::{DESIGN_SIZE, DesignSize};
 use super::draw::{Paint, SkinArt, module_color, tier_color};
-use super::play::{prepare_scene, spawn_playing};
+use super::play::{prepare_scene, scene_design_size, spawn_playing};
 use super::state::{MenuText, Phase, ScreenRoot, Shared, UiAction, Waiting};
 use super::widgets::{
     ROW_WIDTH, button, button_sized, heading, label, message_text, note, row, text_box,
@@ -30,6 +31,7 @@ pub(super) fn rebuild_screen(
     shared: Res<Shared>,
     roots: Query<Entity, With<ScreenRoot>>,
     art: Res<SkinArt>,
+    mut design: ResMut<DesignSize>,
     mut drawn: Local<Option<(u64, u64)>>,
 ) {
     let Ok(mut guard) = shared.0.lock() else {
@@ -41,6 +43,7 @@ pub(super) fn rebuild_screen(
         return;
     }
     *drawn = Some(key);
+    design.0 = DESIGN_SIZE;
     for root in &roots {
         commands.entity(root).despawn();
     }
@@ -66,6 +69,18 @@ pub(super) fn rebuild_screen(
         }
         Phase::Playing(playing) => {
             let (scene, changes) = prepare_scene(playing, &art);
+            if let Some(view) = playing.flight.view() {
+                for message in art.skin.live_diagnostics(view) {
+                    if playing.skin_reported.insert(message.clone()) {
+                        warn!("{message}");
+                        playing.skin_warning = Some(message.clone());
+                        playing.narrate([crate::flight::Line::Notice(message)]);
+                    }
+                }
+            }
+            if let Some(scene) = &scene {
+                design.0 = scene_design_size(scene);
+            }
             let paint = Paint {
                 art: &art,
                 anchors: state.show_anchors,

@@ -31,7 +31,8 @@ fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let games: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(30);
     let only: Vec<String> = args.collect();
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     let scenarios = catalogue
         .scenarios()
         .iter()

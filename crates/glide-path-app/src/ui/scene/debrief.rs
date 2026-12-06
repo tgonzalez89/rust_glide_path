@@ -82,7 +82,9 @@ mod tests {
     use super::*;
 
     fn view() -> Result<CockpitView, String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
         let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
         Ok(engine.view(Seat::Captain))

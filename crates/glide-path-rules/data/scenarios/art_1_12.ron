@@ -1,9 +1,0 @@
-// Source: approach_1_12.png header.
-ScenarioDef(
-  id: "ART-S1-12",
-  name: "Paris-Charles de Gaulle (CDG, 1-12)",
-  tier: Expert,
-  route: "ART-R1-12",
-  profile: "Brisk",
-  modules: [Fuel, Wind, Trainee],
-)

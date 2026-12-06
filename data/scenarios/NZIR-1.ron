@@ -1,0 +1,10 @@
+// Source: approach_1_16.png header.
+ScenarioDef(
+  id: "NZIR-1",
+  name: "NZIR (Ice Runway)",
+  tier: Legendary,
+  route: "NZIR-1",
+  profile: "Brisk",
+  modules: [Wind, IcyRunway, Fuel, Trainee],
+  wind_reverse: true,
+)

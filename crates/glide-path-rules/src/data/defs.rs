@@ -28,7 +28,7 @@ impl fmt::Display for Tier {
 
 /// A segment as written in a route file.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct SegmentDef {
     /// Traffic tokens placed at setup.
     pub traffic: u8,
@@ -54,6 +54,7 @@ impl SegmentDef {
 
 /// A route file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RouteDef {
     /// Short identifier.
     pub id: String,
@@ -68,6 +69,7 @@ pub struct RouteDef {
 
 /// A descent step as written in a profile file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StepDef {
     /// Altitude label.
     pub altitude: u16,
@@ -83,6 +85,7 @@ pub struct StepDef {
 
 /// A descent profile file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ProfileDef {
     /// Short identifier.
     pub id: String,

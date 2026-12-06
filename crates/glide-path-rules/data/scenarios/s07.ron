@@ -1,9 +1,0 @@
-ScenarioDef(
-  id: "S07",
-  name: "Running on Fumes",
-  tier: Challenging,
-  route: "HLV",
-  profile: "Calm",
-  modules: [Fuel],
-  abilities: 2,
-)

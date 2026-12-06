@@ -1,0 +1,10 @@
+// Source: approach_2_17.png header.
+ScenarioDef(
+  id: "TER-3",
+  name: "TER (Lajes Açores)",
+  tier: Challenging,
+  route: "TER-3",
+  profile: "Calm",
+  modules: [EngineOut, IcyRunway],
+  abilities: 2,
+)

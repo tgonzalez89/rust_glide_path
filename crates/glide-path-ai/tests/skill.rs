@@ -34,7 +34,8 @@ fn fly(make: Make, scenario: &Scenario, games: u64) -> Result<Record, String> {
 fn steady_lands_routine_scenarios_far_more_often_than_random() -> Result<(), String> {
     let random: Make = |seed| Box::new(RandomStrategy::new(seed));
     let steady: Make = |seed| Box::new(Heuristic::new(seed));
-    let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| e.to_string())?;
     for id in ["S00", "S02"] {
         let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
         let weak = fly(random, &scenario, 30)?;

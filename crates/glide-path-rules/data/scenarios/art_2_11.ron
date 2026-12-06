@@ -1,9 +1,0 @@
-// Source: approach_2_11.png header.
-ScenarioDef(
-  id: "ART-S2-11",
-  name: "Heathrow (LHR, 2-11)",
-  tier: Challenging,
-  route: "ART-R2-11",
-  profile: "Calm",
-  modules: [Trainee],
-)

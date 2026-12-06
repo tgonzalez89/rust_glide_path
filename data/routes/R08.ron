@@ -1,0 +1,14 @@
+// R08 - Saltmere International. Segments from the start; the last is the runway.
+RouteDef(
+  id: "R08",
+  name: "R08 (Saltmere International)",
+  segments: [
+    (traffic_dice: 1),
+    (traffic: 1),
+    (heading: Some([-1, 0, 1])),
+    (),
+    (traffic: 1, heading: Some([0])),
+    (traffic: 1),
+    (traffic: 2),
+  ],
+)

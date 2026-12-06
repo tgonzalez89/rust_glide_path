@@ -52,8 +52,8 @@ All under `crates/glide-path-app/src/`.
 | `ui/scene/` | `build(Input, &impl Layout) -> Scene`. `boards.rs` (route, descent, panel, hand, instruments), `modules.rs` (module widgets, badges, ability cards), `hints.rs` (hover texts and the guide line), `debrief.rs` (the win or loss card), `tests.rs`. |
 | `ui/motion.rs` | What moved between two scenes, for the animations. |
 | `ui/skin.rs` | `Skin` (`skin.ron`), loading and checks, `SkinLayout`, `assets_root`. |
+| `ui/asset_paths.rs` | Conventional paths, labels, and portable ID filename encoding. |
 | `ui/bevy_ui/` | `state.rs` (phases, overlays, `UiAction`), `screens.rs` (rebuilds the screen, the menus, the scenario card), `play.rs` (game screen, side column, debrief), `draw.rs` (code-drawn looks, skin images, F3 overlay), `animate.rs` (motions, UI scaling), `systems.rs` (input, hover, hints, keys), `widgets.rs`. |
-| `build.rs` | With `embed-assets`, lists the skin files for `include_bytes!`. |
 
 How a frame is made: when the game or the menu changes, `rebuild_screen` builds the scene and
 diffs it with the last one the same pilot saw (`motion::changes`). It then respawns the screen.
@@ -65,17 +65,17 @@ rebuild.
 
 ## 3. Screen and controls
 
-- Laid out for **1840×1200**; `UiScale` scales everything to fit the window (0.3–3×, minimum
-  window 640×400).
+- `UiScale` fits the actual scene dimensions to the window, including larger custom boards;
+  the minimum window is 640×400.
 - **Menus:** the setup screens show a card for the selected scenario: a stripe and badge in
   the tier's colour, the route and descent with their lengths, a chip per module, and the
   number of abilities.
 - **Game screen:** the approach and descent tracks slide behind the left and right
-  openings in the main-board header. Artwork-derived approaches use the original track and
-  scenario header; other approaches use generated tiles and a generated header. The header
+  openings in the main-board header. Approach and altitude artwork, generated tracks and
+  scenario headers resolve independently. The header
   is attached above the runway and slides with the approach track. The openings show the
   current spaces; up to four spaces ahead are visible above. A route overview beside the tracks
-  keeps the full route and distant choices visible. The bundled skin combines the common controls and instruments on the main
+  keeps the full route and distant choices visible. The default skin combines the common controls and instruments on the main
   board; the hand, readouts and module-specific slots remain beside it. Without that artwork,
   the panel and instruments use the separate code-drawn layout.
   On the right:
@@ -95,11 +95,11 @@ rebuild.
 | Board | Code layout | Notes |
 |---|---|---|
 | Track frame | 485.6×80, below the track previews | Its left and right openings indicate the current route and descent spaces. |
-| Main | 485.6×680, in the bundled skin | Common die spaces, live switches, axis indicator, aerodynamic and brake markers, and held tokens. Tracks slide behind its openings. |
+| Main | 485.6×680 in the default skin | Common die spaces, live switches, axis indicator, aerodynamic and brake markers, and held tokens. Tracks slide behind its openings. |
 | Module artwork | Fuel left, Trainee below, Wind and Faults right, Icy over the brakes | Interactive spaces and markers follow the rules state; nonstandard tracks or missing artwork fall back to the code-drawn module widgets and slots. Fault blockers prohibit placement until cleared. |
 | Route | A column of 124×72 spaces, the runway and scenario header on top | Illustrated tracks retain printed setup symbols; live traffic planes are overlaid. Generated tracks show traffic dice, heading limits and event badges from the rules. |
 | Route overview | Compact rows for the complete route | Shows traffic, dice, headings and events, including spaces outside the preview; reachable segments can be selected here or with a button. |
-| Descent | A column of 124×72 steps, the ground on top | Who goes first, retry tokens still to collect and weather badges; the opening identifies the current step. |
+| Descent | A column of 124×72 steps, the ground on top | Illustrated profiles retain their printed player and weather symbols; live retry tokens are overlaid. Generated profiles show all details. |
 | Panel | Stations in rows wrapping at 420 px; more than six slots take two rows | 46 px slots, lights under ordered stations, blockers, placed dice. |
 | Instruments | 424×156 | Tilt dial with a turning horizon bar, speed scale 2–12 coloured by drag zone, focus and retry token spots, readouts. |
 | Hand | A row of dice | Click to choose, or to mark for a reroll. |
@@ -122,95 +122,230 @@ What a skin might draw, and what it varies with:
 
 ## 5. Skins
 
+External skins configure board openings and sliding-track geometry alongside main and
+module board geometry.
+
 ### 5.1 Format
 
-`crates/glide-path-app/assets/skin/skin.ron`:
+A minimal token-only skin, alongside the optional default skin:
 
-```ron
-Skin(
-    art: [
-        // An image for an art key, wherever it appears. `label: false` hides the element's
-        // text on the image (a die face with pips); the default shows it (a slot's values).
-        (key: Die(Captain, 4), file: "pieces/die_cpt_4.png", label: false),
-        (key: RouteSegment, file: "route/segment.png"),
-        (key: Plate(Instruments), file: "boards/instruments.png"),
-    ],
-    plates: [
-        // A hand-drawn board: its size and anchors in board pixels. The image (the
-        // Plate(board) art above, required) may be larger; it is scaled to the plate.
-        (board: Instruments, width: 424, height: 156, anchors: [
-            (TiltDial, (304, 8, 112, 112)),
-            (SpeedCell(2), (8, 30, 24, 24)),
-            // ...
-        ]),
-    ],
-)
+```text
+assets/
+  default/                  (optional, separately distributed)
+  my-skin/
+    skin.ron
+    pieces/tokens/focus.png
 ```
 
-- Keys and anchors are the Rust enums (`ArtKey`, `Anchor`, `Board` in `ui/art.rs`), so a
-  misspelling fails to load.
-- **Tile sets** are art for `RouteSegment`, `Runway`, `DescentStep` and `Ground`. The code
-  stacks them from the data, so a new route needs no new art. The bundled skin also maps
-  `ApproachTrack(sheet, column)` and `ScenarioArtwork(sheet, column)` to cropped artwork.
-  Route IDs `ART-Rn-nn` and scenario IDs `ART-Sn-nn` select these independently. Unmapped
-  routes and scenarios use generated tiles and headers. A mapped image is not checked against
-  changed scenario contents.
-- **Plates** replace a board's anchors only when they cover every anchor the code layout has
-  for the scenario at hand. Otherwise that board uses the code layout (and the tests say which
-  anchors are missing). The sliding route, descent and track-frame plates must also match the
-  code dimensions and anchor positions to preserve alignment; their images can still be replaced.
-- A `Plate(Main)` image opts into the combined board. Its 607×850 artwork uses the fixed
-  coordinates of the bundled board, scaled to 485.6×680; the named main-board anchors are
-  computed from the live view rather than a plate definition. Without it, the separate panel
-  and instruments remain available. Module slots remain in the separate panel until their
-  boards are implemented.
+`my-skin/skin.ron`:
+
+```ron
+Skin(version: 5)
+```
+
+Select `my-skin` in Options. Its Focus image overrides the default; other images fall back
+independently to default and then code-drawn graphics. Without a default skin, they are drawn
+in code. The PNG need not have an entry in `skin.ron`.
+
+- Version 5 uses the paths below, with no manifest entry for each image. A skin containing
+  an illustrated main or module board must also provide that board's geometry in `plates`.
+  A token-only skin needs no plate entries. Unknown fields, missing versions and unsupported
+  versions are reported.
+- `glide-path --skin-version` prints the supported version. It is independent of the app,
+  rules, save and network versions. Only the exact version is accepted; a breaking change to
+  the tree, naming, geometry or rendering contract increments it. Skin authors will need to
+  migrate their metadata to the new contract when it changes. To migrate version 1, remove
+  `art` and move images to the standard paths; to migrate version 2, add the required
+  geometry for each illustrated board; to migrate version 3, add `ApproachWindow` and
+  `DescentWindow` to Main and add track geometry for illustrated tracks. To migrate version 4,
+  rename ID-based PNGs from their hex-encoded filenames to their exact current rules IDs
+  (including the renamed route and scenario IDs), then set `version: 5`. The
+  [transcription reference](../crates/glide-path-rules/tests/fixtures/approach-tracks.txt)
+  maps each old sheet-and-column identifier to its new airport ID.
+  Existing saves retain their old IDs, so renamed artwork may fall back to generated graphics
+  unless the skin also supplies images under those old IDs.
+- **ID-based images:** `tracks/approach/<id>.png`, `tracks/altitude/<id>.png` and
+  `scenarios/<id>.png` each use the respective route, profile or scenario rules ID, not its
+  RON filename. Use the exact ID followed by `.png`, for example
+  `tracks/approach/YUL.png`, `tracks/approach/DUS-1.png`, or
+  `tracks/altitude/Calm.png`. IDs must be 1–100 UTF-8 bytes and be portable filenames:
+  no control characters, `/`, `\`, `:`, `*`, `?`, `"`, `<`, `>`, or `|`, trailing
+  spaces or periods, or Windows reserved device names. Case-colliding names in the same
+  directory are rejected; IDs differing only in case cannot be represented portably.
+  Invalid filenames are reported.
+- Route, profile and scenario images resolve independently by ID; their printed contents
+  are the skin author's responsibility. Track row counts must match the live rules.
+  Retry tokens reflect live state.
+- **Plates:** see the geometry contract below. The optional generated route, descent and
+  track-frame plates retain the code dimensions and anchors.
+- A valid main image and geometry opt into the combined board. Without them the separate
+  panel and instruments remain available. Missing or unsupported module boards retain their
+  code-drawn slots and widgets.
 - **Fallback is per element.** A hand-drawn plate with code-drawn dice works, and so do
   code-drawn tracks with hand-drawn traffic. Art can arrive one piece at a time.
 - Images are PNG. Draw at twice the board size for sharpness. Keep SVG or other sources next
   to them if you like; only PNGs are loaded.
-- The folders (`pieces/`, `boards/`, `route/`, `descent/`, `modules/`, `cards/`) are a
-  convention; `skin.ron` names each file by its path.
 
-### 5.2 Loading
+#### Board geometry
 
-- The assets folder is `GLIDE_PATH_ASSETS`, else `assets` next to the program, else the crate's
-  `assets` (when running from a build).
-- With no `skin.ron` the game is fully code-drawn.
-- A broken skin is logged and the game runs code-drawn. Broken means a repeated key or
-  anchor, a non-PNG file, a missing file, a plate without its image, or an anchor outside its
-  plate.
-- `--features embed-assets` builds the skin into the binary (`build.rs`, `Skin::from_files`)
-  for a single-file release. `GLIDE_PATH_ASSETS` still overrides it. The font is always built
-  in (Atkinson Hyperlegible Next, OFL).
+The separately distributed `default/skin.ron` and the synthetic
+[test fixture](../crates/glide-path-app/tests/fixtures/board-geometry.ron) show complete
+definitions. Each `plates` entry has `board`, `width`, `height`, `scale`, and `anchors`:
+`width` and `height` define a reference canvas, and `scale` (default 1) converts all its
+coordinates to display pixels. The image is stretched to that canvas: use the same aspect
+ratio, but any resolution, such as twice the reference size. Each rectangle is
+`(x, y, width, height)` from the canvas's top-left. Slot rectangles control both the clickable
+space and the placed piece, including its size. Dimensions, scales and rectangles must be
+finite and positive, and rectangles must fit within the canvas. Entries and anchors must be
+unique. F3 outlines the resulting anchors.
 
-### 5.3 The sample skin
+An anchor looks like `(Slot((station: Attitude, index: 0)), (112, 126, 60, 60))`.
+The required entries are:
 
-The bundled skin uses the prepared blue Captain and orange First Officer dice, traffic planes,
-main board, 55 approach tracks and their scenario headers, axis indicator, markers, switches
-and common tokens. The original boards retain their printed marker dots; movable markers and
-lights come from game state. Die-space labels
+| Board | Required geometry |
+|---|---|
+| `Main` | `ApproachWindow` and `DescentWindow`; `Slot` for all base panel spaces; `SlotLight` and both `SlotSwitch(..., false/true)` for each Gear, Flaps and Brakes space; `Axis`; `IcyOrigin`; `LowDrag`, `HighDrag`, and `Brakes` tracks; `Focus` and `Retry` supplies. The top-left of `IcyOrigin` positions the Icy board; its width and height are only required to be positive. |
+| `Fuel` | `Slot((station: Fuel, index: 0))` and `Fuel` track. |
+| `Trainee` | Two `Training` slots, indices 0–1, and `ModuleCell(Trainee, n)` for n 0–5. |
+| `Icy` | Eight `IcyRung` slots, indices 0–7, and `Icy` track. The board must fit at `IcyOrigin`; otherwise the next compatible layer or generated controls are used. |
+| `Faults` | `ModuleCell(SystemFaults, n)` for n 0–5 and six `fault_slots` rectangles, ordered top to bottom. Revealed faults use the corresponding slot rectangle. |
+| `Wind` | `WindPlane`. |
+
+`tracks` is a list of `(name, [rectangles...])`: `LowDrag` and `HighDrag` each have 11
+positions in speed order 2–12; `Brakes` has seven in rating order 0–6; `Fuel` has 22
+in level order 20 down to -1 (X); `Icy` has five in completed-rung order 0–4. Values
+outside these ranges are clamped. Each rectangle specifies the marker's position and size.
+`supplies` is a list such as `(Focus, (area: (26, 726, 145, 96), size: 36, columns: 6,
+fill: 0.9))`. The grid fits the current number of tokens inside `area`, caps each grid cell
+at `size`, uses at most `columns` columns, and sizes the token to `fill` (0–1] of the cell.
+The same fields are required for `Retry`.
+
+Optional `pivots` entries are `(Axis, (x, y))` on Main and `(WindPlane, (x, y))` or
+`(Board, (x, y))` on Wind. The point is relative to that anchor's top-left; the default is
+its centre. The pivot stays fixed during rotation and animation.
+
+The main opening rectangles must not overlap. Their scaled width and height must each be
+between 0.01 and 1,000,000 display pixels. The generated frame uses its own openings.
+Nonstandard fuel, wind or icy rules, or a current view whose spaces cannot be represented,
+use the next compatible board layer or generated controls. The interface scales to fit the
+current board arrangement, including large custom boards.
+
+#### Sliding-track geometry
+
+Define `track_layouts` in the same file. Each entry describes a vertical strip in a
+resolution-independent reference canvas. One entry per `kind` is shared; an entry with
+`id: Some("exact rules ID")` overrides it for that image. For example:
+
+```ron
+track_layouts: [
+    (kind: Approach, width: 173, top: 5, pitch: 96, bottom: 10,
+     space: (0, 0, 173, 90.94737), traffic: Some((6, 22.74, 67, 55.58)),
+     token_size: Some(16.7)),
+    (kind: Altitude, width: 173, top: 40, pitch: 96, bottom: 8,
+     space: (0, 0, 173, 90.94737), retry: Some((123, 24, 28, 28))),
+]
+```
+
+`width`, `top`, `pitch` and `bottom` describe the strip: its height is
+`top + row_count * pitch + bottom`. `space` is the current-space rectangle within each
+pitch, while `traffic` is the region for traffic tokens and `retry` is the retry-token
+rectangle; all are `(x, y, width, height)` relative to a row. `token_size` caps the
+traffic-token cell. Rows run from runway or ground at the top to the first space at the
+bottom. Width and pitch must be 0.01–100,000; space dimensions must be at least 0.01.
+The space rectangle must fit its row, and traffic and retry rectangles must fit inside the
+space. Images must have 2–512 rows matching the configured
+pitch and margins. Images can use any resolution with the same proportions.
+
+Each track's `space` is fitted exactly to its opening, scaling horizontally and vertically
+independently; all its artwork and overlays use that same transform. Each strip is clipped
+to the opening's horizontal bounds. A scenario header uses its image's aspect ratio, fits
+the approach strip's width and is placed immediately above it.
+
+For an optional additional check, an altitude entry may provide
+`printed_steps: Some([...])`, with one `(altitude: 6000, first: Captain, retry: true,
+weather: [])`-style record per row in rules order (highest first). If provided, altitude,
+first player and weather are compared to the live profile; live retry state controls the
+token overlay. This metadata is not required for default or custom profiles. A mismatch
+uses the next compatible layer or generated track and is reported. Missing, invalid or
+incompatible geometry never borrows geometry from another skin's image.
+
+### 5.2 Standard image paths
+
+Paths are relative to each skin. All images are optional PNGs. For fixed names, live labels
+are hidden on boards, dice, cards, markers and tokens listed first; labels remain visible on
+the optional generated-widget replacements listed last. Generated route tiles and the runway
+are always drawn by code.
+
+| Category | Paths |
+|---|---|
+| Boards | `boards/{main,panel,route,route_overview,descent,hand,instruments,modules,fuel,trainee,icy,fault,wind,track_frame}.png` |
+| Cards | `cards/{anticipation,adaptation,mastery,synchronisation,working_together,control}.png` |
+| Dice | `pieces/dice/{cpt,fo}_1.png` through `_6.png`; `pieces/dice/traffic_1.png` through `traffic_6.png` (result value) |
+| Tokens | `pieces/tokens/{plane,traffic,penguin,retry,focus,blocker,fuel_leak}.png`; `pieces/tokens/trainee_1.png` through `_6.png` |
+| Faults | `pieces/fault/{back,focus,brakes,gear,flaps,cpt_comms,fo_comms}.png` |
+| Markers | `pieces/markers/{fuel,brake,drag_low,drag_high,switch}.png` |
+| Indicators | `pieces/indicators/{attitude,wind}.png` |
+| ID-based art | `tracks/approach/<id>.png`, `tracks/altitude/<id>.png`, `scenarios/<id>.png` (exact IDs as above) |
+| Generated-widget replacements (labels shown) | `boards/station_<station>.png`, `boards/module_<module>.png`; `pieces/tokens/{slot,main_slot}_<cpt\|fo\|either>.png`, `heading.png`, `route_event_<event>.png`, `weather_<weather>.png`, `first_<cpt\|fo>.png`, `badge_<module>.png`; `pieces/dice/traffic.png`; `pieces/markers/{light,main_light,rung}_<on\|off>.png`, `speed_<zone>.png`, `fuel_cell.png`, `wind_cell.png`; `pieces/indicators/{tilt_dial,needle}.png` |
+
+For these generated-widget names, `<station>`, `<module>`, `<event>`, `<weather>` and
+`<zone>` are the lowercased Rust variant names (e.g. `IcyRung` becomes `icyrung` and
+`LowVisibility` becomes `lowvisibility`). The exact mapping is
+defined in `ui/asset_paths.rs`. Text-only elements and invisible route spaces have no images.
+
+### 5.3 Loading
+
+- The assets root is `--assets-dir`, else `assets` next to the
+  executable. Relative paths use the working directory. An inaccessible explicitly configured
+  root is reported in the menu and log; the game uses code-drawn graphics rather than another
+  assets root. An absent implicit root quietly uses code-drawn graphics.
+- Each immediate subdirectory with a compatible `skin.ron` is offered in **Options → Skin**,
+  together with **None**. The first run selects `default` if available, otherwise None. The
+  selection is stored in the user's local application configuration directory as
+  `preferences.ron`, independently of saved games and network state. Changing the option
+  applies it immediately; restart after editing skin files.
+- Images are resolved individually from the selected skin, then `default`, then code-drawn
+  graphics. None bypasses both skins. A board image and any plate metadata come from the same
+  skin, not from different layers. Missing optional images are normal and are not logged.
+- Unsupported or malformed manifests, invalid per-image metadata, read failures and image
+  decode failures are reported in the menu and log. Invalid individual assets fall back
+  without discarding unrelated assets. If the saved skin is unavailable, the application
+  reports it and uses default or code-drawn graphics without overwriting the saved choice.
+  Preference read and write errors are also reported. The font is always built in (Atkinson
+  Hyperlegible Next, OFL).
+- A board or track that cannot represent the current view reports its skin and image in
+  the game and log, then tries the next layer. Repeated warnings are recorded once per game.
+
+### 5.4 The default skin
+
+The separately distributed default skin uses the prepared blue Captain and orange First
+Officer dice, traffic planes, main board, 55 approach tracks and their scenario headers, axis
+indicator, markers, switches and common tokens. The original boards retain their printed marker
+dots; movable markers and lights come from game state. Die-space labels
 are rendered from the current rules, including where artwork and rules differ. Printed initial
 traffic symbols remain on the approach artwork and do not change; the larger traffic pieces
-show live state. Penguin traffic uses the airplane piece for now. Generated headers abbreviate
-module names and have a hover hint with full names. The generic route tile set and fallback
-instruments plate remain placeholder art. Marker positions outside the printed gauge are
+show live state. Penguin routes use penguin pieces, with a code-drawn fallback. Generated headers abbreviate
+module names and have a hover hint with full names. Generated route segments use a plain
+background; the generated runway has simple centre markings. The instruments plate and the
+track frame are code-drawn when the main board is unavailable. Marker positions outside the printed gauge are
 clamped to its ends; the readouts retain the actual values.
 
-The other converted assets are under `crates/glide-path-app/assets/skin/prepared`; most are not
-yet connected to the scene. [asset-inventory.csv](asset-inventory.csv) records the source sheet,
-crop bounds, output path (relative to the skin folder), and intended use of each image. Bounds
+Altitude-track artwork is connected with live retry-token overlays.
+The default skin's `asset-inventory.csv` records the source sheet, crop bounds, output path
+(relative to the skin folder), and intended use of each image. Original sheets and uncropped
+strips are not distributed with the skin; in the development workspace the strips' paths
+start with `../../new-assets/`. Bounds
 are source pixels `(x0, y0, x1, y1)`, with the right and bottom edges excluded; transparent
-padding is retained. The approach strips retain their full sheet height. All files under the
-skin folder, including prepared images not yet used by the scene, are included by
-`embed-assets`. See [asset-migration-plan.md](asset-migration-plan.md) for the remaining work.
+padding is retained. The approach strips retain their full sheet height.
 
 ---
 
 ## 6. Checks and tools
 
 - `cargo test -p glide-path-app`:
-  - **Skin validity:** the bundled skin loads and every file exists.
-  - **Anchor completeness:** each bundled plate covers every scenario, for both seats, and
+  - **Skin validity:** synthetic fixtures exercise discovery, validation and fallbacks without
+    requiring the separately distributed artwork.
+  - **Anchor completeness:** layouts cover every scenario, for both seats, and
     names any missing anchor.
   - **Catalogue:** every art key a scene uses is in `ArtKey::all()`.
   - **Choice coverage:** every bundled scenario is played for 60 turns, and every choice must
@@ -221,6 +356,10 @@ skin folder, including prepared images not yet used by the scene, are included b
 - **Coverage report:** `cargo test -p glide-path-app coverage_report -- --nocapture` lists the
   hand-drawn keys and plates. Information only.
 - **F3** in the game outlines every anchor, to line up hand-drawn plates.
+- To check a separately distributed default skin on Windows PowerShell, run
+  `$env:GLIDE_PATH_TEST_ASSETS = (Resolve-Path assets).Path` followed by
+  `cargo test -p glide-path-app external_default_skin_images_decode -- --ignored`.
+  Unset the variable afterward if it is no longer needed.
 
 ---
 
@@ -260,7 +399,7 @@ pilots' pace setting spaces their moves.
 
 ## 9. Open
 
-- **Hand-drawn art** to replace the placeholder skin.
+- **Default skin distribution:** hosting and packaging have not yet been decided.
 - **Skinning the menu's scenario card.** It is built from nodes, not from the scene.
 - **Sound effects** (original or CC0).
 - **A network game between two machines**, checked by hand in the window.

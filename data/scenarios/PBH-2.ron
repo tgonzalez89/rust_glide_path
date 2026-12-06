@@ -1,0 +1,10 @@
+// Source: approach_2_06.png header.
+ScenarioDef(
+  id: "PBH-2",
+  name: "PBH (Paro)",
+  tier: Expert,
+  route: "PBH-2",
+  profile: "Brisk",
+  modules: [Fuel, Timer],
+  abilities: 2,
+)

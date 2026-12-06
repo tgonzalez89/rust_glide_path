@@ -1,4 +1,7 @@
 /target/
+/assets/
+/data/custom/
+/new-assets/
 /coverage/
 *.profraw
 *.profdata
@@ -10,3 +13,5 @@
 Thumbs.db
 *.swp
 *.swo
+/docs/*.csv
+/docs/*plan*

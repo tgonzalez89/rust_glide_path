@@ -1,0 +1,10 @@
+// Source: approach_3_14.png header.
+ScenarioDef(
+  id: "CPT-2",
+  name: "CPT (Cape Town)",
+  tier: Routine,
+  route: "CPT-2",
+  profile: "Turbulent",
+  modules: [Fuel],
+  abilities: 1,
+)

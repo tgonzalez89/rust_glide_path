@@ -928,7 +928,9 @@ mod tests {
 
     #[test]
     fn traffic_die_scores_the_actual_opposite_control_die() -> Result<(), String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
         let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
         let mut view = engine.view(Seat::FirstOfficer);

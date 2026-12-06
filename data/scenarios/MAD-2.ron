@@ -1,0 +1,10 @@
+// Source: approach_3_06.png header.
+ScenarioDef(
+  id: "MAD-2",
+  name: "MAD (Madrid-Barajas)",
+  tier: Challenging,
+  route: "MAD-2",
+  profile: "Calm",
+  modules: [LateClearance, Trainee],
+  abilities: 1,
+)

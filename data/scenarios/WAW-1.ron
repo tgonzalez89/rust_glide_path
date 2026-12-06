@@ -1,0 +1,10 @@
+// Source: approach_3_07.png header.
+ScenarioDef(
+  id: "WAW-1",
+  name: "WAW (Warsaw)",
+  tier: Expert,
+  route: "WAW-1",
+  profile: "Brisk",
+  modules: [StuckGear, SystemFaults, Fuel, Wind],
+  abilities: 1,
+)

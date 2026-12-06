@@ -21,7 +21,7 @@ use glide_path_rules::{Action, CockpitView, DieId, Step};
 use tabletop_core::choice::Choice;
 
 use super::art::{Anchor, ArtKey, Board};
-use super::layout::{BoardLayout, Layout, Rect, track_top};
+use super::layout::{BoardLayout, Layout, Rect};
 
 /// How an element looks right now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,7 +127,11 @@ pub(crate) struct BoardScene {
 
 impl BoardScene {
     fn new(layout: BoardLayout) -> Self {
-        let plate = Element::new(ArtKey::Plate(layout.board), "", Anchor::Board);
+        let plate = Element::new(
+            layout.artwork.unwrap_or(ArtKey::Plate(layout.board)),
+            "",
+            Anchor::Board,
+        );
         Self {
             layout,
             elements: vec![plate],
@@ -192,12 +196,73 @@ impl Scene {
 
     /// The top of a track when its current space is in the frame.
     pub(crate) fn track_top(&self, board: Board) -> Option<f32> {
-        match board {
-            Board::Route => track_top(&self.route.layout, Anchor::Segment(self.route_current)),
-            Board::Descent => track_top(&self.descent.layout, Anchor::Step(self.descent_current)),
-            _ => None,
-        }
+        self.track_position(board).map(|(_, y)| y)
     }
+
+    pub(crate) fn preview_height(&self) -> f32 {
+        let pitch = |layout: &BoardLayout, a, b| {
+            layout
+                .get(a)
+                .zip(layout.get(b))
+                .map_or(0.0, |(a, b)| (a.y - b.y).abs())
+        };
+        4.0 * pitch(&self.route.layout, Anchor::Segment(0), Anchor::Segment(1)).max(pitch(
+            &self.descent.layout,
+            Anchor::Step(0),
+            Anchor::Step(1),
+        ))
+    }
+
+    pub(crate) fn track_position(&self, board: Board) -> Option<(f32, f32)> {
+        let (layout, current) = match board {
+            Board::Route => (&self.route.layout, Anchor::Segment(self.route_current)),
+            Board::Descent => (&self.descent.layout, Anchor::Step(self.descent_current)),
+            _ => return None,
+        };
+        let window = self.track_window(board)?;
+        let cell = layout.get(current)?;
+        Some((window.x - cell.x, self.preview_height() + window.y - cell.y))
+    }
+
+    pub(crate) fn track_window(&self, board: Board) -> Option<Rect> {
+        let opening = match board {
+            Board::Route => Anchor::ApproachWindow,
+            Board::Descent => Anchor::DescentWindow,
+            _ => return None,
+        };
+        self.main
+            .as_ref()
+            .unwrap_or(&self.track_frame)
+            .layout
+            .get(opening)
+    }
+}
+
+fn align_track(track: &mut BoardScene, frame: &BoardLayout, opening: Anchor, first: Anchor) {
+    if let Some((window, cell)) = frame.get(opening).zip(track.layout.get(first))
+        && cell.w > 0.0
+        && cell.h > 0.0
+    {
+        track.layout.scale(window.w / cell.w, window.h / cell.h);
+    } else {
+        eprintln!("Cannot align {:?} with {opening:?}", track.layout.board);
+    }
+}
+
+fn align_tracks(scene: &mut Scene) {
+    let frame = &scene.main.as_ref().unwrap_or(&scene.track_frame).layout;
+    align_track(
+        &mut scene.route,
+        frame,
+        Anchor::ApproachWindow,
+        Anchor::Segment(0),
+    );
+    align_track(
+        &mut scene.descent,
+        frame,
+        Anchor::DescentWindow,
+        Anchor::Step(0),
+    );
 }
 
 /// What the scene is built from, besides the layout.
@@ -260,6 +325,9 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
             let Some(module_layout) = layout.module_board(kind, input.view) else {
                 continue;
             };
+            if !module_fits(kind, main.as_ref(), &module_layout) {
+                continue;
+            }
             let station = match kind {
                 Board::Fuel => Some(glide_path_rules::StationKind::Fuel),
                 Board::Trainee => Some(glide_path_rules::StationKind::Training),
@@ -306,6 +374,7 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
             input.view.focus_tokens, input.view.retry
         ),
     };
+    align_tracks(&mut scene);
     let covered = |index: usize, scene: &Scene| {
         scene
             .boards()
@@ -330,6 +399,16 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
         });
     }
     scene
+}
+
+fn module_fits(kind: Board, main: Option<&BoardScene>, module: &BoardLayout) -> bool {
+    let fits = kind != Board::Icy || main.is_none_or(|b| BoardLayout::icy_fits(&b.layout, module));
+    if !fits {
+        eprintln!(
+            "Icy board does not fit its placement on the main board; using generated controls"
+        );
+    }
+    fits
 }
 
 /// The planned prompts: Ready, Focus, abilities, passing, and confirming a reroll.

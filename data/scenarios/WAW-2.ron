@@ -1,0 +1,10 @@
+// Source: approach_3_08.png header.
+ScenarioDef(
+  id: "WAW-2",
+  name: "WAW (Warsaw)",
+  tier: Challenging,
+  route: "WAW-2",
+  profile: "Calm",
+  modules: [StuckGear, SystemFaults, Fuel],
+  abilities: 1,
+)

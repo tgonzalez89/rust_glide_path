@@ -80,12 +80,16 @@ pub(crate) enum ArtKey {
     // Plates and tiles: the static backgrounds.
     /// A board's background.
     Plate(Board),
+    /// An illustrated board image from a specific skin layer.
+    BoardArtwork(usize),
     /// A route segment tile.
     RouteSegment,
     /// A complete illustrated approach track.
-    ApproachTrack(u8, u8),
+    ApproachTrack(usize),
     /// An illustrated scenario header.
-    ScenarioArtwork(u8, u8),
+    ScenarioArtwork(usize),
+    /// An illustrated altitude track.
+    AltitudeTrack(usize),
     /// A generated scenario header.
     ScenarioHeader,
     /// An invisible space over an illustrated track.
@@ -109,6 +113,8 @@ pub(crate) enum ArtKey {
     Plane,
     /// Traffic tokens on a segment.
     Traffic,
+    /// Penguin traffic tokens on a segment.
+    Penguin,
     /// A traffic die printed on a segment (rolled when the plane arrives).
     TrafficDie,
     /// An extra Traffic die placed on the panel.
@@ -181,12 +187,16 @@ pub(crate) enum ArtKey {
 pub(crate) enum Anchor {
     /// The whole board.
     Board,
+    /// Placement of the icy board over the main board.
+    IcyOrigin,
     /// The current approach space in the main board.
     ApproachWindow,
     /// The current altitude space in the main board.
     DescentWindow,
     /// The illustrated track, without its header.
     ApproachArtwork,
+    /// The illustrated altitude track.
+    AltitudeArtwork,
     /// A generated scenario header.
     ScenarioHeader,
     /// The cropped original scenario header.
@@ -281,7 +291,6 @@ pub(crate) const fn module_name(tag: ModuleTag) -> &'static str {
 }
 
 /// Every module.
-#[cfg(test)]
 pub(crate) const MODULES: [ModuleTag; 11] = [
     ModuleTag::Fuel,
     ModuleTag::FuelLeak,
@@ -296,7 +305,6 @@ pub(crate) const MODULES: [ModuleTag; 11] = [
     ModuleTag::LateClearance,
 ];
 
-#[cfg(test)]
 impl ArtKey {
     /// Every key, for the coverage report (a test checks that every key a scene uses is here).
     pub(crate) fn all() -> Vec<Self> {
@@ -310,6 +318,7 @@ impl ArtKey {
             Self::Ground,
             Self::Plane,
             Self::Traffic,
+            Self::Penguin,
             Self::TrafficDie,
             Self::CardTitle,
             Self::CardDescription,
@@ -351,12 +360,6 @@ impl ArtKey {
             Self::Slot(None),
             Self::MainSlot(None),
         ];
-        for (sheet, count) in [(1, 21), (2, 20), (3, 14)] {
-            for column in 1..=count {
-                keys.push(Self::ApproachTrack(sheet, column));
-                keys.push(Self::ScenarioArtwork(sheet, column));
-            }
-        }
         keys.extend(
             [
                 Board::Main,

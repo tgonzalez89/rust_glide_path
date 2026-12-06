@@ -1,0 +1,9 @@
+// Source: approach_2_01.png header.
+ScenarioDef(
+  id: "ATL-1",
+  name: "ATL (Hartsfield-Jackson)",
+  tier: Routine,
+  route: "ATL-1",
+  profile: "Calm",
+  modules: [Trainee],
+)

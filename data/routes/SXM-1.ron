@@ -1,0 +1,12 @@
+// Source: approach_3_11.png. Spaces are start first.
+RouteDef(
+  id: "SXM-1",
+  name: "SXM (Princess Juliana)",
+  segments: [
+    (traffic_dice: 3, heading: Some([-2, -1])),
+    (),
+    (traffic: 1, heading: Some([-2])),
+    (traffic: 1),
+    (traffic: 2),
+  ],
+)

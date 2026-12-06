@@ -1,0 +1,11 @@
+// Source: approach_2_20.png header.
+ScenarioDef(
+  id: "NZIR-4",
+  name: "NZIR (Ice Runway)",
+  tier: Expert,
+  route: "NZIR-4",
+  profile: "Brisk",
+  modules: [Wind, IcyRunway],
+  wind_reverse: true,
+  abilities: 1,
+)

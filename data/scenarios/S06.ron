@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S06",
+  name: "Warning Lights",
+  tier: Challenging,
+  route: "R04",
+  profile: "Brisk",
+  modules: [SystemFaults],
+  abilities: 2,
+)

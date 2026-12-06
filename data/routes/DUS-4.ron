@@ -1,0 +1,15 @@
+// Source: approach_2_16.png. Spaces are start first.
+RouteDef(
+  id: "DUS-4",
+  name: "DUS (Düsseldorf)",
+  segments: [
+    (traffic: 1, traffic_dice: 2),
+    (heading: Some([1])),
+    (traffic_dice: 1),
+    (traffic: 1, traffic_dice: 2, heading: Some([-2, -1])),
+    (traffic: 2),
+    (traffic: 1, traffic_dice: 1, heading: Some([1, 2])),
+    (traffic: 3),
+    (traffic: 2),
+  ],
+)

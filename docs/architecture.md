@@ -63,14 +63,15 @@ flowchart TB
 ```
 
 Arrows only point down. `tabletop-core` has no I/O and no threads. The rules crate depends only
-on `tabletop-core` (plus `serde`, `ron` and `thiserror`), so it can be tested without threads,
-sockets or files.
+on `tabletop-core` (plus `serde`, `ron` and `thiserror`); gameplay is independent of files,
+while the external catalogue loader reads RON data from disk.
 
 `rust_glide_path` layout:
 
 ```text
 Cargo.toml                  # [workspace]: members, package metadata, lints, dependencies
 .cargo/config.toml          # cargo lint / cargo test-all, and the [patch] to ../rust_tabletop
+data/                       # versioned official RON catalogue; optional ignored custom overrides
 crates/
   glide-path-rules/         # state, panel, route, descent, phases, modules, abilities, data loading
     src/game/               # GlidePath and impl Game; phases and actions; round; turn; abilities
@@ -80,7 +81,6 @@ crates/
     src/formulas.rs         # the rules' arithmetic, shared with the AI
     src/view.rs             # CockpitView and its questions for front ends
     src/testing.rs          # shared test helpers (games in Placement, acting as a seat)
-    data/                   # routes/*.ron, profiles/*.ron, scenarios/*.ron (embedded with include_str!)
     tests/                  # conformance and golden games
   glide-path-ai/            # Random and Steady pilots, weights, the AI catalogue, play/in_parallel
     examples/               # survey and tune (AI evaluation tools)
@@ -448,11 +448,14 @@ are `WithConsent`: the partner saw them, so taking one back needs both pilots to
 
 ### 4.7 Data files (RON)
 
-Routes, descent profiles and scenarios are RON files under `data/`, embedded with
-`include_str!` and deserialised into `RouteDef` / `ProfileDef` / `ScenarioDef`. `Catalogue`
-validates them and resolves a scenario into a `Scenario`. The checks that need no catalogue are
+Routes, descent profiles and scenarios are external RON files under `data/`, deserialised into
+`RouteDef` / `ProfileDef` / `ScenarioDef` at startup. `catalogue.ron` declares the format
+version and scenario ordering; `custom/` may add definitions or replace an official definition
+with the same ID. Duplicates within either layer and invalid data fail with diagnostics.
+`Catalogue` validates the merged data and resolves a scenario into a `Scenario`. Both front ends
+use the same loaded catalogue. The checks that need no catalogue are
 `Scenario::validate()` (with `Tuning::validate()`); `Core::new` runs them too, so a scenario from
-a save or a host is held to the same rules as bundled data:
+a save or a host is held to the same rules as the external catalogue:
 
 Difficulty tiers are required on scenario definitions, not routes: scenarios sharing a route can
 have different difficulty labels.
@@ -473,24 +476,27 @@ have different difficulty labels.
   check accounts for the configured dice, rungs and applicable modules; it is a necessary
   condition, not a guarantee of winning.
 
-A test loads every bundled file, so invalid data fails the tests. Balance values (start drag,
+A test loads every official file independently of user custom files, so invalid official data
+fails the tests. Balance values (start drag,
 max tilt, fuel, Wind ring values, icy rungs, timer, …) are `Tuning` fields with defaults, checked
 for bounds (dice per seat, tilt, dial values, rung faces, timer).
 
-The artwork-derived scenarios and routes use matching sheet-and-column IDs (`ART-S3-01` and
-`ART-R3-01`, for example). A route also records whether its traffic markers are airplanes or
-penguins; rendering penguin artwork is deferred to phase C of the asset migration.
+The artwork-derived scenarios and routes use matching airport-based IDs (`KBP-1`, for
+example); duplicates are numbered in source-sheet order. A route also records whether its traffic markers are airplanes or
+penguins; both have artwork and code-drawn fallback.
 The public cockpit view carries the scenario ID for artwork selection; an older view without
 that field decodes with an empty ID and uses a generated header. The ID is reconstructed from
-the unchanged scenario configuration when a save or replay starts.
+the saved scenario configuration when a save or replay starts. The host resolves the scenario
+before starting a network game; saves and replays retain the resolved configuration rather
+than reading the current files again.
 
 ```ron
-// data/scenarios/s08.ron
+// data/scenarios/S08.ron
 ScenarioDef(
   id: "S08",
   name: "Black Ice",
   tier: Challenging,
-  route: "TVL",
+  route: "R05",
   profile: "Calm",
   modules: [IcyRunway],
   abilities: 2,
@@ -572,10 +578,13 @@ The window (`ui/bevy_ui`, Bevy UI):
   - Every choice is a click on an element or a prompt button. A test plays every scenario
     and checks that the folded choice list is never the only way.
 - **Drawing** (`draw.rs`): every art key has a code-drawn look (an exhaustive `match`).
-  - A skin (`assets/skin/skin.ron`, `ui/skin.rs`) can replace any key with an image, and
-    any board's anchors with those of a hand-drawn plate when the plate covers the board.
-  - The skin is read from the assets folder, or built into the binary with the
-    `embed-assets` feature.
+  - Skins use conventional image paths (`ui/asset_paths.rs`) and metadata in `skin.ron`
+    (`ui/skin.rs`). Route and scenario artwork is keyed independently by rules ID.
+    Illustrated boards and sliding tracks use validated reference-canvas geometry from the
+    same skin as their images. Each track is fitted and clipped to its resolved opening;
+    track IDs and row counts must match, and optional printed-profile metadata can impose
+    additional compatibility checks.
+  - The skin is read from the external assets folder. The font is built into the binary.
 - **Motion** (`ui/motion.rs`, `animate.rs`): each new scene is compared with the last one the
   same pilot saw. The plane slides, the needle turns, dice roll and drop in, and traffic
   comes and goes. The UI scales with the window.
@@ -625,8 +634,9 @@ The window (`ui/bevy_ui`, Bevy UI):
 Done: the engine (in `rust_tabletop`); the full rules with every module and ability; the
 terminal front end with local, hot-seat and network play and saves; the Random and Steady
 computer pilots; a code review and its fixes; scenario balancing against the Steady pilot;
-the graphical front end ([gui.md](gui.md)) with a placeholder sample skin.
-Open: hand-drawn art, sound, and whether to move the generic Bevy menu into
+the graphical front end ([gui.md](gui.md)) with a separately distributed default skin and
+code-drawn fallback.
+Open: default skin distribution, sound, and whether to move the generic Bevy menu into
 `rust_tabletop`. Engine changes Glide Path needs go into `rust_tabletop`, with tests there.
 
 ---

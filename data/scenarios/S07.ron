@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S07",
+  name: "Running on Fumes",
+  tier: Challenging,
+  route: "R03",
+  profile: "Calm",
+  modules: [Fuel],
+  abilities: 2,
+)

@@ -1,0 +1,10 @@
+// Source: approach_1_07.png header.
+ScenarioDef(
+  id: "HND-2",
+  name: "HND (Haneda)",
+  tier: Expert,
+  route: "HND-2",
+  profile: "Brisk",
+  modules: [Fuel, Trainee],
+  abilities: 1,
+)

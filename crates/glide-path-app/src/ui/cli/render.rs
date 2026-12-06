@@ -259,7 +259,9 @@ mod tests {
 
     #[test]
     fn the_cockpit_shows_route_panel_and_hand() -> Result<(), String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
         let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
         let text = cockpit(&engine.view(Seat::Captain)).join("\n");
@@ -272,7 +274,9 @@ mod tests {
 
     #[test]
     fn route_events_and_radio_silence_are_visible() -> Result<(), String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         for (id, marker) in [("S10", "!Fault"), ("S09", "!RadioSilence")] {
             let scenario = catalogue.scenario(id).map_err(|e| e.to_string())?;
             let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;

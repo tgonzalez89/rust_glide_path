@@ -1,0 +1,8 @@
+ScenarioDef(
+  id: "S02",
+  name: "Coastal Approach",
+  tier: Routine,
+  route: "R02",
+  profile: "Calm",
+  abilities: 1,
+)

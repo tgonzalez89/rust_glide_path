@@ -14,7 +14,8 @@ use tabletop_net::Encoding;
 use tabletop_testkit::{Failure, NetPlan, Plan, network_play, random_play_saved, walked};
 
 fn scenarios() -> Result<Vec<Scenario>, Failure> {
-    let catalogue = Catalogue::bundled().map_err(|e| Failure(e.to_string()))?;
+    let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+        .map_err(|e| Failure(e.to_string()))?;
     catalogue
         .scenarios()
         .iter()
@@ -189,187 +190,85 @@ const EXPECTED_GAMES: &[(&str, &str)] = &[
     ("S12", "Lost: Attitude or Thrust was left empty (round 3)"),
     ("S13", "Lost: out of fuel (round 6)"),
     ("S14", "Lost: Attitude or Thrust was left empty (round 4)"),
-    ("ART-S1-01", "Lost: landed short of the runway (round 6)"),
+    ("YUL", "Lost: landed short of the runway (round 6)"),
+    ("HND-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("KUL-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("TGU-1", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("KUL-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("TGU-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("HND-2", "Lost: Attitude or Thrust was left empty (round 1)"),
+    ("LGA-1", "Lost: Attitude or Thrust was left empty (round 4)"),
+    ("LGA-2", "Lost: landed short of the runway (round 6)"),
+    ("DUS-1", "Lost: Attitude or Thrust was left empty (round 6)"),
+    ("DUS-2", "Lost: Attitude or Thrust was left empty (round 6)"),
+    ("CDG-1", "Lost: Attitude or Thrust was left empty (round 1)"),
+    ("CDG-2", "Lost: landed short of the runway (round 6)"),
+    ("TER-1", "Lost: Attitude or Thrust was left empty (round 3)"),
     (
-        "ART-S1-02",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S1-03",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S1-04",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S1-05",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S1-06",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S1-07",
-        "Lost: Attitude or Thrust was left empty (round 1)",
-    ),
-    (
-        "ART-S1-08",
-        "Lost: Attitude or Thrust was left empty (round 4)",
-    ),
-    ("ART-S1-09", "Lost: landed short of the runway (round 6)"),
-    (
-        "ART-S1-10",
-        "Lost: Attitude or Thrust was left empty (round 6)",
-    ),
-    (
-        "ART-S1-11",
-        "Lost: Attitude or Thrust was left empty (round 6)",
-    ),
-    (
-        "ART-S1-12",
-        "Lost: Attitude or Thrust was left empty (round 1)",
-    ),
-    ("ART-S1-13", "Lost: landed short of the runway (round 6)"),
-    (
-        "ART-S1-14",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S1-15",
+        "TER-2",
         "Lost: off course (tilt outside the heading window) (round 1)",
     ),
-    ("ART-S1-16", "Lost: out of fuel (round 5)"),
+    ("NZIR-1", "Lost: out of fuel (round 5)"),
     (
-        "ART-S1-17",
+        "NZIR-2",
         "Lost: Attitude or Thrust was left empty (round 3)",
     ),
+    ("BUD-1", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("BUD-2", "Lost: Attitude or Thrust was left empty (round 4)"),
+    ("BLQ-1", "Lost: Attitude or Thrust was left empty (round 1)"),
+    ("BLQ-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("ATL-1", "Lost: landed short of the runway (round 6)"),
+    ("ATL-2", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("GIG-1", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("GIG-2", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("PBH-1", "Lost: Attitude or Thrust was left empty (round 1)"),
+    ("PBH-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("OSL-1", "Lost: Attitude or Thrust was left empty (round 1)"),
+    ("OSL-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("KEF-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("KEF-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("LHR-1", "Lost: Attitude or Thrust was left empty (round 2)"),
+    ("LHR-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("PRG-1", "Lost: landed short of the runway (round 6)"),
+    ("PRG-2", "Lost: Attitude or Thrust was left empty (round 4)"),
+    ("DUS-3", "Lost: landed short of the runway (round 6)"),
+    ("DUS-4", "Lost: landed short of the runway (round 6)"),
     (
-        "ART-S1-18",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S1-19",
-        "Lost: Attitude or Thrust was left empty (round 4)",
-    ),
-    (
-        "ART-S1-20",
-        "Lost: Attitude or Thrust was left empty (round 1)",
-    ),
-    (
-        "ART-S1-21",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    ("ART-S2-01", "Lost: landed short of the runway (round 6)"),
-    (
-        "ART-S2-02",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S2-03",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S2-04",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S2-05",
-        "Lost: Attitude or Thrust was left empty (round 1)",
-    ),
-    (
-        "ART-S2-06",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S2-07",
-        "Lost: Attitude or Thrust was left empty (round 1)",
-    ),
-    (
-        "ART-S2-08",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S2-09",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S2-10",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S2-11",
-        "Lost: Attitude or Thrust was left empty (round 2)",
-    ),
-    (
-        "ART-S2-12",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    ("ART-S2-13", "Lost: landed short of the runway (round 6)"),
-    (
-        "ART-S2-14",
-        "Lost: Attitude or Thrust was left empty (round 4)",
-    ),
-    ("ART-S2-15", "Lost: landed short of the runway (round 6)"),
-    ("ART-S2-16", "Lost: landed short of the runway (round 6)"),
-    (
-        "ART-S2-17",
+        "TER-3",
         "Lost: off course (tilt outside the heading window) (round 2)",
     ),
     (
-        "ART-S2-18",
+        "TER-4",
         "Lost: off course (tilt outside the heading window) (round 2)",
     ),
-    ("ART-S2-19", "Lost: out of fuel (round 5)"),
+    ("NZIR-3", "Lost: out of fuel (round 5)"),
     (
-        "ART-S2-20",
+        "NZIR-4",
         "Lost: Attitude or Thrust was left empty (round 3)",
     ),
+    ("KBP-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("KBP-2", "Lost: landed short of the runway (round 6)"),
+    ("PEK-1", "Lost: collision with traffic (round 1)"),
+    ("PEK-2", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("MAD-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("MAD-2", "Lost: Attitude or Thrust was left empty (round 4)"),
     (
-        "ART-S3-01",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    ("ART-S3-02", "Lost: landed short of the runway (round 6)"),
-    ("ART-S3-03", "Lost: collision with traffic (round 1)"),
-    (
-        "ART-S3-04",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S3-05",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    (
-        "ART-S3-06",
-        "Lost: Attitude or Thrust was left empty (round 4)",
-    ),
-    (
-        "ART-S3-07",
+        "WAW-1",
         "Lost: off course (tilt outside the heading window) (round 1)",
     ),
     (
-        "ART-S3-08",
+        "WAW-2",
         "Lost: off course (tilt outside the heading window) (round 5)",
     ),
+    ("SYD-1", "Lost: Attitude or Thrust was left empty (round 3)"),
+    ("SYD-2", "Lost: collision with traffic (round 3)"),
+    ("SXM-1", "Lost: collision with traffic (round 5)"),
+    ("SXM-2", "Lost: Attitude or Thrust was left empty (round 5)"),
     (
-        "ART-S3-09",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
-    ("ART-S3-10", "Lost: collision with traffic (round 3)"),
-    ("ART-S3-11", "Lost: collision with traffic (round 5)"),
-    (
-        "ART-S3-12",
-        "Lost: Attitude or Thrust was left empty (round 5)",
-    ),
-    (
-        "ART-S3-13",
+        "CPT-1",
         "Lost: off course (tilt outside the heading window) (round 1)",
     ),
-    (
-        "ART-S3-14",
-        "Lost: Attitude or Thrust was left empty (round 3)",
-    ),
+    ("CPT-2", "Lost: Attitude or Thrust was left empty (round 3)"),
 ];
 
 #[test]

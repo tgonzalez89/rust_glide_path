@@ -1,0 +1,10 @@
+// Source: approach_1_20.png header.
+ScenarioDef(
+  id: "BLQ-1",
+  name: "BLQ (Guglielmo Marconi)",
+  tier: Expert,
+  route: "BLQ-1",
+  profile: "Brisk",
+  modules: [Fuel],
+  abilities: 1,
+)

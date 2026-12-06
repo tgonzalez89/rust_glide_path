@@ -1,0 +1,10 @@
+// Source: approach_1_04.png header.
+ScenarioDef(
+  id: "TGU-1",
+  name: "TGU (Toncontín)",
+  tier: Expert,
+  route: "TGU-1",
+  profile: "Brisk",
+  modules: [Fuel, Wind],
+  abilities: 2,
+)

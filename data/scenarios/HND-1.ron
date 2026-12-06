@@ -1,0 +1,8 @@
+// Source: approach_1_02.png header.
+ScenarioDef(
+  id: "HND-1",
+  name: "HND (Haneda)",
+  tier: Routine,
+  route: "HND-1",
+  profile: "Calm",
+)

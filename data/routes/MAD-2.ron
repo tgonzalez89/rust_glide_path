@@ -1,0 +1,14 @@
+// Source: approach_3_06.png. Spaces are start first.
+RouteDef(
+  id: "MAD-2",
+  name: "MAD (Madrid-Barajas)",
+  segments: [
+    (traffic_dice: 4),
+    (traffic: 1, heading: Some([0, 1])),
+    (traffic_dice: 1, heading: Some([-1, 0])),
+    (traffic: 1),
+    (traffic: 1, traffic_dice: 1, heading: Some([-2, -1])),
+    (traffic: 1),
+    (traffic: 2),
+  ],
+)

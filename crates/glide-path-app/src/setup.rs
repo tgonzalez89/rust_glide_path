@@ -354,7 +354,9 @@ pub(crate) mod tests {
     const TICK: Duration = Duration::from_millis(5);
 
     pub(crate) fn scenario() -> Result<Scenario, String> {
-        let catalogue = Catalogue::bundled().map_err(|e| e.to_string())?;
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
         catalogue.scenario("S00").map_err(|e| e.to_string())
     }
 

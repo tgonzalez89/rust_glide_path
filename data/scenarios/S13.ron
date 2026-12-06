@@ -1,0 +1,9 @@
+ScenarioDef(
+  id: "S13",
+  name: "Holding Over Saltmere",
+  tier: Legendary,
+  route: "R08",
+  profile: "Tempest",
+  modules: [Fuel, Timer],
+  abilities: 2,
+)

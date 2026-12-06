@@ -1,9 +1,0 @@
-// Source: approach_2_08.png header.
-ScenarioDef(
-  id: "ART-S2-08",
-  name: "Gardermoen (OSL, 2-08)",
-  tier: Routine,
-  route: "ART-R2-08",
-  profile: "Calm",
-  modules: [Fuel],
-)
