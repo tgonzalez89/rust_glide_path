@@ -200,17 +200,44 @@ impl Scene {
     }
 
     pub(crate) fn preview_height(&self) -> f32 {
-        let pitch = |layout: &BoardLayout, a, b| {
+        [
+            (Board::Route, &self.route.layout, Anchor::Segment(0)),
+            (Board::Descent, &self.descent.layout, Anchor::Step(0)),
+        ]
+        .into_iter()
+        .filter_map(|(board, layout, first)| {
             layout
-                .get(a)
-                .zip(layout.get(b))
-                .map_or(0.0, |(a, b)| (a.y - b.y).abs())
-        };
-        4.0 * pitch(&self.route.layout, Anchor::Segment(0), Anchor::Segment(1)).max(pitch(
-            &self.descent.layout,
-            Anchor::Step(0),
-            Anchor::Step(1),
-        ))
+                .get(first)
+                .zip(self.track_window(board))
+                .map(|(cell, window)| cell.y - window.y)
+        })
+        .fold(0.0, f32::max)
+    }
+
+    /// Space needed below the board when the last track spaces reach the openings.
+    #[cfg(any(feature = "bevy", test))]
+    pub(crate) fn track_tail_height(&self) -> f32 {
+        let frame = &self.main.as_ref().unwrap_or(&self.track_frame).layout;
+        [
+            (Board::Route, &self.route.layout),
+            (Board::Descent, &self.descent.layout),
+        ]
+        .into_iter()
+        .filter_map(|(board, layout)| {
+            let top_cell = layout
+                .anchors()
+                .iter()
+                .filter_map(|(anchor, rect)| match (board, anchor) {
+                    (Board::Route, Anchor::Segment(_)) | (Board::Descent, Anchor::Step(_)) => {
+                        Some(rect.y)
+                    }
+                    _ => None,
+                })
+                .min_by(f32::total_cmp)?;
+            let window = self.track_window(board)?;
+            Some(layout.height - top_cell + window.y - frame.height)
+        })
+        .fold(0.0, f32::max)
     }
 
     pub(crate) fn track_position(&self, board: Board) -> Option<(f32, f32)> {

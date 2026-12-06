@@ -382,14 +382,21 @@ fn panel_elements(
             Look::Idle
         };
         let values = values_label(slot);
+        let illustrated = board.layout.artwork.is_some();
         board.elements.push(
             Element::new(
-                if main {
+                if illustrated {
+                    ArtKey::RouteSpace
+                } else if main {
                     ArtKey::MainSlot(seat)
                 } else {
                     ArtKey::Slot(seat)
                 },
-                values.clone(),
+                if illustrated {
+                    String::new()
+                } else {
+                    values.clone()
+                },
                 at,
             )
             .look(look)
@@ -418,32 +425,38 @@ fn panel_elements(
             board.elements.push(piece);
         }
         if has_lights(station) && board.layout.board != Board::Icy {
-            let state = if slot.deployed { "on" } else { "off" };
-            board.elements.push(
-                Element::new(
-                    if main {
-                        ArtKey::MainLight(slot.deployed)
-                    } else {
-                        ArtKey::Light(slot.deployed)
-                    },
-                    "",
-                    Anchor::SlotLight(slot.id),
-                )
-                .hint(format!("{}: light {state}.", slot.id)),
-            );
-            if main {
-                board.elements.push(
-                    Element::new(
-                        ArtKey::Switch,
-                        "",
-                        Anchor::SlotSwitch(slot.id, slot.deployed),
-                    )
-                    .hint(format!("{}: light {state}.", slot.id)),
-                );
-            }
+            slot_lights(&mut board, slot, main, illustrated);
         }
     }
     board
+}
+
+fn slot_lights(board: &mut BoardScene, slot: &Slot, main: bool, illustrated: bool) {
+    let state = if slot.deployed { "on" } else { "off" };
+    if !illustrated {
+        board.elements.push(
+            Element::new(
+                if main {
+                    ArtKey::MainLight(slot.deployed)
+                } else {
+                    ArtKey::Light(slot.deployed)
+                },
+                "",
+                Anchor::SlotLight(slot.id),
+            )
+            .hint(format!("{}: light {state}.", slot.id)),
+        );
+    }
+    if main {
+        board.elements.push(
+            Element::new(
+                ArtKey::Switch,
+                "",
+                Anchor::SlotSwitch(slot.id, slot.deployed),
+            )
+            .hint(format!("{}: light {state}.", slot.id)),
+        );
+    }
 }
 
 /// Illustrated module with its interactive spaces and live pieces.
@@ -485,11 +498,12 @@ pub(super) fn module_board(input: Input<'_>, layout: BoardLayout, panel: &Panel)
     match kind {
         Board::Fuel => {
             if let Some(fuel) = &view.modules.fuel {
-                board.elements.push(
+                let mut marker =
                     Element::new(ArtKey::FuelMarker, fuel.level_label(), Anchor::FuelMarker).hint(
                         format!("Fuel: {}. X means the flight is lost.", fuel.level_label()),
-                    ),
-                );
+                    );
+                marker.turn = board.layout.turn(Anchor::FuelMarker);
+                board.elements.push(marker);
             }
         }
         Board::Trainee => {
@@ -512,12 +526,13 @@ pub(super) fn module_board(input: Input<'_>, layout: BoardLayout, panel: &Panel)
             }
         }
         Board::Icy => {
-            board.elements.push(
+            let mut marker =
                 Element::new(ArtKey::BrakeMarker, "", Anchor::BrakeMarker).hint(format!(
                     "Icy brakes: {} rungs completed.",
                     view.modules.icy.as_ref().map_or(0, |icy| icy.completed)
-                )),
-            );
+                ));
+            marker.turn = board.layout.turn(Anchor::BrakeMarker);
+            board.elements.push(marker);
         }
         Board::Wind => {
             if let Some(wind) = &view.modules.wind {
@@ -562,22 +577,22 @@ pub(super) fn main(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> Boar
         .hint(hints::tilt(view.tilt, view.tuning.max_tilt));
     axis.turn = horizon_turn(view.tilt, view.tuning.max_tilt);
     board.elements.push(axis);
-    board.elements.push(
-        Element::new(ArtKey::DragMarker(Seat::Captain), "", Anchor::LowMarker)
-            .hint(format!("Low drag threshold: {}.", view.low)),
-    );
-    board.elements.push(
-        Element::new(
-            ArtKey::DragMarker(Seat::FirstOfficer),
-            "",
-            Anchor::HighMarker,
-        )
-        .hint(format!("High drag threshold: {}.", view.high)),
-    );
-    board.elements.push(
-        Element::new(ArtKey::BrakeMarker, "", Anchor::BrakeMarker)
-            .hint(format!("Brake rating: {}.", view.brake_rating)),
-    );
+    let mut low = Element::new(ArtKey::DragMarker(Seat::Captain), "", Anchor::LowMarker)
+        .hint(format!("Low drag threshold: {}.", view.low));
+    low.turn = board.layout.turn(Anchor::LowMarker);
+    board.elements.push(low);
+    let mut high = Element::new(
+        ArtKey::DragMarker(Seat::FirstOfficer),
+        "",
+        Anchor::HighMarker,
+    )
+    .hint(format!("High drag threshold: {}.", view.high));
+    high.turn = board.layout.turn(Anchor::HighMarker);
+    board.elements.push(high);
+    let mut brake = Element::new(ArtKey::BrakeMarker, "", Anchor::BrakeMarker)
+        .hint(format!("Brake rating: {}.", view.brake_rating));
+    brake.turn = board.layout.turn(Anchor::BrakeMarker);
+    board.elements.push(brake);
     for n in 0..usize::from(view.focus_tokens) {
         board.elements.push(
             Element::new(ArtKey::Focus, "F", Anchor::FocusToken(n))

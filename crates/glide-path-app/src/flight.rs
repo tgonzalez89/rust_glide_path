@@ -247,14 +247,7 @@ impl Flight {
             return None;
         }
         let view = self.acting.and_then(|seat| self.model.view_of(seat))?;
-        if let Some(Choice::Done(_, action)) =
-            view.options(self.path.steps()).into_iter().nth(index)
-            && let Some(danger) = warning(view, &action)
-        {
-            self.pending = Some((action, danger));
-            return Some(Picked::Deeper);
-        }
-        self.path.pick(view, index)
+        pick_step(view, &mut self.path, &mut self.pending, index)
     }
 
     /// Why the action just chosen is held back, until it is confirmed or taken back.
@@ -284,6 +277,44 @@ impl Flight {
             // A closed session shows up as the game ending on the next poll.
             let _ = handle.submit(action);
         }
+    }
+}
+
+fn pick_step(
+    view: &CockpitView,
+    path: &mut ChoicePath<Step>,
+    pending: &mut Option<(Action, Danger)>,
+    index: usize,
+) -> Option<Picked<Action>> {
+    let choice = view.options(path.steps()).into_iter().nth(index)?;
+    let action = match &choice {
+        Choice::Done(_, action) => Some(action.clone()),
+        Choice::More(Step::Slot(slot)) => implicit_no_focus(view, path.steps(), *slot),
+        Choice::More(_) => None,
+    };
+    if let Some(action) = action {
+        if let Some(danger) = warning(view, &action) {
+            *pending = Some((action, danger));
+            return Some(Picked::Deeper);
+        }
+        if matches!(choice, Choice::More(_)) {
+            path.reset();
+            return Some(Picked::Action(action));
+        }
+    }
+    path.pick(view, index)
+}
+
+fn implicit_no_focus(
+    view: &CockpitView,
+    steps: &[Step],
+    slot: glide_path_rules::SlotId,
+) -> Option<Action> {
+    let mut path = steps.to_vec();
+    path.push(Step::Slot(slot));
+    match view.options(&path).as_slice() {
+        [Choice::Done(Step::Focus(0), action)] => Some(action.clone()),
+        _ => None,
     }
 }
 
@@ -348,13 +379,74 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant};
 
-    use glide_path_rules::{Die, DieId};
+    use glide_path_rules::{Catalogue, Die, DieId, GlidePath, SlotId, StationKind};
+    use tabletop_core::Engine;
 
     use super::*;
     use crate::setup::tests::{settle, two_people, two_people_with_ability};
 
     const CPT: Seat = Seat::Captain;
     const FO: Seat = Seat::FirstOfficer;
+
+    #[test]
+    fn only_a_single_no_focus_placement_is_implicit() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string())?;
+        let scenario = catalogue
+            .scenario("S00")
+            .map_err(|error| error.to_string())?;
+        let (mut engine, _) =
+            Engine::<GlidePath>::new(scenario, 9).map_err(|error| error.to_string())?;
+        for seat in [CPT, FO] {
+            engine
+                .submit(seat, Action::Ready, Duration::ZERO)
+                .map_err(|error| error.to_string())?;
+        }
+        let mut view = engine.view(CPT);
+        view.focus_tokens = 2;
+        view.hand.first_mut().ok_or("no dice")?.value = 2;
+        let die = *view.hand.first().ok_or("no die")?;
+        let steps = [Step::Die(die)];
+        for station in [StationKind::Gear, StationKind::Brakes] {
+            let slot = SlotId::new(station, 0);
+            let mut path = ChoicePath::new();
+            let mut pending = None;
+            let die_choice = path
+                .options(&view)
+                .iter()
+                .position(|choice| *choice.step() == Step::Die(die))
+                .ok_or("die choice")?;
+            assert_eq!(
+                pick_step(&view, &mut path, &mut pending, die_choice),
+                Some(Picked::Deeper)
+            );
+            let slot_choice = path
+                .options(&view)
+                .iter()
+                .position(|choice| *choice.step() == Step::Slot(slot))
+                .ok_or("slot choice")?;
+            assert_eq!(
+                pick_step(&view, &mut path, &mut pending, slot_choice),
+                Some(Picked::Action(Action::PlaceDie {
+                    die: die.id,
+                    slot,
+                    focus: 0
+                }))
+            );
+            assert_eq!(path.steps(), &[]);
+            assert!(pending.is_none());
+        }
+        assert_eq!(
+            implicit_no_focus(&view, &steps, SlotId::new(StationKind::Gear, 1)),
+            None
+        );
+        assert_eq!(
+            implicit_no_focus(&view, &steps, SlotId::new(StationKind::Comms, 0)),
+            None
+        );
+        Ok(())
+    }
 
     #[test]
     fn hot_seat_never_narrates_a_hand() {

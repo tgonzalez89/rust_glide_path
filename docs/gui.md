@@ -74,8 +74,8 @@ rebuild.
   openings in the main-board header. Approach and altitude artwork, generated tracks and
   scenario headers resolve independently. The header
   is attached above the runway and slides with the approach track. The openings show the
-  current spaces; up to four spaces ahead are visible above. A route overview beside the tracks
-  keeps the full route and distant choices visible. The default skin combines the common controls and instruments on the main
+  current spaces; the exposed lengths above and below the board fit both tracks throughout
+  their movement. The default skin combines the common controls and instruments on the main
   board; the hand, readouts and module-specific slots remain beside it. Without that artwork,
   the panel and instruments use the separate code-drawn layout.
   On the right:
@@ -98,7 +98,6 @@ rebuild.
 | Main | 485.6×680 in the default skin | Common die spaces, live switches, axis indicator, aerodynamic and brake markers, and held tokens. Tracks slide behind its openings. |
 | Module artwork | Fuel left, Trainee below, Wind and Faults right, Icy over the brakes | Interactive spaces and markers follow the rules state; nonstandard tracks or missing artwork fall back to the code-drawn module widgets and slots. Fault blockers prohibit placement until cleared. |
 | Route | A column of 124×72 spaces, the runway and scenario header on top | Illustrated tracks retain printed setup symbols; live traffic planes are overlaid. Generated tracks show traffic dice, heading limits and event badges from the rules. |
-| Route overview | Compact rows for the complete route | Shows traffic, dice, headings and events, including spaces outside the preview; reachable segments can be selected here or with a button. |
 | Descent | A column of 124×72 steps, the ground on top | Illustrated profiles retain their printed player and weather symbols; live retry tokens are overlaid. Generated profiles show all details. |
 | Panel | Stations in rows wrapping at 420 px; more than six slots take two rows | 46 px slots, lights under ordered stations, blockers, placed dice. |
 | Instruments | 424×156 | Tilt dial with a turning horizon bar, speed scale 2–12 coloured by drag zone, focus and retry token spots, readouts. |
@@ -215,10 +214,15 @@ The required entries are:
 positions in speed order 2–12; `Brakes` has seven in rating order 0–6; `Fuel` has 22
 in level order 20 down to -1 (X); `Icy` has five in completed-rung order 0–4. Values
 outside these ranges are clamped. Each rectangle specifies the marker's position and size.
+Optional `track_rotations` entries use the same track names and one clockwise angle in degrees
+per position, for example `(Brakes, [0, 0, -20, -40, -60, -80, -100])`. Omitted tracks
+default to zero rotation.
 `supplies` is a list such as `(Focus, (area: (26, 726, 145, 96), size: 36, columns: 6,
 fill: 0.9))`. The grid fits the current number of tokens inside `area`, caps each grid cell
 at `size`, uses at most `columns` columns, and sizes the token to `fill` (0–1] of the cell.
-The same fields are required for `Retry`.
+The same fields are required for `Retry`. Optional `positions: [(x, y, w, h), ...]` places
+tokens in those exact rectangles in order; if there are more tokens than positions, the grid
+is used instead.
 
 Optional `pivots` entries are `(Axis, (x, y))` on Main and `(WindPlane, (x, y))` or
 `(Board, (x, y))` on Wind. The point is relative to that anchor's top-left; the default is
@@ -278,7 +282,7 @@ are always drawn by code.
 
 | Category | Paths |
 |---|---|
-| Boards | `boards/{main,panel,route,route_overview,descent,hand,instruments,modules,fuel,trainee,icy,fault,wind,track_frame}.png` |
+| Boards | `boards/{main,panel,route,descent,hand,instruments,modules,fuel,trainee,icy,fault,wind,track_frame}.png` |
 | Cards | `cards/{anticipation,adaptation,mastery,synchronisation,working_together,control}.png` |
 | Dice | `pieces/dice/{cpt,fo}_1.png` through `_6.png`; `pieces/dice/traffic_1.png` through `traffic_6.png` (result value) |
 | Tokens | `pieces/tokens/{plane,traffic,penguin,retry,focus,blocker,fuel_leak}.png`; `pieces/tokens/trainee_1.png` through `_6.png` |

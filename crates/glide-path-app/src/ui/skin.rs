@@ -742,7 +742,46 @@ mod tests {
     use tabletop_core::choice::ActionTree;
 
     use super::*;
+    use crate::ui::art::Anchor;
     use crate::ui::scene::{self, Input, Scene};
+
+    #[test]
+    fn illustrated_traffic_is_centred_in_each_row() -> Result<(), String> {
+        let skin = Skin::parse(TINY_TRACK_SKIN)?;
+        let track = skin
+            .track_definition(track::Kind::Approach, "custom")?
+            .fixture_image();
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string())?;
+        let mut route = catalogue
+            .scenario("S00")
+            .map_err(|error| error.to_string())?
+            .route;
+        for tokens in [1_u8, 2, 5] {
+            route.segments.first_mut().ok_or("segment")?.traffic = tokens;
+            let layout = track.route(&route, 0.0).ok_or("route layout")?;
+            let region = layout
+                .get(Anchor::SegmentTraffic(0))
+                .ok_or("traffic region")?;
+            let columns = usize::from(tokens).min(4);
+            for row in 0..usize::from(tokens).div_ceil(columns) {
+                let start = row * columns;
+                let end = (start + columns).min(usize::from(tokens));
+                let first = layout
+                    .get(Anchor::SegmentTrafficPiece(0, start))
+                    .ok_or("first token")?;
+                let last = layout
+                    .get(Anchor::SegmentTrafficPiece(0, end - 1))
+                    .ok_or("last token")?;
+                assert!(
+                    ((first.x + last.x + last.w) / 2.0 - (region.x + region.w / 2.0)).abs() < 0.001
+                );
+                assert!(first.inside(&region) && last.inside(&region));
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn track_geometry_supports_overrides_and_rejects_bad_dimensions() -> Result<(), String> {

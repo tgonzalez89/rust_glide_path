@@ -10,9 +10,7 @@ use tabletop_core::{Engine, Status};
 
 use super::{BoardScene, Click, Element, Input, Look, Prompt, Scene, build};
 use crate::ui::art::{Anchor, ArtKey, Board, Note, Zone};
-use crate::ui::layout::{
-    CodeLayout, Layout, TRACK_DESCENT_X, TRACK_PREVIEW_HEIGHT, TRACK_ROUTE_X, track_left,
-};
+use crate::ui::layout::{CodeLayout, Layout, TRACK_DESCENT_X, TRACK_ROUTE_X, track_left};
 use crate::ui::skin::{Skin, SkinLayout, fixture_skin};
 
 const CPT: Seat = Seat::Captain;
@@ -193,6 +191,45 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
             .main(&changed)
             .and_then(|b| b.get(Anchor::FocusToken(6)))
             .is_some()
+    );
+    Ok(())
+}
+
+#[test]
+fn configured_marker_angles_and_supply_positions_follow_live_state() -> Result<(), String> {
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron")
+        .replacen(
+            "supplies: [",
+            "track_rotations: [(LowDrag, [0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100])], supplies: [",
+            1,
+        )
+        .replacen(
+            "size: 36, columns: 6, fill: 0.9",
+            "size: 36, columns: 6, fill: 0.9, positions: [(40, 730, 30, 30), (80, 780, 30, 30)]",
+            1,
+        );
+    let mut skin = Skin::parse(&text)?;
+    skin.art = fixture_skin()?.art;
+    let mut view = placing("S00")?.view(CPT);
+    view.low = 3;
+    view.focus_tokens = 2;
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    let main = scene.main.as_ref().ok_or("main")?;
+    assert_eq!(element(main, Anchor::LowMarker)?.turn, 10.0);
+    assert_eq!(
+        main.layout.get(Anchor::FocusToken(1)),
+        Some(crate::ui::layout::Rect::new(64.0, 624.0, 24.0, 24.0))
+    );
+    assert!(
+        Skin::parse(&text.replace("[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]", "[0]")).is_err()
     );
     Ok(())
 }
@@ -816,6 +853,44 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
 }
 
 #[test]
+fn illustrated_board_keeps_printed_slots_and_lights_visible() -> Result<(), String> {
+    let view = placing("S00")?.view(CPT);
+    let skin = fixture_skin()?;
+    let mut layout = SkinLayout(&skin).main(&view).ok_or("main")?;
+    layout.artwork = Some(ArtKey::Plate(Board::Main));
+    let die = *view.hand.first().ok_or("die")?;
+    let steps = [Step::Die(die)];
+    let choices = view.options(&steps);
+    let board = super::boards::main(
+        Input {
+            view: &view,
+            choices: &choices,
+            steps: &steps,
+            marked: &[],
+        },
+        layout,
+        &view.panel,
+    );
+    let gear = SlotId::new(StationKind::Gear, 0);
+    let spot = element(&board, Anchor::Slot(gear))?;
+    assert_eq!(spot.art, ArtKey::RouteSpace);
+    assert_eq!(spot.label, "");
+    assert!(
+        !board
+            .elements
+            .iter()
+            .any(|e| e.at == Anchor::SlotLight(gear))
+    );
+    assert!(
+        board
+            .elements
+            .iter()
+            .any(|e| e.art == ArtKey::Switch && e.at == Anchor::SlotSwitch(gear, false))
+    );
+    Ok(())
+}
+
+#[test]
 fn main_board_fits_large_token_supplies() -> Result<(), String> {
     let mut view = placing("S00")?.view(CPT);
     view.focus_tokens = 7;
@@ -954,7 +1029,7 @@ fn current_track_spaces_stay_in_the_openings_as_the_tracks_advance() -> Result<(
             let top = scene.track_top(board).ok_or("track top")?;
             let cell = layout.get(anchor).ok_or("current cell")?;
             let opening = scene.track_frame.layout.get(window).ok_or("opening")?;
-            assert!((top + cell.y - (TRACK_PREVIEW_HEIGHT + opening.y)).abs() < 0.01);
+            assert!((top + cell.y - (scene.preview_height() + opening.y)).abs() < 0.01);
             assert!((track_left(x) + cell.x - opening.x).abs() < 0.01);
             assert_eq!((cell.w, cell.h), (opening.w, opening.h));
         }
@@ -966,6 +1041,40 @@ fn current_track_spaces_stay_in_the_openings_as_the_tracks_advance() -> Result<(
         }
         previous_route_top = route_top;
         previous_descent_top = descent_top;
+    }
+    Ok(())
+}
+
+#[test]
+fn long_tracks_fit_above_the_frame_at_every_position() -> Result<(), String> {
+    let mut view = engine("S00")?.view(CPT);
+    let extra = view.route.segments.first().cloned().ok_or("segment")?;
+    view.route.segments.extend(std::iter::repeat_n(extra, 16));
+    let initial = scene_for(&view, &[]);
+    let preview = initial.preview_height();
+    assert!(preview > 4.0 * 76.0);
+    for index in 0..view.route.segments.len() {
+        view.route.current = index;
+        view.descent.current = index.min(view.descent.steps.len() - 1);
+        let scene = scene_for(&view, &[]);
+        assert_eq!(scene.preview_height(), preview);
+        for board in [Board::Route, Board::Descent] {
+            let top = scene.track_top(board).ok_or("track top")?;
+            let layout = if board == Board::Route {
+                &scene.route.layout
+            } else {
+                &scene.descent.layout
+            };
+            let frame = scene.main.as_ref().unwrap_or(&scene.track_frame);
+            assert!(top >= -0.01);
+            assert!(
+                top + layout.height
+                    <= scene.preview_height()
+                        + frame.layout.height
+                        + scene.track_tail_height()
+                        + 0.01
+            );
+        }
     }
     Ok(())
 }

@@ -145,7 +145,7 @@ pub(super) fn text_box(value: String, mode: TextReadWriteMode) -> impl Bundle {
 }
 
 /// A horizontal row of the menu width.
-pub(super) fn row() -> impl Bundle {
+pub(super) fn row() -> Node {
     Node {
         width: percent(100),
         max_width: px(ROW_WIDTH),

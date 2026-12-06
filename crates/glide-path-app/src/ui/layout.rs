@@ -54,6 +54,7 @@ pub(crate) struct BoardLayout {
     pub(crate) height: f32,
     anchors: Vec<(Anchor, Rect)>,
     pivots: Vec<(Anchor, (f32, f32))>,
+    turns: Vec<(Anchor, f32)>,
 }
 
 impl BoardLayout {
@@ -65,6 +66,7 @@ impl BoardLayout {
             height,
             anchors: vec![(Anchor::Board, Rect::new(0.0, 0.0, width, height))],
             pivots: Vec::new(),
+            turns: Vec::new(),
         }
     }
 
@@ -119,6 +121,17 @@ impl BoardLayout {
 
     pub(crate) fn set_pivot(&mut self, anchor: Anchor, pivot: (f32, f32)) {
         self.pivots.push((anchor, pivot));
+    }
+
+    pub(crate) fn set_turn(&mut self, anchor: Anchor, degrees: f32) {
+        self.turns.push((anchor, degrees));
+    }
+
+    pub(crate) fn turn(&self, anchor: Anchor) -> f32 {
+        self.turns
+            .iter()
+            .find(|(a, _)| *a == anchor)
+            .map_or(0.0, |(_, turn)| *turn)
     }
 
     /// Pivot relative to the anchor's top-left, in display pixels.
@@ -248,9 +261,6 @@ pub(crate) const TRACK_FRAME_WIDTH: f32 = 485.6;
 pub(crate) const TRACK_FRAME_HEIGHT: f32 = 80.0;
 #[cfg(test)]
 pub(crate) const MAIN_HEIGHT: f32 = 680.0;
-/// Four spaces ahead can be seen above the openings.
-#[cfg(test)]
-pub(crate) const TRACK_PREVIEW_HEIGHT: f32 = 4.0 * (TILE_H + GAP);
 pub(crate) const TRACK_ROUTE_X: f32 = 90.0;
 pub(crate) const TRACK_DESCENT_X: f32 = 273.2;
 const TRACK_WINDOW_Y: f32 = 4.0;

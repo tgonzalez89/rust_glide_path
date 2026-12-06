@@ -59,7 +59,14 @@ pub(super) fn rebuild_screen(
     match &mut state.phase {
         Phase::Menu => {
             commands
-                .spawn((ScreenRoot, centred))
+                .spawn((
+                    ScreenRoot,
+                    Node {
+                        justify_content: JustifyContent::FlexStart,
+                        padding: UiRect::top(px(60)),
+                        ..centred
+                    },
+                ))
                 .with_children(|parent| spawn_menu(parent, &state.menu));
         }
         Phase::Waiting(waiting) => {
@@ -158,12 +165,12 @@ fn spawn_share(parent: &mut ChildSpawnerCommands, share: &ShareInfo, copied: Opt
 
 fn spawn_menu(parent: &mut ChildSpawnerCommands, menu: &Menu<GpMenu>) {
     parent.spawn(heading(menu.title(), 34.0));
+    spawn_menu_items(parent, menu);
     if matches!(menu.screen(), Screen::Local | Screen::Host)
         && let Some(briefing) = menu.spec().settings.briefing()
     {
         spawn_scenario_card(parent, &briefing);
     }
-    spawn_menu_items(parent, menu);
 }
 
 /// The menu's items, its message line, and the Escape hint.
@@ -278,12 +285,21 @@ fn chip(text: String, color: Color) -> impl Bundle {
 fn spawn_item(parent: &mut ChildSpawnerCommands, index: usize, item: MenuItem<GpMenu>) {
     match item.kind {
         ItemKind::Choice {
-            options, selected, ..
+            field,
+            options,
+            selected,
+            ..
         } => {
             let count = options.len().max(1);
             let previous = (selected + count - 1) % count;
             let value = options.get(selected).cloned().unwrap_or_default();
-            parent.spawn(row()).with_children(|row| {
+            let mut choice_row = row();
+            choice_row.align_items = AlignItems::FlexStart;
+            if field == crate::menu::Field::Scenario {
+                choice_row.height = px(64);
+                choice_row.overflow = Overflow::clip();
+            }
+            parent.spawn(choice_row).with_children(|row| {
                 row.spawn(label(item.label));
                 row.spawn(button_sized(
                     UiAction::Choose {

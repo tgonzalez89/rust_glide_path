@@ -209,28 +209,30 @@ pub(super) fn scene_design_size(scene: &Scene) -> Vec2 {
         .layout
         .width
         .max(trainee.map_or(0.0, |b| b.layout.width));
-    let centre_height =
-        preview + main.layout.height + trainee.map_or(0.0, |b| b.layout.height + 8.0);
-    let overview_width = scene
-        .route_overview
-        .layout
-        .width
-        .max(scene.hand.layout.width)
-        .max(scene.panel.layout.width);
-    let overview_height = scene.route_overview.layout.height
-        + scene.hand.layout.height
-        + scene.panel.layout.height
-        + 180.0;
+    let centre_height = preview
+        + main.layout.height
+        + scene.track_tail_height()
+        + trainee.map_or(0.0, |b| b.layout.height + 8.0);
+    let auxiliary_width = if scene.main.is_some() {
+        scene.hand.layout.width.max(scene.panel.layout.width)
+    } else {
+        0.0
+    };
+    let auxiliary_height = if scene.main.is_some() {
+        scene.hand.layout.height + scene.panel.layout.height + 180.0
+    } else {
+        0.0
+    };
     let width = fuel.map_or(0.0, |b| b.layout.width + 10.0)
         + centre_width
         + right_width
-        + overview_width
+        + auxiliary_width
         + SIDE_WIDTH
         + 100.0;
     let mut height = centre_height
         .max(preview + fuel.map_or(0.0, |b| b.layout.height))
         .max(preview + right_height)
-        .max(overview_height)
+        .max(auxiliary_height)
         + 100.0;
     if scene.main.is_none() {
         height += scene
@@ -420,6 +422,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
         .as_ref()
         .map_or(TRACK_FRAME_HEIGHT, |b| b.layout.height);
     let preview = scene.preview_height();
+    let track_height = preview + frame_height + scene.track_tail_height();
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
@@ -449,12 +452,12 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                         centre
                             .spawn(Node {
                                 width: px(frame_width),
-                                height: px(preview + frame_height),
+                                height: px(track_height),
                                 overflow: Overflow::clip(),
                                 ..default()
                             })
                             .with_children(|tracks| {
-                                spawn_tracks(tracks, scene, paint, preview + frame_height);
+                                spawn_tracks(tracks, scene, paint, track_height);
                                 spawn_track_frame(tracks, scene, paint);
                             });
                         if let Some(trainee) = scene.module_board(Board::Trainee) {
@@ -472,7 +475,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                         row_gap: px(8),
                         ..default()
                     })
-                    .with_children(|side| spawn_overview(side, scene, paint));
+                    .with_children(|side| spawn_auxiliary_controls(side, scene, paint));
                 });
             if !has_main {
                 spawn_legacy_controls(column, scene, paint);
@@ -580,8 +583,7 @@ fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Pa
         });
 }
 
-fn spawn_overview(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
-    spawn_board(parent, &scene.route_overview, paint);
+fn spawn_auxiliary_controls(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
     if scene.main.is_some() {
         spawn_board(parent, &scene.hand, paint);
         if scene.panel.elements.len() > 1 {

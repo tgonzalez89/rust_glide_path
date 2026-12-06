@@ -30,6 +30,8 @@ struct Region {
     size: f32,
     columns: usize,
     fill: f32,
+    #[serde(default)]
+    positions: Vec<BoxDef>,
 }
 
 /// Coordinates use the reference canvas, regardless of the image's pixel dimensions.
@@ -44,6 +46,8 @@ pub(crate) struct PlateDef {
     pub(crate) anchors: Vec<(Anchor, BoxDef)>,
     #[serde(default)]
     tracks: Vec<(Track, Vec<BoxDef>)>,
+    #[serde(default)]
+    track_rotations: Vec<(Track, Vec<f32>)>,
     #[serde(default)]
     supplies: Vec<(Supply, Region)>,
     #[serde(default)]
@@ -123,6 +127,23 @@ impl PlateDef {
                 return Err(format!("{kind:?} track has a rectangle outside the plate"));
             }
         }
+        for (i, (kind, angles)) in self.track_rotations.iter().enumerate() {
+            if self
+                .track_rotations
+                .iter()
+                .skip(i + 1)
+                .any(|(k, _)| k == kind)
+                || !self
+                    .tracks
+                    .iter()
+                    .any(|(k, boxes)| k == kind && boxes.len() == angles.len())
+                || angles.iter().any(|angle| !angle.is_finite())
+            {
+                return Err(format!(
+                    "{kind:?} track rotations must match its positions and be finite"
+                ));
+            }
+        }
         for (i, (kind, region)) in self.supplies.iter().enumerate() {
             if self.supplies.iter().skip(i + 1).any(|(k, _)| k == kind) {
                 return Err(format!("{kind:?} supply is listed twice"));
@@ -134,6 +155,10 @@ impl PlateDef {
                 || region.columns > 255
                 || !region.fill.is_finite()
                 || !(0.0 < region.fill && region.fill <= 1.0)
+                || region
+                    .positions
+                    .iter()
+                    .any(|bounds| !valid_rect(*bounds, whole))
             {
                 return Err(format!("{kind:?} supply has invalid geometry"));
             }
@@ -301,6 +326,9 @@ impl PlateDef {
     ) -> Option<()> {
         let bounds = self.tracks.iter().find(|(k, _)| *k == kind)?.1.get(index)?;
         layout.put(anchor, rect(*bounds, self.scale));
+        if let Some((_, angles)) = self.track_rotations.iter().find(|(k, _)| *k == kind) {
+            layout.set_turn(anchor, *angles.get(index)?);
+        }
         Some(())
     }
 
@@ -313,6 +341,12 @@ impl PlateDef {
     ) -> Option<()> {
         let region = &self.supplies.iter().find(|(k, _)| *k == kind)?.1;
         let count = usize::from(count);
+        if !region.positions.is_empty() && count <= region.positions.len() {
+            for (n, bounds) in region.positions.iter().take(count).enumerate() {
+                layout.put(at(n), rect(*bounds, self.scale));
+            }
+            return Some(());
+        }
         let columns = count.clamp(1, region.columns);
         let rows = count.div_ceil(columns).max(1);
         let (x, y, w, h) = region.area;

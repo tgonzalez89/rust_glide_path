@@ -201,12 +201,16 @@ impl TrackImage {
             let columns = tokens.clamp(1, 4);
             let rows = tokens.div_ceil(columns).max(1);
             let size = maximum.min(tw / count(columns)).min(th / count(rows));
+            let top = ty + (th - count(rows) * size) / 2.0;
             for k in 0..tokens {
+                let row = k / columns;
+                let in_row = (tokens - row * columns).min(columns);
+                let left = tx + (tw - count(in_row) * size) / 2.0;
                 layout.put(
                     Anchor::SegmentTrafficPiece(index, k),
                     Rect::new(
-                        tx + count(k % columns) * size,
-                        y + ty + count(k / columns) * size,
+                        left + count(k % columns) * size,
+                        y + top + count(row) * size,
                         size,
                         size,
                     ),
