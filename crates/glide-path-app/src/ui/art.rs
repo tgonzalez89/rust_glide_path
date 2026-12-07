@@ -20,7 +20,7 @@ pub(crate) enum Board {
     Main,
     /// The stations and their slots.
     Panel,
-    /// The approach route: segments, traffic, the plane, the runway.
+    /// The approach route: segments, traffic and the runway.
     Route,
     /// Compact overview of the whole approach route.
     RouteOverview,
@@ -44,6 +44,26 @@ pub(crate) enum Board {
     Wind,
     /// The main board's two track openings.
     TrackFrame,
+}
+
+impl Board {
+    pub(crate) const MODULES: [Self; 5] = [
+        Self::Fuel,
+        Self::Trainee,
+        Self::Icy,
+        Self::Faults,
+        Self::Wind,
+    ];
+
+    pub(crate) const fn origin(self) -> Option<Anchor> {
+        match self {
+            Self::Fuel | Self::Trainee | Self::Faults | Self::Wind => {
+                Some(Anchor::ModuleOrigin(self))
+            }
+            Self::Icy => Some(Anchor::IcyOrigin),
+            _ => None,
+        }
+    }
 }
 
 /// Where a speed falls against the drag thresholds.
@@ -109,8 +129,6 @@ pub(crate) enum ArtKey {
     // Pieces: what moves or changes.
     /// A pilot's die showing a value.
     Die(Seat, u8),
-    /// The plane on the route.
-    Plane,
     /// Traffic tokens on a segment.
     Traffic,
     /// Penguin traffic tokens on a segment.
@@ -189,6 +207,8 @@ pub(crate) enum Anchor {
     Board,
     /// Placement of the icy board over the main board.
     IcyOrigin,
+    /// Optional module-board top-left, in Main's reference coordinates.
+    ModuleOrigin(Board),
     /// The current approach space in the main board.
     ApproachWindow,
     /// The current altitude space in the main board.
@@ -213,8 +233,6 @@ pub(crate) enum Anchor {
     SegmentHeading(usize),
     /// Route event number `k` on a segment.
     SegmentEvent(usize, usize),
-    /// Where the plane sits on a segment.
-    PlaneSpot(usize),
     /// A descent step (from the top; the last is the ground).
     Step(usize),
     /// Who places first on a step.
@@ -316,7 +334,6 @@ impl ArtKey {
             Self::Runway,
             Self::DescentStep,
             Self::Ground,
-            Self::Plane,
             Self::Traffic,
             Self::Penguin,
             Self::TrafficDie,

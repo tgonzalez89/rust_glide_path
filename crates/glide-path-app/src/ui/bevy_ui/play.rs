@@ -15,7 +15,7 @@ use super::widgets::{button, button_sized, heading, note, text_box};
 use super::{ACCENT, DIM_TEXT, ERROR_COLOR, PANEL, TEXT_COLOR};
 use crate::flight::Line;
 use crate::menu::GpMenu;
-use crate::ui::art::{Anchor, ArtKey, Board};
+use crate::ui::art::{ArtKey, Board};
 use crate::ui::cli::render;
 use crate::ui::layout::{TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH};
 use crate::ui::motion::{self, Changes, Motion};
@@ -195,11 +195,11 @@ fn spawn_side(
 /// Reserve enough space for every board in the drawn cockpit before scaling the UI.
 pub(super) fn scene_design_size(scene: &Scene) -> Vec2 {
     let preview = scene.preview_height();
-    let trainee = scene.module_board(Board::Trainee);
-    let fuel = scene.module_board(Board::Fuel);
+    let trainee = scene.unplaced_module(Board::Trainee);
+    let fuel = scene.unplaced_module(Board::Fuel);
     let right: Vec<_> = [Board::Wind, Board::Faults]
         .into_iter()
-        .filter_map(|board| scene.module_board(board))
+        .filter_map(|board| scene.unplaced_module(board))
         .collect();
     let right_width = right.iter().map(|b| b.bounds().w).fold(0.0, f32::max);
     let right_height = right.iter().map(|b| b.bounds().h + 8.0).sum::<f32>();
@@ -432,7 +432,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                     ..default()
                 })
                 .with_children(|row| {
-                    if let Some(fuel) = scene.module_board(Board::Fuel) {
+                    if let Some(fuel) = scene.unplaced_module(Board::Fuel) {
                         row.spawn(Node {
                             margin: UiRect::top(px(preview)),
                             ..default()
@@ -461,7 +461,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                                 spawn_tracks(tracks, scene, paint, track_height);
                                 spawn_track_frame(tracks, scene, paint);
                             });
-                        if let Some(trainee) = scene.module_board(Board::Trainee) {
+                        if let Some(trainee) = scene.unplaced_module(Board::Trainee) {
                             centre
                                 .spawn(Node {
                                     align_self: AlignSelf::Center,
@@ -523,7 +523,9 @@ fn spawn_tracks(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint, 
 }
 
 fn spawn_right_modules(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
-    if scene.module_board(Board::Faults).is_some() || scene.module_board(Board::Wind).is_some() {
+    if scene.unplaced_module(Board::Faults).is_some()
+        || scene.unplaced_module(Board::Wind).is_some()
+    {
         parent
             .spawn(Node {
                 margin: UiRect::top(px(scene.preview_height())),
@@ -533,7 +535,7 @@ fn spawn_right_modules(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: 
             })
             .with_children(|area| {
                 for kind in [Board::Wind, Board::Faults] {
-                    if let Some(board) = scene.module_board(kind) {
+                    if let Some(board) = scene.unplaced_module(kind) {
                         spawn_board(area, board, paint);
                     }
                 }
@@ -562,10 +564,9 @@ fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Pa
         .with_children(|frame| {
             if let Some(main) = &scene.main {
                 spawn_board_at_origin(frame, main, paint);
-                if let Some(icy) = scene.module_board(Board::Icy) {
-                    let Some(origin) = main.layout.get(Anchor::IcyOrigin) else {
-                        error!("Missing icy board placement on main board");
-                        return;
+                for module in &scene.module_boards {
+                    let Some(origin) = scene.module_origin(module.layout.board) else {
+                        continue;
                     };
                     frame
                         .spawn(Node {
@@ -575,7 +576,7 @@ fn spawn_track_frame(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Pa
                             ..default()
                         })
                         .with_children(|area| {
-                            spawn_board_at_origin(area, icy, paint);
+                            spawn_board_at_origin(area, module, paint);
                         });
                 }
             } else {

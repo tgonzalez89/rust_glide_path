@@ -45,14 +45,19 @@ Atkinson Hyperlegible Next font is embedded in the binary; its
 Open an existing skin with board geometry without starting a game:
 
 ```powershell
-cargo run -p glide-path-app -- --skin-editor assets\default\skin.ron
+cargo run -p glide-path-app -- --skin-editor assets/default/skin.ron
 ```
 
 Select a board and a space, then drag to move or use the bottom-right handle to resize.
 The upper-left R handle rotates; Q/E provide rotation shortcuts. Edits snap to integers
 unless Fine tuning is enabled. The inspector edits coordinates, marker angles, optional
-local pivots, configurable indicator previews and game scale, with visible input validation.
+local pivots, the saved Axis rotation step (25 degrees by default), indicator previews and
+game scale, with visible input validation. Wind uses the rules-derived 18-degree step.
 Elements can extend beyond the board.
+Select a module origin on Main to position its plain board preview; it uses the module's
+Game scale, edited on that module's own screen. Saved origins also control gameplay layout.
+The Tokens screen edits global token-size multipliers against a 55 x 55 reference space.
+These also appear in token inspectors and apply consistently in previews and gameplay.
 Mouse wheel zooms; middle-drag pans. Undo/redo and sample-piece previews are available.
 Save writes readable `skin.ron` with a timestamped backup and refuses to overwrite external
 edits. Copy the skin folder first if you want to preserve it as a separate skin.

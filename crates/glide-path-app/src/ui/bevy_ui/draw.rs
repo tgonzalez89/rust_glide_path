@@ -98,6 +98,12 @@ impl SkinArt {
         let mut images = Vec::new();
         let mut diagnostics = Vec::new();
         for (name, skin) in layers {
+            for (kind, scale) in &skin.token_scales {
+                combined
+                    .token_scales
+                    .retain(|(candidate, _)| candidate != kind);
+                combined.token_scales.push((*kind, *scale));
+            }
             for art in &skin.art {
                 let path = root.join(name).join(&art.file);
                 let bytes = match std::fs::read(&path) {
@@ -302,10 +308,6 @@ const fn seat_color(seat: Option<Seat>) -> Color {
 }
 
 /// How `art` is drawn without hand-drawn art.
-#[expect(
-    clippy::too_many_lines,
-    reason = "All code-drawn styles are kept together"
-)]
 fn code_drawn(art: ArtKey) -> Style {
     match art {
         ArtKey::Plate(Board::Hand | Board::TrackFrame) => Style::plate(Color::NONE, 12.0),
@@ -337,7 +339,6 @@ fn code_drawn(art: ArtKey) -> Style {
             Style::piece(seat_color(seat).mix(&PLATE, 0.55), Color::WHITE, 13.0, 6.0)
         }
         ArtKey::Die(seat, _) => Style::piece(seat_color(Some(seat)), Color::WHITE, 24.0, 8.0),
-        ArtKey::Plane => Style::piece(Color::WHITE, DARK_TEXT, 11.0, 14.0),
         ArtKey::Traffic => Style::piece(Color::NONE, Color::WHITE, 10.0, 0.0),
         ArtKey::Penguin => Style::piece(DARK_TEXT, Color::WHITE, 12.0, 12.0),
         ArtKey::TrafficDie | ArtKey::TrafficFace(_) => {
@@ -441,7 +442,6 @@ fn card_description() -> Style {
 /// What a code-drawn element says: most show their label; some draw it their own way.
 fn code_text(element: &Element) -> String {
     match element.art {
-        ArtKey::Plane => "AC".to_owned(),
         ArtKey::Penguin => "P".to_owned(),
         ArtKey::Weather(Weather::Turbulence) => "TURB".to_owned(),
         ArtKey::Weather(Weather::LowVisibility) => "LOW VIS".to_owned(),
@@ -815,6 +815,24 @@ mod tests {
     use crate::ui::layout::Layout;
 
     #[test]
+    fn token_scales_override_per_kind_and_explicit_one_resets_lower_layers() -> Result<(), String> {
+        use crate::ui::skin::TokenKind;
+        let default =
+            Skin::parse("Skin(version: 5, token_scales: [(Trainee, 1.5), (FuelLeak, 2)])")?;
+        let custom = Skin::parse("Skin(version: 5, token_scales: [(Trainee, 1)])")?;
+        let (art, diagnostics) = SkinArt::from_layers(
+            std::path::Path::new(""),
+            vec![("default", default), ("custom", custom)],
+            &mut Assets::<Image>::default(),
+        );
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(art.skin.token_scale(TokenKind::Trainee), 1.0);
+        assert_eq!(art.skin.token_scale(TokenKind::FuelLeak), 2.0);
+        assert_eq!(art.skin.token_scale(TokenKind::Focus), 1.0);
+        Ok(())
+    }
+
+    #[test]
     fn generated_frame_leaves_track_openings_nonblocking() -> Result<(), String> {
         let mut app = App::new();
         app.add_systems(Startup, |mut commands: Commands| {
@@ -864,6 +882,7 @@ mod tests {
                 at: Anchor::HandDie(0),
                 click: None,
                 turn: 0.0,
+                scale: 1.0,
                 hint: String::new(),
             };
             commands.spawn(Node::default()).with_children(|parent| {
@@ -1021,12 +1040,12 @@ mod tests {
             255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
             66, 96, 130,
         ];
-        std::fs::write(directory.join("pieces/tokens/plane.png"), png)?;
+        std::fs::write(directory.join("pieces/tokens/retry.png"), png)?;
         std::fs::write(directory.join("pieces/tokens/traffic.png"), b"not a PNG")?;
         std::fs::write(directory.join("skin.ron"), "Skin(version: 5)")?;
         let skin = Skin::load(&root)?;
         let art = SkinArt::new(skin, &root, &mut Assets::<Image>::default());
-        assert!(art.skin.art(ArtKey::Plane).is_some());
+        assert!(art.skin.art(ArtKey::Retry).is_some());
         assert!(art.skin.art(ArtKey::Traffic).is_none());
         std::fs::remove_dir_all(&root)?;
         Ok(())

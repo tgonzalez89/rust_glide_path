@@ -130,7 +130,6 @@ pub(crate) fn fixed(key: ArtKey) -> Option<(String, bool)> {
             ),
             false,
         ),
-        ArtKey::Plane => ("pieces/tokens/plane.png".into(), false),
         ArtKey::Traffic => ("pieces/tokens/traffic.png".into(), false),
         ArtKey::Penguin => ("pieces/tokens/penguin.png".into(), false),
         ArtKey::Retry => ("pieces/tokens/retry.png".into(), false),

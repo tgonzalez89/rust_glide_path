@@ -57,6 +57,8 @@ pub(crate) struct Element {
     pub(crate) click: Option<Click>,
     /// How far it is turned, in degrees clockwise (the tilt dial's horizon bar).
     pub(crate) turn: f32,
+    /// Visual size relative to the anchor, without changing its logical space.
+    pub(crate) scale: f32,
     /// What it is, for the pointer.
     pub(crate) hint: String,
 }
@@ -70,6 +72,7 @@ impl Element {
             at,
             click: None,
             turn: 0.0,
+            scale: 1.0,
             hint: String::new(),
         }
     }
@@ -140,7 +143,9 @@ impl BoardScene {
 
     /// Where `element` goes (`None` if the layout has no such anchor).
     pub(crate) fn rect(&self, element: &Element) -> Option<Rect> {
-        self.layout.get(element.at)
+        self.layout
+            .get(element.at)
+            .map(|rect| rect.scaled(element.scale))
     }
 
     /// Drawing bounds include out-of-board anchors and rotated pieces, without moving the board origin.
@@ -150,6 +155,7 @@ impl BoardScene {
             .layout
             .anchors()
             .iter()
+            .filter(|(anchor, _)| !matches!(anchor, Anchor::IcyOrigin | Anchor::ModuleOrigin(_)))
             .fold(whole, |bounds, (_, rect)| bounds.union(*rect));
         self.elements
             .iter()
@@ -186,7 +192,28 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
-    /// Bounds of the main board, tracks and overlaid icy board in their shared coordinate system.
+    fn scale_tokens(&mut self, layout: &impl Layout) {
+        let boards = [
+            &mut self.track_frame,
+            &mut self.route,
+            &mut self.route_overview,
+            &mut self.descent,
+            &mut self.panel,
+            &mut self.hand,
+            &mut self.instruments,
+            &mut self.modules,
+        ];
+        for board in boards
+            .into_iter()
+            .chain(self.main.iter_mut())
+            .chain(&mut self.module_boards)
+        {
+            for element in &mut board.elements {
+                element.scale = layout.token_scale(element.art);
+            }
+        }
+    }
+    /// Bounds of the main board, tracks and explicitly positioned modules.
     #[cfg(any(feature = "bevy", test))]
     pub(crate) fn frame_bounds(&self) -> Rect {
         let main = self.main.as_ref().unwrap_or(&self.track_frame);
@@ -200,16 +227,26 @@ impl Scene {
         let mut bounds = main.bounds();
         bounds.y += preview;
         let mut bounds = whole.union(bounds);
-        if let Some((icy, origin)) = self
-            .module_board(Board::Icy)
-            .zip(main.layout.get(Anchor::IcyOrigin))
-        {
-            let mut icy_bounds = icy.bounds();
-            icy_bounds.x += origin.x;
-            icy_bounds.y += preview + origin.y;
-            bounds = bounds.union(icy_bounds);
+        for module in &self.module_boards {
+            if let Some(origin) = self.module_origin(module.layout.board) {
+                let mut module_bounds = module.bounds();
+                module_bounds.x += origin.x;
+                module_bounds.y += preview + origin.y;
+                bounds = bounds.union(module_bounds);
+            }
         }
         bounds
+    }
+
+    #[cfg(any(feature = "bevy", test))]
+    pub(crate) fn module_origin(&self, board: Board) -> Option<Rect> {
+        self.main.as_ref()?.layout.get(board.origin()?)
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn unplaced_module(&self, board: Board) -> Option<&BoardScene> {
+        self.module_board(board)
+            .filter(|_| self.module_origin(board).is_none())
     }
     /// Every board.
     pub(crate) fn boards(&self) -> Vec<&BoardScene> {
@@ -384,19 +421,10 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
     });
     let mut module_boards = Vec::new();
     if main.is_some() {
-        for kind in [
-            Board::Fuel,
-            Board::Trainee,
-            Board::Icy,
-            Board::Faults,
-            Board::Wind,
-        ] {
+        for kind in Board::MODULES {
             let Some(module_layout) = layout.module_board(kind, input.view) else {
                 continue;
             };
-            if !module_fits(kind, main.as_ref(), &module_layout) {
-                continue;
-            }
             let station = match kind {
                 Board::Fuel => Some(glide_path_rules::StationKind::Fuel),
                 Board::Trainee => Some(glide_path_rules::StationKind::Training),
@@ -444,6 +472,7 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
         ),
     };
     align_tracks(&mut scene);
+    scene.scale_tokens(layout);
     let covered = |index: usize, scene: &Scene| {
         scene
             .boards()
@@ -468,16 +497,6 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
         });
     }
     scene
-}
-
-fn module_fits(kind: Board, main: Option<&BoardScene>, module: &BoardLayout) -> bool {
-    let fits = kind != Board::Icy || main.is_none_or(|b| BoardLayout::icy_fits(&b.layout, module));
-    if !fits {
-        eprintln!(
-            "Icy board does not fit its placement on the main board; using generated controls"
-        );
-    }
-    fits
 }
 
 /// The planned prompts: Ready, Focus, abilities, passing, and confirming a reroll.

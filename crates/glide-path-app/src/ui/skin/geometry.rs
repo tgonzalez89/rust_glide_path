@@ -43,6 +43,9 @@ pub(crate) struct PlateDef {
     pub(crate) height: f32,
     #[serde(default = "one")]
     pub(crate) scale: f32,
+    /// Degrees per tilt position, authored only on the main board.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) axis_step: Option<f32>,
     pub(crate) anchors: Vec<(Anchor, BoxDef)>,
     #[serde(default)]
     pub(super) tracks: Vec<(Track, Vec<BoxDef>)>,
@@ -94,6 +97,9 @@ impl PlateDef {
             self.height * self.scale,
             &anchors,
         );
+        layout.axis_step = self
+            .axis_step
+            .unwrap_or(crate::ui::layout::DEFAULT_AXIS_STEP);
         for (anchor, (x, y)) in &self.pivots {
             layout.set_pivot(*anchor, (x * self.scale, y * self.scale));
         }
@@ -101,6 +107,13 @@ impl PlateDef {
     }
 
     pub(super) fn check(&self) -> Result<(), String> {
+        if self.axis_step.is_some_and(|step| {
+            self.board != Board::Main || !step.is_finite() || step <= 0.0 || step > 360.0
+        }) {
+            return Err(
+                "axis_step is only supported on Main and must be in (0, 360] degrees".into(),
+            );
+        }
         if ![self.width, self.height, self.scale]
             .iter()
             .all(|v| v.is_finite() && *v > 0.0)
@@ -296,6 +309,11 @@ impl PlateDef {
     }
 
     fn check_reserved(&self) -> Result<(), String> {
+        if self.anchors.iter().any(|(anchor, _)| {
+            matches!(anchor, Anchor::ModuleOrigin(board) if self.board != Board::Main || board.origin() != Some(*anchor))
+        }) {
+            return Err("ModuleOrigin supports Fuel, Trainee, Faults and Wind on Main only".into());
+        }
         if self.anchors.iter().any(|(a, _)| {
             matches!(
                 a,

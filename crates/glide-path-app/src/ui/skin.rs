@@ -17,10 +17,12 @@ use crate::SKIN_VERSION;
 #[cfg(feature = "bevy")]
 pub(crate) mod editor;
 mod geometry;
+mod tokens;
 mod track;
 pub(crate) use geometry::PlateDef;
 #[cfg(feature = "bevy")]
 pub(crate) use geometry::illustrated as is_illustrated_board;
+pub(crate) use tokens::TokenKind;
 pub(crate) use track::TrackImage;
 
 #[cfg(test)]
@@ -118,6 +120,8 @@ pub(crate) struct Skin {
     invalid_boards: Vec<ArtKey>,
     #[serde(default)]
     pub(crate) plates: Vec<PlateDef>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) token_scales: Vec<(TokenKind, f32)>,
     #[serde(default)]
     track_layouts: Vec<track::TrackDef>,
     #[serde(skip)]
@@ -224,6 +228,7 @@ impl Skin {
     }
 
     fn check(&self) -> Result<(), String> {
+        tokens::check(&self.token_scales)?;
         for (n, plate) in self.plates.iter().enumerate() {
             let name = format!("{SKIN_FILE}: the {:?} plate", plate.board);
             if self
@@ -264,6 +269,10 @@ impl Skin {
             ..Self::default()
         };
         let mut diagnostics = Vec::new();
+        match tokens::check(&self.token_scales) {
+            Ok(()) => valid.token_scales.clone_from(&self.token_scales),
+            Err(error) => diagnostics.push(error),
+        }
         for plate in &self.plates {
             if valid.invalid_boards.contains(&ArtKey::Plate(plate.board)) {
                 continue;
@@ -288,6 +297,18 @@ impl Skin {
             }
         }
         (valid, diagnostics)
+    }
+
+    pub(crate) fn token_scale(&self, kind: TokenKind) -> f32 {
+        self.token_scales
+            .iter()
+            .find(|(candidate, _)| *candidate == kind)
+            .map_or(1.0, |(_, scale)| *scale)
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn token_rect(&self, art: ArtKey, rect: super::layout::Rect) -> super::layout::Rect {
+        rect.scaled(TokenKind::of(art).map_or(1.0, |kind| self.token_scale(kind)))
     }
 
     fn discover_ids(&mut self, root: &Path, diagnostics: &mut Vec<String>) {
@@ -477,12 +498,7 @@ impl Skin {
                 .rev()
                 .filter(|(_, _, p)| p.board == board)
             {
-                let compatible = plate.for_view(view).is_some_and(|candidate| {
-                    board != Board::Icy
-                        || main
-                            .as_ref()
-                            .is_some_and(|main| BoardLayout::icy_fits(main, &candidate))
-                });
+                let compatible = plate.for_view(view).is_some();
                 if compatible {
                     break;
                 }
@@ -597,13 +613,6 @@ impl SkinLayout<'_> {
                 .filter(|(_, _, plate)| plate.board == board)
                 .find_map(|(_, key, plate)| {
                     let mut layout = plate.for_view(view)?;
-                    if board == Board::Icy
-                        && !self
-                            .illustrated(Board::Main, view)
-                            .is_some_and(|main| BoardLayout::icy_fits(&main, &layout))
-                    {
-                        return None;
-                    }
                     layout.artwork = Some(*key);
                     Some(layout)
                 });
@@ -641,6 +650,9 @@ impl SkinLayout<'_> {
 }
 
 impl Layout for SkinLayout<'_> {
+    fn token_scale(&self, art: ArtKey) -> f32 {
+        TokenKind::of(art).map_or(1.0, |kind| self.0.token_scale(kind))
+    }
     fn main(&self, view: &CockpitView) -> Option<BoardLayout> {
         self.illustrated(Board::Main, view)
     }
@@ -746,6 +758,29 @@ mod tests {
     use super::*;
     use crate::ui::art::Anchor;
     use crate::ui::scene::{self, Input, Scene};
+
+    #[test]
+    fn token_scale_validation_reports_duplicates_and_invalid_factors() -> Result<(), String> {
+        let skin = Skin::parse("Skin(version: 5)")?;
+        assert_eq!(skin.token_scale(TokenKind::Trainee), 1.0);
+        for scales in [
+            vec![(TokenKind::Trainee, 0.0)],
+            vec![(TokenKind::FuelLeak, -1.0)],
+            vec![(TokenKind::Focus, f32::NAN)],
+            vec![(TokenKind::Retry, f32::INFINITY)],
+            vec![(TokenKind::Trainee, 1.0), (TokenKind::Trainee, 2.0)],
+        ] {
+            let invalid = Skin {
+                token_scales: scales,
+                ..skin.clone()
+            };
+            assert!(invalid.check().is_err());
+            let (valid, diagnostics) = invalid.valid_assets();
+            assert_eq!(diagnostics.len(), 1);
+            assert!(valid.token_scales.is_empty(), "{:?}", valid.token_scales);
+        }
+        Ok(())
+    }
 
     #[test]
     fn illustrated_traffic_is_centred_in_each_row() -> Result<(), String> {
@@ -955,14 +990,14 @@ mod tests {
         std::fs::create_dir_all(&skin_dir)?;
         std::fs::create_dir_all(skin_dir.join("pieces").join("tokens"))?;
         std::fs::write(
-            skin_dir.join("pieces").join("tokens").join("plane.png"),
+            skin_dir.join("pieces").join("tokens").join("retry.png"),
             b"fixture",
         )?;
         std::fs::write(skin_dir.join("skin.ron"), "Skin(version: 5)")?;
         let skin = Skin::load(&root)?;
-        assert!(skin.art(ArtKey::Plane).is_some());
+        assert!(skin.art(ArtKey::Retry).is_some());
         assert!(skin.art(ArtKey::Traffic).is_none());
-        std::fs::remove_file(skin_dir.join("pieces").join("tokens").join("plane.png"))?;
+        std::fs::remove_file(skin_dir.join("pieces").join("tokens").join("retry.png"))?;
         std::fs::remove_dir(skin_dir.join("pieces").join("tokens"))?;
         std::fs::remove_dir(skin_dir.join("pieces"))?;
         std::fs::remove_file(skin_dir.join("skin.ron"))?;

@@ -8,9 +8,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use glide_path_rules::Seat;
 
 use super::Skin;
+use super::TokenKind;
 use super::geometry::{PlateDef, Supply, Track};
-use crate::ui::art::{Anchor, ArtKey};
+use crate::ui::art::{Anchor, ArtKey, Board};
 use crate::ui::layout::Rect;
+
+pub(crate) fn wrap_rotation(degrees: f32) -> f32 {
+    let wrapped = degrees.rem_euclid(360.0);
+    if wrapped >= 360.0 { 0.0 } else { wrapped }
+}
 
 /// A stable location in an authored plate, not a generated runtime anchor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +26,7 @@ pub(crate) enum Target {
     SupplyArea(usize),
     SupplyPosition(usize, usize),
     FaultSlot(usize),
+    Origin(Board),
 }
 
 /// The selected rectangle's editable properties in reference-canvas coordinates.
@@ -28,6 +35,7 @@ pub(crate) struct Properties {
     pub(crate) bounds: Rect,
     pub(crate) angle: Option<f32>,
     pub(crate) pivot: Option<(f32, f32)>,
+    pub(crate) step: Option<f32>,
 }
 
 impl Target {
@@ -56,6 +64,17 @@ impl Target {
                 .get(i)
                 .map(|(k, _)| format!("{k:?} token {}", n + 1)),
             Self::FaultSlot(i) => Some(format!("Fault die space {}", i + 1)),
+            Self::Origin(board) => Some(format!(
+                "{board:?} origin{}",
+                if board
+                    .origin()
+                    .is_some_and(|a| plate.anchors.iter().any(|(anchor, _)| *anchor == a))
+                {
+                    ""
+                } else {
+                    " (not set)"
+                }
+            )),
         }
         .unwrap_or_else(|| "Missing element".to_owned())
     }
@@ -99,8 +118,9 @@ impl Target {
                 Supply::Focus => ArtKey::Focus,
                 Supply::Retry => ArtKey::Retry,
             }),
-            Self::FaultSlot(_) => Some(ArtKey::Blocker),
+            Self::FaultSlot(_) => Some(ArtKey::Die(Seat::Captain, 2)),
             Self::SupplyArea(_) => None,
+            Self::Origin(board) => Some(ArtKey::Plate(board)),
         }
     }
 
@@ -111,6 +131,25 @@ impl Target {
             Self::SupplyArea(i) => plate.supplies.get(i)?.1.area,
             Self::SupplyPosition(i, n) => *plate.supplies.get(i)?.1.positions.get(n)?,
             Self::FaultSlot(i) => *plate.fault_slots.get(i)?,
+            Self::Origin(board) => {
+                if plate.board != Board::Main {
+                    return None;
+                }
+                let anchor = board.origin()?;
+                plate
+                    .anchors
+                    .iter()
+                    .find(|(a, _)| *a == anchor)
+                    .map_or_else(
+                        || match board {
+                            Board::Fuel => (-plate.width / 4.0, 0.0, 1.0, 1.0),
+                            Board::Trainee => (0.0, plate.height + 10.0, 1.0, 1.0),
+                            Board::Faults => (plate.width + 10.0, plate.height / 2.0, 1.0, 1.0),
+                            _ => (plate.width + 10.0, 0.0, 1.0, 1.0),
+                        },
+                        |(_, bounds)| *bounds,
+                    )
+            }
         };
         let angle = if let Self::Marker(i, n) = self {
             let kind = plate.tracks.get(i)?.0;
@@ -142,12 +181,20 @@ impl Target {
         };
         Some(Properties {
             bounds: Rect::new(bounds.0, bounds.1, bounds.2, bounds.3),
-            angle,
+            angle: angle.map(wrap_rotation),
             pivot,
+            step: matches!(self.art(plate), Some(ArtKey::Axis)).then_some(
+                plate
+                    .axis_step
+                    .unwrap_or(crate::ui::layout::DEFAULT_AXIS_STEP),
+            ),
         })
     }
 
     fn set(self, plate: &mut PlateDef, properties: Properties) -> Result<(), String> {
+        if matches!(self.art(plate), Some(ArtKey::Axis)) {
+            plate.axis_step = properties.step;
+        }
         let p = properties.bounds;
         let bounds = (p.x, p.y, p.w, p.h);
         let missing = || "The selected geometry no longer exists".to_owned();
@@ -165,7 +212,7 @@ impl Target {
                         .iter_mut()
                         .find(|(k, _)| k == kind)
                         .ok_or_else(missing)?;
-                    *angles.get_mut(n).ok_or_else(missing)? = angle;
+                    *angles.get_mut(n).ok_or_else(missing)? = wrap_rotation(angle);
                 }
             }
             Self::SupplyArea(i) => plate.supplies.get_mut(i).ok_or_else(missing)?.1.area = bounds,
@@ -180,6 +227,18 @@ impl Target {
                     .ok_or_else(missing)? = bounds;
             }
             Self::FaultSlot(i) => *plate.fault_slots.get_mut(i).ok_or_else(missing)? = bounds,
+            Self::Origin(board) => {
+                if plate.board != Board::Main {
+                    return Err("Module origins belong on Main".into());
+                }
+                let anchor = board.origin().ok_or("Unsupported module origin")?;
+                let bounds = (p.x, p.y, 1.0, 1.0);
+                if let Some((_, existing)) = plate.anchors.iter_mut().find(|(a, _)| *a == anchor) {
+                    *existing = bounds;
+                } else {
+                    plate.anchors.push((anchor, bounds));
+                }
+            }
         }
         if let Self::Anchor(i) = self {
             let anchor = plate.anchors.get(i).ok_or_else(missing)?.0;
@@ -204,17 +263,27 @@ impl Target {
 
     pub(crate) fn preview_step(self, plate: &PlateDef) -> f32 {
         match self.art(plate) {
-            Some(ArtKey::WindPlane) => 18.0,
-            Some(ArtKey::Axis) => {
-                45.0 / f32::from(glide_path_rules::Tuning::default().max_tilt.max(1))
-            }
+            Some(ArtKey::WindPlane) => crate::ui::layout::wind_step(),
+            Some(ArtKey::Axis) => plate
+                .axis_step
+                .unwrap_or(crate::ui::layout::DEFAULT_AXIS_STEP),
             _ => 1.0,
         }
     }
 }
 
 pub(crate) fn targets(plate: &PlateDef) -> Vec<Target> {
-    let mut result: Vec<_> = (0..plate.anchors.len()).map(Target::Anchor).collect();
+    let mut result: Vec<_> = plate
+        .anchors
+        .iter()
+        .enumerate()
+        .filter(|(_, (a, _))| {
+            !Board::MODULES
+                .iter()
+                .any(|board| board.origin() == Some(*a))
+        })
+        .map(|(i, _)| Target::Anchor(i))
+        .collect();
     for (i, (_, boxes)) in plate.tracks.iter().enumerate() {
         result.extend((0..boxes.len()).map(|n| Target::Marker(i, n)));
     }
@@ -223,6 +292,9 @@ pub(crate) fn targets(plate: &PlateDef) -> Vec<Target> {
         result.extend((0..region.positions.len()).map(|n| Target::SupplyPosition(i, n)));
     }
     result.extend((0..plate.fault_slots.len()).map(Target::FaultSlot));
+    if plate.board == Board::Main {
+        result.extend(Board::MODULES.into_iter().map(Target::Origin));
+    }
     result
 }
 
@@ -310,6 +382,22 @@ impl Document {
             .get_mut(board)
             .ok_or("Missing board")?
             .scale = scale;
+        candidate.check()?;
+        self.replace(candidate);
+        Ok(())
+    }
+
+    pub(crate) fn token_scale(&mut self, kind: TokenKind, scale: f32) -> Result<(), String> {
+        let mut candidate = self.skin.clone();
+        if let Some((_, current)) = candidate
+            .token_scales
+            .iter_mut()
+            .find(|(token, _)| *token == kind)
+        {
+            *current = scale;
+        } else {
+            candidate.token_scales.push((kind, scale));
+        }
         candidate.check()?;
         self.replace(candidate);
         Ok(())
@@ -415,6 +503,34 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn token_scales_roundtrip_save_and_undo_without_resizing_spaces() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let plates = doc.skin.plates.clone();
+        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
+        doc.token_scale(TokenKind::Trainee, 85.0 / 55.0)?;
+        doc.undo();
+        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
+        doc.redo();
+        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 85.0 / 55.0);
+        for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert!(doc.token_scale(TokenKind::Trainee, invalid).is_err());
+            assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 85.0 / 55.0);
+        }
+        doc.token_scale(TokenKind::FuelLeak, 0.75)?;
+        doc.save()?;
+        let loaded = Document::open(&doc.path)?;
+        assert_eq!(loaded.skin, doc.skin);
+        assert_eq!(loaded.skin.plates, plates);
+        doc.token_scale(TokenKind::Trainee, 85.0 / 55.0)?;
+        assert!(!doc.dirty());
+        doc.token_scale(TokenKind::Trainee, 1.0)?;
+        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
+        assert_eq!(doc.skin.token_scale(TokenKind::FuelLeak), 0.75);
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
 
     fn fixture() -> Result<(PathBuf, Document), String> {
         let nonce = SystemTime::now()
@@ -528,7 +644,7 @@ mod tests {
             .skin
             .plates
             .iter()
-            .position(|p| p.board == crate::ui::art::Board::Faults)
+            .position(|p| p.board == Board::Faults)
             .ok_or("missing faults board")?;
         let mut p = Target::FaultSlot(0)
             .properties(
@@ -594,7 +710,7 @@ mod tests {
             .skin
             .plates
             .iter()
-            .find(|p| p.board == crate::ui::art::Board::Faults)
+            .find(|p| p.board == Board::Faults)
             .ok_or("missing fault board")?;
         let cell = faults
             .anchors
@@ -607,6 +723,172 @@ mod tests {
             })
             .ok_or("missing alarm cell")?;
         assert_eq!(Target::Anchor(cell).art(faults), Some(ArtKey::Fault(None)));
+        assert_eq!(
+            Target::FaultSlot(0).art(faults),
+            Some(ArtKey::Die(Seat::Captain, 2))
+        );
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn axis_step_is_saved_validated_and_undoable_without_changing_wind() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let main = doc.skin.plates.first().ok_or("missing Main")?;
+        let target = Target::Anchor(
+            main.anchors
+                .iter()
+                .position(|(a, _)| *a == Anchor::Axis)
+                .ok_or("missing Axis")?,
+        );
+        let original = target.properties(main).ok_or("missing properties")?;
+        let mut p = original;
+        p.step = Some(27.5);
+        doc.change(0, target, p)?;
+        assert_eq!(
+            doc.skin.plates.first().ok_or("Main")?.layout().axis_step,
+            27.5
+        );
+        doc.undo();
+        assert_eq!(
+            target.properties(doc.skin.plates.first().ok_or("Main")?),
+            Some(original)
+        );
+        doc.redo();
+        doc.save()?;
+        let loaded = Document::open(&doc.path)?;
+        assert_eq!(
+            loaded.skin.plates.first().ok_or("Main")?.layout().axis_step,
+            27.5
+        );
+        for invalid in [0.0, -25.0, 361.0, f32::NAN, f32::INFINITY] {
+            p.step = Some(invalid);
+            assert!(doc.check_change(0, target, p).is_err());
+        }
+        let wind = loaded
+            .skin
+            .plates
+            .iter()
+            .find(|p| p.board == Board::Wind)
+            .ok_or("missing Wind")?;
+        let plane = Target::Anchor(
+            wind.anchors
+                .iter()
+                .position(|(a, _)| *a == Anchor::WindPlane)
+                .ok_or("missing plane")?,
+        );
+        assert_eq!(plane.properties(wind).ok_or("plane")?.step, None);
+        assert_eq!(plane.preview_step(wind), 18.0);
+        let mut invalid_wind = wind.clone();
+        invalid_wind.axis_step = Some(25.0);
+        assert!(invalid_wind.check().is_err());
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn marker_rotation_is_normalized_for_inspection_edits_and_export() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let target = Target::Marker(0, 0);
+        let main = doc.skin.plates.first_mut().ok_or("Main")?;
+        main.track_rotations.push((Track::LowDrag, vec![-25.0; 11]));
+        let mut p = target.properties(main).ok_or("marker")?;
+        assert_eq!(p.angle, Some(335.0));
+        for (angle, expected) in [(-385.0, 335.0), (360.0, 0.0), (725.5, 5.5)] {
+            p.angle = Some(angle);
+            doc.change(0, target, p)?;
+            assert_eq!(
+                target
+                    .properties(doc.skin.plates.first().ok_or("Main")?)
+                    .ok_or("marker")?
+                    .angle,
+                Some(expected)
+            );
+            let exported = Skin::parse_raw(&doc.text()?)?;
+            assert_eq!(
+                exported
+                    .plates
+                    .first()
+                    .ok_or("Main")?
+                    .track_rotations
+                    .first()
+                    .ok_or("angles")?
+                    .1
+                    .first(),
+                Some(&expected)
+            );
+        }
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn optional_module_origins_are_added_once_exported_and_undoable() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let original = doc.skin.clone();
+        let main = doc.skin.plates.first().ok_or("Main")?;
+        assert_eq!(
+            targets(main)
+                .iter()
+                .filter(|t| matches!(t, Target::Origin(_)))
+                .count(),
+            5
+        );
+        for board in Board::MODULES {
+            let target = Target::Origin(board);
+            let mut p = target
+                .properties(doc.skin.plates.first().ok_or("Main")?)
+                .ok_or("origin")?;
+            assert!(!doc.dirty());
+            p.bounds.x = -321.0;
+            p.bounds.y = 987.0;
+            doc.change(0, target, p)?;
+            p.bounds.x = -300.0;
+            doc.change(0, target, p)?;
+            let main = doc.skin.plates.first().ok_or("Main")?;
+            assert_eq!(
+                main.anchors
+                    .iter()
+                    .filter(|(a, _)| Some(*a) == board.origin())
+                    .count(),
+                1
+            );
+            assert_eq!(
+                target.properties(main).ok_or("origin")?.bounds,
+                Rect::new(-300.0, 987.0, 1.0, 1.0)
+            );
+            let parsed = Skin::parse_raw(&doc.text()?)?;
+            assert_eq!(
+                parsed
+                    .plates
+                    .first()
+                    .ok_or("Main")?
+                    .layout()
+                    .get(board.origin().ok_or("origin")?)
+                    .ok_or("position")?
+                    .x,
+                -240.0
+            );
+            doc.undo();
+            doc.undo();
+            assert_eq!(doc.skin, original);
+        }
+        let mut invalid = doc.skin.clone();
+        invalid
+            .plates
+            .first_mut()
+            .ok_or("Main")?
+            .anchors
+            .push((Anchor::ModuleOrigin(Board::Main), (0.0, 0.0, 1.0, 1.0)));
+        assert!(invalid.check().is_err());
+        let wind = invalid
+            .plates
+            .iter_mut()
+            .find(|p| p.board == Board::Wind)
+            .ok_or("Wind")?;
+        wind.anchors
+            .push((Anchor::ModuleOrigin(Board::Fuel), (0.0, 0.0, 1.0, 1.0)));
+        assert!(wind.check().is_err());
         fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
         Ok(())
     }

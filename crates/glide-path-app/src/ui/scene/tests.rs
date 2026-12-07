@@ -292,7 +292,7 @@ fn unexpected_main_slot_keeps_the_generated_panel() -> Result<(), String> {
 }
 
 #[test]
-fn oversized_icy_board_falls_back_without_losing_its_controls() -> Result<(), String> {
+fn oversized_icy_board_keeps_its_controls_and_expands_the_cockpit() -> Result<(), String> {
     let text = include_str!("../../../tests/fixtures/board-geometry.ron").replace(
         "board: Icy, width: 402, height: 233, scale: 0.8",
         "board: Icy, width: 402, height: 233, scale: 2",
@@ -310,14 +310,17 @@ fn oversized_icy_board_falls_back_without_losing_its_controls() -> Result<(), St
         },
         &SkinLayout(&skin),
     );
-    assert!(scene.module_board(Board::Icy).is_none());
+    let icy = scene.module_board(Board::Icy).ok_or("missing icy board")?;
+    assert_eq!(icy.layout.width, 804.0);
     assert!(
-        scene
-            .panel
-            .elements
+        icy.elements
             .iter()
             .any(|e| matches!(e.at, Anchor::Slot(id) if id.station == StationKind::IcyRung))
     );
+    let origin = scene
+        .module_origin(Board::Icy)
+        .ok_or("missing icy origin")?;
+    assert!(scene.frame_bounds().w >= origin.x + icy.layout.width);
     Ok(())
 }
 
@@ -388,7 +391,7 @@ fn missing_assets_use_the_code_drawn_scene() -> Result<(), String> {
 }
 
 #[test]
-fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), String> {
+fn the_route_shows_individual_traffic() -> Result<(), String> {
     let mut view = engine("S00")?.view(CPT);
     view.route.segments.first_mut().ok_or("no segment")?.traffic = 3;
     let scene = scene_for(&view, &[]);
@@ -399,7 +402,6 @@ fn the_route_shows_individual_traffic_without_a_position_plane() -> Result<(), S
         .map(|s| usize::from(s.traffic))
         .sum();
     for route in [&scene.route, &scene.route_overview] {
-        assert_eq!(count(route, |e| e.art == ArtKey::Plane), 0);
         assert_eq!(count(route, |e| e.art == ArtKey::Runway), 1);
         assert_eq!(count(route, |e| e.art == ArtKey::Traffic), traffic);
         for token in 0..3 {
@@ -1045,6 +1047,114 @@ fn placed_trainee_tokens_are_not_drawn_as_dice() -> Result<(), String> {
 }
 
 #[test]
+fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice()
+-> Result<(), String> {
+    use crate::ui::skin::TokenKind;
+    let mut skin = fixture_skin()?;
+    skin.token_scales.push((TokenKind::Trainee, 85.0 / 55.0));
+    let slot = SlotId::new(StationKind::Attitude, 0);
+    for plate in &mut skin.plates {
+        if plate.board == Board::Trainee {
+            plate.scale = 0.4;
+        }
+        for (anchor, bounds) in &mut plate.anchors {
+            if *anchor == Anchor::Slot(slot)
+                || matches!(anchor, Anchor::ModuleCell(ModuleTag::Trainee, _))
+            {
+                *bounds = (0.0, 0.0, 55.0, 55.0);
+            }
+        }
+    }
+    let mut view = placing(&scenario_with(ModuleTag::Trainee)?)?.view(CPT);
+    let mut piece = glide_path_rules::Placed::new(CPT, 4);
+    piece.trainee_token = true;
+    view.panel
+        .slots
+        .iter_mut()
+        .find(|s| s.id == slot)
+        .ok_or("slot")?
+        .occupant = Some(piece);
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    for (board, expected_size) in [
+        (scene.main.as_ref().ok_or("Main")?, 68.0),
+        (scene.module_board(Board::Trainee).ok_or("Trainee")?, 34.0),
+    ] {
+        let tokens: Vec<_> = board
+            .elements
+            .iter()
+            .filter(|e| matches!(e.art, ArtKey::TraineeToken(_)))
+            .collect();
+        assert!(
+            !tokens.is_empty(),
+            "no trainee tokens on {:?}",
+            board.layout.board
+        );
+        for token in tokens {
+            let base = board.layout.get(token.at).ok_or("base")?;
+            let drawn = board.rect(token).ok_or("token")?;
+            assert!((drawn.w - expected_size).abs() < 0.001);
+            assert!((drawn.h - expected_size).abs() < 0.001);
+            assert!((drawn.x + drawn.w / 2.0 - base.w / 2.0).abs() < 0.001);
+            assert!((drawn.y + drawn.h / 2.0 - base.h / 2.0).abs() < 0.001);
+            assert!(board.bounds().x <= drawn.x);
+            assert!(board.bounds().y <= drawn.y);
+        }
+    }
+    for die in scene
+        .hand
+        .elements
+        .iter()
+        .filter(|e| matches!(e.art, ArtKey::Die(..)))
+    {
+        assert_eq!(die.scale, 1.0);
+        assert_eq!(scene.hand.rect(die), scene.hand.layout.get(die.at));
+    }
+    assert!(scene.frame_bounds().x < 0.0);
+    Ok(())
+}
+
+#[test]
+fn fuel_leak_tokens_enlarge_and_markers_shrink_around_their_unchanged_spaces() -> Result<(), String>
+{
+    use crate::ui::skin::TokenKind;
+    let mut skin = fixture_skin()?;
+    skin.token_scales = vec![(TokenKind::FuelLeak, 1.5), (TokenKind::Fuel, 0.5)];
+    let mut view = engine(&scenario_with(ModuleTag::FuelLeak)?)?.view(CPT);
+    view.modules.fuel.as_mut().ok_or("fuel")?.level = 0;
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    let board = scene.module_board(Board::Fuel).ok_or("Fuel")?;
+    for (art, factor) in [(ArtKey::FuelLeakMarker, 1.5), (ArtKey::FuelMarker, 0.5)] {
+        let token = board
+            .elements
+            .iter()
+            .find(|e| e.art == art)
+            .ok_or("token")?;
+        let base = board.layout.get(token.at).ok_or("base")?;
+        let drawn = board.rect(token).ok_or("drawn")?;
+        assert_eq!((drawn.w, drawn.h), (base.w * factor, base.h * factor));
+        assert!((drawn.x + drawn.w / 2.0 - base.x - base.w / 2.0).abs() < 0.001);
+        assert!((drawn.y + drawn.h / 2.0 - base.y - base.h / 2.0).abs() < 0.001);
+    }
+    Ok(())
+}
+
+#[test]
 fn current_track_spaces_stay_in_the_openings_as_the_tracks_advance() -> Result<(), String> {
     let mut view = engine("S00")?.view(CPT);
     let initial = scene_for(&view, &[]);
@@ -1329,13 +1439,113 @@ fn the_horizon_turns_with_the_tilt() -> Result<(), String> {
     view.tilt = view.tuning.max_tilt;
     let banked = scene_for(&view, &[]);
     let needle = element(&banked.instruments, Anchor::TiltNeedle)?;
-    assert!((needle.turn - 45.0).abs() < f32::EPSILON);
+    assert!((needle.turn - 50.0).abs() < f32::EPSILON);
     assert_eq!(needle.look, Look::Idle);
     view.tilt = -view.tuning.max_tilt - 1;
     let stalled = scene_for(&view, &[]);
     let needle = element(&stalled.instruments, Anchor::TiltNeedle)?;
-    assert!(needle.turn < -45.0);
+    assert!(needle.turn < -50.0);
     assert_eq!(needle.look, Look::Disabled);
+    Ok(())
+}
+
+#[test]
+fn axis_rotation_uses_the_skin_step_not_the_rules_spin_limit() -> Result<(), String> {
+    let mut skin = fixture_skin()?;
+    let mut view = placing("S00")?.view(CPT);
+    for (authored, step) in [(None, 25.0), (Some(27.5), 27.5)] {
+        skin.plates
+            .iter_mut()
+            .find(|p| p.board == Board::Main)
+            .ok_or("Main")?
+            .axis_step = authored;
+        for max in [2, 4] {
+            view.tuning.max_tilt = max;
+            for tilt in [-3, -1, 0, 1, 3] {
+                view.tilt = tilt;
+                let choices = view.options(&[]);
+                let scene = build(
+                    Input {
+                        view: &view,
+                        choices: &choices,
+                        steps: &[],
+                        marked: &[],
+                    },
+                    &SkinLayout(&skin),
+                );
+                assert_eq!(
+                    element(scene.main.as_ref().ok_or("Main")?, Anchor::Axis)?.turn,
+                    f32::from(tilt) * step
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn module_origins_position_scaled_active_boards_without_moving_their_local_controls()
+-> Result<(), String> {
+    let mut skin = fixture_skin()?;
+    let no_modules = placing("S00")?.view(CPT);
+    let before = main_scene(&no_modules, &[])?.frame_bounds();
+    for (board, tag) in [
+        (Board::Fuel, ModuleTag::Fuel),
+        (Board::Trainee, ModuleTag::Trainee),
+        (Board::Faults, ModuleTag::SystemFaults),
+        (Board::Wind, ModuleTag::Wind),
+    ] {
+        skin.plates
+            .iter_mut()
+            .find(|p| p.board == Board::Main)
+            .ok_or("Main")?
+            .anchors
+            .push((
+                board.origin().ok_or("origin")?,
+                (-1000.0, -2000.0, 1.0, 1.0),
+            ));
+        skin.plates
+            .iter_mut()
+            .find(|p| p.board == board)
+            .ok_or("module")?
+            .scale = 0.4;
+        let view = placing(&scenario_with(tag)?)?.view(CPT);
+        let scene = build(
+            Input {
+                view: &view,
+                choices: &[],
+                steps: &[],
+                marked: &[],
+            },
+            &SkinLayout(&skin),
+        );
+        let origin = scene.module_origin(board).ok_or("position")?;
+        assert_eq!((origin.x, origin.y), (-800.0, -1600.0));
+        let module = scene.module_board(board).ok_or("active module")?;
+        let plate = skin
+            .plates
+            .iter()
+            .find(|p| p.board == board)
+            .ok_or("plate")?;
+        assert_eq!(module.layout.width, plate.width * 0.4);
+        for (anchor, rect) in plate.layout().anchors() {
+            assert_eq!(module.layout.get(*anchor), Some(*rect));
+        }
+        let bounds = scene.frame_bounds();
+        assert!(bounds.x <= origin.x && bounds.y <= origin.y + scene.preview_height());
+        #[cfg(feature = "bevy")]
+        assert!(scene.unplaced_module(board).is_none());
+    }
+    let inactive = build(
+        Input {
+            view: &no_modules,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    assert_eq!(inactive.frame_bounds(), before);
     Ok(())
 }
 

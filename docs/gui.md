@@ -186,6 +186,30 @@ in code. The PNG need not have an entry in `skin.ron`.
 - Images are PNG. Draw at twice the board size for sharpness. Keep SVG or other sources next
   to them if you like; only PNGs are loaded.
 
+#### Token appearance
+
+The optional `token_scales` field in `skin.ron` adjusts a token's visual size everywhere
+it appears, including dedicated reserves, occupied die spaces and editor previews:
+
+```ron
+token_scales: [(Trainee, 1.5454545), (FuelLeak, 1.25)],
+```
+
+Each factor multiplies both dimensions of the destination rectangle, keeping its centre
+fixed. It does not resize or move the underlying logical space. Board Game scale still
+applies normally. A 55 x 55 base space and a factor of `85 / 55` give an 85 x 85 token
+before board scaling. Dedicated token spaces use the same multiplier as die spaces.
+Existing rectangle sizes are not automatically changed.
+
+Supported types are `Trainee`, `FuelLeak`, `Focus`, `Retry`, `Traffic`, `Penguin`, `Fault`,
+`Blocker`, `BlueDrag`, `OrangeDrag`, `Brake` and `Fuel`.
+All six trainee faces share one factor; alarm fronts and backs also share one.
+Missing factors default to 1. Factors must be finite and positive, and each type may be
+listed only once. Invalid scale metadata is reported and ignored without discarding the
+skin's other assets. A selected skin overrides only its listed factors, independently
+of artwork fallback; explicit `1` resets a factor inherited from the default skin.
+Enlarged or rotated token artwork is included in gameplay's fitted bounds.
+
 #### Board geometry
 
 The separately distributed `default/skin.ron` and the synthetic
@@ -196,7 +220,8 @@ coordinates to display pixels. The image is stretched to that canvas: use the sa
 ratio, but any resolution, such as twice the reference size. Each rectangle is
 `(x, y, width, height)` from the canvas's top-left. Slot rectangles control both the clickable
 space and the placed piece, including its size. Dimensions, scales and rectangles must be
-finite and positive, and rectangles must fit within the canvas. Entries and anchors must be
+finite, with positive dimensions and scales. Coordinates may be negative and rectangles
+may extend outside the canvas. Entries and anchors must be
 unique. F3 outlines the resulting anchors.
 
 An anchor looks like `(Slot((station: Attitude, index: 0)), (112, 126, 60, 60))`.
@@ -207,9 +232,16 @@ The required entries are:
 | `Main` | `ApproachWindow` and `DescentWindow`; `Slot` for all base panel spaces; `SlotLight` and both `SlotSwitch(..., false/true)` for each Gear, Flaps and Brakes space; `Axis`; `IcyOrigin`; `LowDrag`, `HighDrag`, and `Brakes` tracks; `Focus` and `Retry` supplies. The top-left of `IcyOrigin` positions the Icy board; its width and height are only required to be positive. |
 | `Fuel` | `Slot((station: Fuel, index: 0))` and `Fuel` track. |
 | `Trainee` | Two `Training` slots, indices 0–1, and `ModuleCell(Trainee, n)` for n 0–5. |
-| `Icy` | Eight `IcyRung` slots, indices 0–7, and `Icy` track. The board must fit at `IcyOrigin`; otherwise the next compatible layer or generated controls are used. |
+| `Icy` | Eight `IcyRung` slots, indices 0–7, and `Icy` track. The board is placed at `IcyOrigin` and may extend beyond Main. |
 | `Faults` | `ModuleCell(SystemFaults, n)` for n 0–5 and six `fault_slots` rectangles, ordered top to bottom. Revealed faults use the corresponding slot rectangle. |
 | `Wind` | `WindPlane`. |
+
+Main may also contain `(ModuleOrigin(Fuel), (x, y, 1, 1))` anchors, likewise for
+`Trainee`, `Faults` and `Wind`. The top-left is in Main's reference coordinates;
+width/height are positive placeholders, not module sizes. Omit an origin to retain the
+legacy automatic position (fuel left, intern below, wind/alarms right). Only active modules
+are rendered or included in the cockpit's fitted bounds. Icy retains its existing `IcyOrigin`.
+Each module's own `scale` scales its image **and** elements, independently of Main's scale.
 
 `tracks` is a list of `(name, [rectangles...])`: `LowDrag` and `HighDrag` each have 11
 positions in speed order 2–12; `Brakes` has seven in rating order 0–6; `Fuel` has 22
@@ -228,6 +260,13 @@ is used instead.
 Optional `pivots` entries are `(Axis, (x, y))` on Main and `(WindPlane, (x, y))` or
 `(Board, (x, y))` on Wind. The point is relative to that anchor's top-left; the default is
 its centre. The pivot stays fixed during rotation and animation.
+
+Main also accepts `axis_step: Some(25)` (degrees per tilt position). Omission defaults
+to 25 degrees, including for older skins. The Axis editor's Step deg property saves this
+value; it drives both preview steps and gameplay rotation, independently of the rules'
+spin limit. Values must be finite and in (0, 360]. This changes presentation only, not rules.
+WindPlane's step is not skin-configurable: it is 360 divided by the rules' standard wind
+ring length (20 spaces), hence 18 degrees.
 
 The main opening rectangles must not overlap. Their scaled width and height must each be
 between 0.01 and 1,000,000 display pixels. The generated frame uses its own openings.
@@ -426,12 +465,28 @@ skin's assets using the same PNG decoding as the game, without merging default l
 the authored document. Missing board artwork is visibly identified.
 
 - Choose a board with Previous/Next board, and a named element from the paged list or canvas.
+- Open Tokens in the toolbar to adjust global token sizes against a 55 x 55 reference space.
+  Choose a token type, edit Token scale, and Apply token scale (or press Enter).
+  Reset token scale to 1 removes the size adjustment. Back to boards returns to the
+  previously selected board and space. Missing token artwork is identified explicitly.
+  Token scale also appears in the inspector when selecting a token preview on a board;
+  it edits the same global setting, not a local override.
+  Factors always allow fractions regardless of Fine tuning. Apply and Reset preserve
+  zoom and pan. Save and undo/redo work as for geometry edits.
+- On Main, choose a module's origin from the last list page(s), including Icy.
+  Unconfigured origins are labelled "(not set)"; selecting one alone does not modify the skin.
+  The selected module's plain artwork appears alongside Main, without its individual
+  elements. Drag the board or origin point, use arrows, or apply X/Y to save its position.
+  Choosing an origin in the list fits Main and the module together; Fit board can be used again.
+  Resize by changing Game scale on the module's own screen, then return to its origin.
+  Preview dimensions use `module size * module scale / Main scale`, so they match gameplay.
+  Missing module artwork/geometry is identified instead of guessing its dimensions.
 - Drag a rectangle to move it; drag the selected bottom-right handle to resize it.
   Smaller overlapping rectangles take selection priority; the list can select any element.
 - Drag the upper-left R handle to rotate a marker or preview an indicator.
 - Coordinates, sizes and marker angles snap to integers by default. Enable Fine tuning
   for fractional edits (including mouse drags). Existing fractions remain unchanged until
-  edited. Game scale and preview angle/step always allow fractions.
+  edited. Game scale and Axis Step deg always allow fractions.
 - Edit X/Y, Width/Height and supported angles/pivots in the inspector, then Apply properties.
   Invalid numbers have red borders and an error message. Apply restores accepted values
   when validation fails, without changing the document.
@@ -441,11 +496,27 @@ the authored document. Missing board artwork is visibly identified.
   centre by default. Enable Custom pivot to enter or drag the red pivot point. Its X/Y
   are **local to the element's top-left**, not board coordinates; centre is
   `(width / 2, height / 2)`. Pivots may also be outside the element.
-- Indicator preview angle and step are editable, with negative/positive rotation buttons
-  and Reset. Defaults are 22.5 degrees for Axis and 18 for WindPlane. Preview rotation
-  is not saved: gameplay controls it. Marker rotation is saved.
+- Axis Step deg is an editable, saved property, defaulting to 25 degrees. WindPlane uses
+  the fixed rules-derived 18-degree step and has no editable step property.
+  Preview deg is read-only, with Rotate -, Rotate + and Reset buttons. Preview rotation
+  is not saved: gameplay controls it. Axis step and marker rotation are saved.
+- Editor rotation angles wrap into [0, 360) degrees: 360 becomes 0, and -25 becomes 335.
+  This applies to buttons, keyboard shortcuts, mouse rotation and authored marker angles.
+  Step deg is an increment, not a rotation angle, and is not wrapped.
 - The selected die, switch, marker, token or indicator has a sample-image preview when its
   asset exists, including face-down alarm tokens in module cells. Show/Hide sample piece toggles it.
+- On Faults, Flip alarms switches all alarm-token previews between backs and fronts.
+  Each reveal shuffles all six distinct fronts into a new order; that order stays fixed
+  while selecting spaces or redrawing. It works with selected previews and Show all elements.
+  Fault die spaces preview a die rather than a blocker. Flipping is preview-only and
+  does not alter saved geometry, zoom or pan.
+- Enable Show all elements to preview every available sample together on any board.
+  On Main this includes all plain module boards at their own Game scales, including
+  provisional positions for origins not yet set. Toggling preserves zoom and pan;
+  use Fit board to fit the combined preview. Visible module boards can also be selected
+  by clicking their artwork.
+  This checkbox follows you between board screens and overrides Hide sample piece while
+  enabled. It is preview-only: it neither changes the skin nor represents a legal game state.
 - Mouse wheel zooms around the cursor; middle-drag pans; Fit board resets the canvas.
   Scroll over the inspector to reveal its lower controls. Canvas zoom is independent of
   the plate's saved game scale.
@@ -457,7 +528,7 @@ the authored document. Missing board artwork is visibly identified.
   Hold movement, rotation or resize keys to repeat at the operating system's keyboard rate.
   Keyboard geometry shortcuts do not run while a property input is focused.
 - Enter (including numpad Enter) in a property field applies the inspector properties;
-  in a preview or game-scale field it applies that corresponding group instead.
+  in a game-scale field it applies game scale instead.
   It uses the same validation and error reporting as the Apply buttons.
 - Undo/Redo or Ctrl+Z/Ctrl+Y restore edits; a whole drag is one undo step.
 - Save or Ctrl+S validates and round-trips the authored geometry, creates a timestamped
@@ -467,9 +538,9 @@ the authored document. Missing board artwork is visibly identified.
 - Closing a dirty document requires Save followed by Close, or explicit Discard & close.
 
 The first version edits existing anchors, gauge positions/rotations, explicit token positions,
-fallback supply rectangles, fault die rectangles, indicator pivots and plate scale. It preserves
+fallback supply rectangles, fault die rectangles, indicator pivots, module origins and plate scale. It preserves
 sliding-track metadata unchanged; it does not yet edit track geometry, add/remove anchors,
-configure fallback-grid parameters, arrange whole boards, import/split images, or preview
+configure fallback-grid parameters, import/split images, or preview
 complete gameplay states. To create a separate skin, copy its folder before opening it.
 Restart the game to load saved geometry.
 

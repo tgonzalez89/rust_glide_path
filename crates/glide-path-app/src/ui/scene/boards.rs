@@ -538,7 +538,8 @@ pub(super) fn module_board(input: Input<'_>, layout: BoardLayout, panel: &Panel)
             if let Some(wind) = &view.modules.wind {
                 let mut plane = Element::new(ArtKey::WindPlane, "", Anchor::WindPlane)
                     .hint(format!("Wind: {:+} to speed.", wind.modifier()));
-                plane.turn = f32::from(u16::try_from(wind.position).unwrap_or(0)) * 18.0;
+                plane.turn = f32::from(u16::try_from(wind.position).unwrap_or(0))
+                    * crate::ui::layout::wind_step();
                 board.elements.push(plane);
             }
         }
@@ -575,7 +576,7 @@ pub(super) fn main(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> Boar
     }
     let mut axis = Element::new(ArtKey::Axis, "", Anchor::Axis)
         .hint(hints::tilt(view.tilt, view.tuning.max_tilt));
-    axis.turn = horizon_turn(view.tilt, view.tuning.max_tilt);
+    axis.turn = horizon_turn(view.tilt, board.layout.axis_step);
     board.elements.push(axis);
     let mut low = Element::new(ArtKey::DragMarker(Seat::Captain), "", Anchor::LowMarker)
         .hint(format!("Low drag threshold: {}.", view.low));
@@ -655,10 +656,9 @@ pub(super) fn hand(input: Input<'_>, layout: &impl Layout) -> BoardScene {
     board
 }
 
-/// How far the horizon bar turns for `tilt`: a full limit is 45 degrees, beyond it 90.
-fn horizon_turn(tilt: i8, max: i8) -> f32 {
-    let max = f32::from(max.max(1));
-    (f32::from(tilt) / max * 45.0).clamp(-90.0, 90.0)
+/// Each tilt position advances by the skin's authored angular step.
+fn horizon_turn(tilt: i8, step: f32) -> f32 {
+    f32::from(tilt) * step
 }
 
 /// Where `speed` falls against the drag thresholds.
@@ -705,7 +705,7 @@ pub(super) fn instruments(input: Input<'_>, layout: &impl Layout) -> BoardScene 
         .elements
         .push(Element::new(ArtKey::TiltDial, "TILT", Anchor::TiltDial).hint(tilt_hint.clone()));
     let mut needle = Element::new(ArtKey::Needle, "", Anchor::TiltNeedle).hint(tilt_hint);
-    needle.turn = horizon_turn(view.tilt, tuning.max_tilt);
+    needle.turn = horizon_turn(view.tilt, board.layout.axis_step);
     if view.tilt.abs() > tuning.max_tilt {
         needle.look = Look::Disabled;
     }

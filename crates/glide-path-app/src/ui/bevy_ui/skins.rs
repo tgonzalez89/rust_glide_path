@@ -346,7 +346,7 @@ mod tests {
             image(&root, "default", file, PNG)?;
         }
         image(&root, "custom", "pieces/tokens/traffic.png", b"broken")?;
-        image(&root, "custom", "pieces/tokens/plane.png", PNG)?;
+        image(&root, "custom", "pieces/tokens/retry.png", PNG)?;
         image(&root, "custom", "boards/hand.png", PNG)?;
         std::fs::create_dir(root.join("custom").join("pieces/tokens/focus.png"))?;
         let (mut skins, _) = Skins::at(Some(root.clone()), Ok(preferences));
@@ -363,8 +363,8 @@ mod tests {
             Some("pieces/tokens/traffic.png")
         );
         assert_eq!(
-            art.skin.art(ArtKey::Plane).map(|a| a.file.as_str()),
-            Some("pieces/tokens/plane.png")
+            art.skin.art(ArtKey::Retry).map(|a| a.file.as_str()),
+            Some("pieces/tokens/retry.png")
         );
         assert_eq!(
             art.skin.art(ArtKey::Focus).map(|a| a.file.as_str()),
@@ -403,7 +403,7 @@ mod tests {
         )?;
         image(&root, "default", "boards/hand.png", PNG)?;
         image(&root, "custom", "boards/hand.png", PNG)?;
-        image(&root, "custom", "pieces/tokens/plane.png", PNG)?;
+        image(&root, "custom", "pieces/tokens/retry.png", PNG)?;
         let (mut skins, messages) = Skins::at(Some(root.clone()), Ok(root.join("preferences.ron")));
         assert_eq!(messages, Vec::<String>::new());
         skins.select(Some("custom".to_owned()))?;
@@ -421,7 +421,7 @@ mod tests {
                 .width,
             10.0
         );
-        assert!(art.skin.art(ArtKey::Plane).is_some());
+        assert!(art.skin.art(ArtKey::Retry).is_some());
         assert_eq!(messages.len(), 1);
         assert!(
             messages
@@ -503,7 +503,7 @@ mod tests {
     }
 
     #[test]
-    fn icy_board_that_does_not_fit_falls_back_to_the_default_layer()
+    fn scaled_icy_board_can_extend_beyond_main_without_falling_back()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
         let geometry = include_str!("../../../tests/fixtures/board-geometry.ron");
@@ -541,22 +541,15 @@ mod tests {
         let view = view.ok_or("no icy scenario")?;
         let icy = crate::ui::skin::SkinLayout(&art.skin)
             .module_board(Board::Icy, &view)
-            .ok_or("default icy board")?;
-        assert!((icy.width - 321.6).abs() < 0.001);
-        assert_eq!(
+            .ok_or("custom icy board")?;
+        assert_eq!(icy.width, 804.0);
+        assert_ne!(
             art.image(icy.artwork.ok_or("icy artwork")?)
                 .ok_or("image")?
                 .0,
             art.image(ArtKey::BoardArtwork(1)).ok_or("default image")?.0
         );
-        assert!(
-            art.skin
-                .live_diagnostics(&view)
-                .iter()
-                .any(|message| message.contains("custom")
-                    && message.contains("icy.png")
-                    && message.contains("fallback"))
-        );
+        assert_eq!(art.skin.live_diagnostics(&view), Vec::<String>::new());
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
@@ -791,7 +784,7 @@ mod tests {
         let preferences = root.join("preferences.ron");
         skin(&root, "default", "Skin(version: 5)")?;
         skin(&root, "custom", "Skin(version: 5)")?;
-        image(&root, "custom", "pieces/tokens/plane.png", PNG)?;
+        image(&root, "custom", "pieces/tokens/retry.png", PNG)?;
         let (skins, _) = Skins::at(Some(root.clone()), Ok(preferences.clone()));
         let mut images = Assets::<Image>::default();
         let (art, _) = skins.load_art(&mut images);
@@ -822,7 +815,7 @@ mod tests {
             app.world()
                 .resource::<SkinArt>()
                 .skin
-                .art(ArtKey::Plane)
+                .art(ArtKey::Retry)
                 .is_some()
         );
         assert_eq!(

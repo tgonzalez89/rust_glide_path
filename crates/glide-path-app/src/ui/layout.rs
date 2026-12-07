@@ -14,6 +14,12 @@ use super::art::Note;
 
 use super::art::{Anchor, ArtKey, Board};
 
+pub(crate) const DEFAULT_AXIS_STEP: f32 = 25.0;
+
+pub(crate) fn wind_step() -> f32 {
+    360.0 / units(glide_path_rules::Tuning::default().wind_values.len())
+}
+
 /// A rectangle in board pixels, from the board's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rect {
@@ -28,7 +34,19 @@ impl Rect {
         Self { x, y, w, h }
     }
 
+    pub(crate) fn scaled(self, scale: f32) -> Self {
+        let w = self.w * scale;
+        let h = self.h * scale;
+        Self::new(
+            self.x + (self.w - w) / 2.0,
+            self.y + (self.h - h) / 2.0,
+            w,
+            h,
+        )
+    }
+
     /// Whether `self` lies within `outer`.
+    #[cfg(test)]
     pub(crate) fn inside(&self, outer: &Self) -> bool {
         self.x >= outer.x
             && self.y >= outer.y
@@ -79,6 +97,7 @@ pub(crate) struct BoardLayout {
     pub(crate) artwork: Option<ArtKey>,
     pub(crate) width: f32,
     pub(crate) height: f32,
+    pub(crate) axis_step: f32,
     anchors: Vec<(Anchor, Rect)>,
     pivots: Vec<(Anchor, (f32, f32))>,
     turns: Vec<(Anchor, f32)>,
@@ -91,21 +110,11 @@ impl BoardLayout {
             artwork: None,
             width,
             height,
+            axis_step: DEFAULT_AXIS_STEP,
             anchors: vec![(Anchor::Board, Rect::new(0.0, 0.0, width, height))],
             pivots: Vec::new(),
             turns: Vec::new(),
         }
-    }
-
-    pub(crate) fn icy_fits(main: &BoardLayout, icy: &BoardLayout) -> bool {
-        main.get(Anchor::IcyOrigin).is_some_and(|origin| {
-            Rect::new(origin.x, origin.y, icy.width, icy.height).inside(&Rect::new(
-                0.0,
-                0.0,
-                main.width,
-                main.height,
-            ))
-        })
     }
 
     pub(crate) fn put(&mut self, anchor: Anchor, rect: Rect) {
@@ -204,6 +213,9 @@ impl BoardLayout {
 
 /// Gives the anchors of each board.
 pub(crate) trait Layout {
+    fn token_scale(&self, _art: ArtKey) -> f32 {
+        1.0
+    }
     /// Optional combined main board, using the supplied view's live marker positions.
     fn main(&self, _view: &CockpitView) -> Option<BoardLayout> {
         None
@@ -719,10 +731,6 @@ impl Layout for CodeLayout {
                     Rect::new(units(k).mul_add(width, x + 62.0), y + 48.0, width, 18.0),
                 );
             }
-            layout.put(
-                Anchor::PlaneSpot(index),
-                Rect::new(x + TILE_W - 34.0, y + 11.0, 28.0, TILE_H - 22.0),
-            );
         }
         layout
     }
@@ -1039,11 +1047,7 @@ mod tests {
             let route = scenario(id)?.route;
             let layout = CodeLayout.route(&route);
             for index in 0..route.segments.len() {
-                for anchor in [
-                    Anchor::Segment(index),
-                    Anchor::SegmentTraffic(index),
-                    Anchor::PlaneSpot(index),
-                ] {
+                for anchor in [Anchor::Segment(index), Anchor::SegmentTraffic(index)] {
                     assert!(layout.get(anchor).is_some(), "{id}: {anchor:?}");
                 }
             }

@@ -289,6 +289,48 @@ mod tests {
     }
 
     #[test]
+    fn scaled_tokens_keep_their_drawn_size_when_vanishing() -> Result<(), String> {
+        use crate::ui::skin::{Skin, SkinLayout};
+        let skin = Skin::parse("Skin(version: 5, token_scales: [(Traffic, 2)])")?;
+        let layout = SkinLayout(&skin);
+        let make = |view: &CockpitView| {
+            scene::build(
+                Input {
+                    view,
+                    choices: &[],
+                    steps: &[],
+                    marked: &[],
+                },
+                &layout,
+            )
+        };
+        let mut view = view("S00")?;
+        let before = make(&view);
+        let token = before
+            .route
+            .elements
+            .iter()
+            .find(|e| e.art == ArtKey::Traffic)
+            .ok_or("traffic")?;
+        let base = before.route.layout.get(token.at).ok_or("base")?;
+        for segment in &mut view.route.segments {
+            segment.traffic = 0;
+        }
+        let after = make(&view);
+        let changes = changes(&before, &after);
+        let (_, rect) = changes
+            .gone_from(Board::Route)
+            .find(|(e, _)| e.at == token.at)
+            .ok_or("vanishing token")?;
+        assert_eq!((rect.w, rect.h), (base.w * 2.0, base.h * 2.0));
+        assert_eq!(
+            (rect.x, rect.y),
+            (base.x - base.w / 2.0, base.y - base.h / 2.0)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn cleared_traffic_shrinks_away_and_new_traffic_pops_in() -> Result<(), String> {
         let mut view = view("S00")?;
         let before = scene_of(&view);
