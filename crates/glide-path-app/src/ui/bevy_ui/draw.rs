@@ -75,6 +75,35 @@ fn resolve_id(
     Ok((kind.key(index), geometry, header))
 }
 
+fn remember_raw_track(art: &ArtDef, skin: &Skin, combined: &mut Skin, image: &Image, key: ArtKey) {
+    if matches!(key, ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_))
+        && let (Ok(width), Ok(height)) =
+            (u16::try_from(image.width()), u16::try_from(image.height()))
+    {
+        let width = f32::from(width);
+        let pitch = skin.track_reference(art.key).map_or_else(
+            || {
+                crate::ui::skin::ComponentKind::of(art.key)
+                    .map_or(1.0, |kind| skin.component_size(kind).1)
+            },
+            |(reference_width, reference_pitch)| reference_pitch * width / reference_width,
+        );
+        combined
+            .raw_track_sizes
+            .push((key, (width, f32::from(height), pitch)));
+    }
+}
+
+fn raw_track_key(art: &ArtDef, skin: &Skin, combined: &mut Skin) -> Option<ArtKey> {
+    let (ArtKey::ApproachTrack(index) | ArtKey::AltitudeTrack(index)) = art.key else {
+        return None;
+    };
+    let (kind, id) = skin.ids.get(index)?;
+    let index = combined.ids.len();
+    combined.ids.push((*kind, id.clone()));
+    Some(kind.key(index))
+}
+
 impl SkinArt {
     #[cfg(test)]
     pub(super) fn new(skin: Skin, root: &std::path::Path, assets: &mut Assets<Image>) -> Self {
@@ -98,11 +127,11 @@ impl SkinArt {
         let mut images = Vec::new();
         let mut diagnostics = Vec::new();
         for (name, skin) in layers {
-            for (kind, scale) in &skin.token_scales {
+            for (kind, size) in &skin.component_sizes {
                 combined
-                    .token_scales
+                    .component_sizes
                     .retain(|(candidate, _)| candidate != kind);
-                combined.token_scales.push((*kind, *scale));
+                combined.component_sizes.push((*kind, *size));
             }
             for art in &skin.art {
                 let path = root.join(name).join(&art.file);
@@ -135,10 +164,14 @@ impl SkinArt {
                     Ok(resolved) => resolved,
                     Err(error) => {
                         diagnostics.push(format!("{name}: {}: {error}", path.display()));
-                        continue;
+                        let Some(key) = raw_track_key(art, &skin, &mut combined) else {
+                            continue;
+                        };
+                        (key, None, None)
                     }
                 };
                 resolved.key = key;
+                remember_raw_track(art, &skin, &mut combined, &image, key);
                 combined
                     .track_images
                     .retain(|(candidate, _)| *candidate != key);
@@ -496,7 +529,7 @@ fn spawn_board_inner(
             for (order, element) in board.elements.iter().enumerate() {
                 if let Some(rect) = board.rect(element) {
                     let motion = paint.changes.of(id, order);
-                    let pivot = board.layout.pivot(element.at);
+                    let pivot = board.pivot(element);
                     spawn_element(area, element, rect, order, paint.art, motion, pivot);
                 }
             }
@@ -514,7 +547,7 @@ fn spawn_board_inner(
                     0,
                     paint.art,
                     Some(Motion::Vanish),
-                    board.layout.pivot(element.at),
+                    board.pivot(element),
                 );
             }
             if paint.anchors {
@@ -815,20 +848,72 @@ mod tests {
     use crate::ui::layout::Layout;
 
     #[test]
-    fn token_scales_override_per_kind_and_explicit_one_resets_lower_layers() -> Result<(), String> {
-        use crate::ui::skin::TokenKind;
-        let default =
-            Skin::parse("Skin(version: 5, token_scales: [(Trainee, 1.5), (FuelLeak, 2)])")?;
-        let custom = Skin::parse("Skin(version: 5, token_scales: [(Trainee, 1)])")?;
+    fn uncalibrated_track_remains_available_to_editor_but_not_gameplay()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,
+            255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".glide-raw-track-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(root.join("default"))?;
+        std::fs::write(root.join("default").join("route.png"), png)?;
+        let mut skin =
+            Skin::parse(&crate::ui::skin::TINY_TRACK_SKIN.replace("pitch: 0.5", "pitch: 0.3"))?;
+        skin.add_id(IdKind::Approach, "raw".into(), "route.png".into());
+        let (art, diagnostics) = SkinArt::from_layers(
+            &root,
+            vec![("default", skin.clone())],
+            &mut Assets::<Image>::default(),
+        );
+        assert_eq!(diagnostics.len(), 1);
+        let key = art
+            .skin
+            .id_key(IdKind::Approach, "raw")
+            .ok_or("missing raw track")?;
+        assert!(art.image(key).is_some());
+        assert!(
+            crate::ui::skin::SkinLayout(&art.skin)
+                .approach_art("raw")
+                .is_none()
+        );
+        let rect = skin.preview_rect(
+            &art.skin,
+            key,
+            crate::ui::layout::Rect::new(0.0, 0.0, 0.0, 0.0),
+        );
+        assert!(rect.w > 0.0 && rect.h > 0.0);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn component_sizes_override_per_kind_without_images() -> Result<(), String> {
+        use crate::ui::skin::ComponentKind;
+        let default = Skin::parse(
+            "Skin(version: 6, component_sizes: [(Trainee, (15, 20)), (FuelLeak, (20, 25))])",
+        )?;
+        let custom = Skin::parse("Skin(version: 6, component_sizes: [(Trainee, (10, 10))])")?;
         let (art, diagnostics) = SkinArt::from_layers(
             std::path::Path::new(""),
             vec![("default", default), ("custom", custom)],
             &mut Assets::<Image>::default(),
         );
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert_eq!(art.skin.token_scale(TokenKind::Trainee), 1.0);
-        assert_eq!(art.skin.token_scale(TokenKind::FuelLeak), 2.0);
-        assert_eq!(art.skin.token_scale(TokenKind::Focus), 1.0);
+        assert_eq!(
+            art.skin.component_size(ComponentKind::Trainee),
+            (10.0, 10.0)
+        );
+        assert_eq!(
+            art.skin.component_size(ComponentKind::FuelLeak),
+            (20.0, 25.0)
+        );
+        assert_eq!(art.skin.component_size(ComponentKind::Focus), (30.0, 30.0));
         Ok(())
     }
 
@@ -863,7 +948,7 @@ mod tests {
         use crate::ui::art::Anchor;
         use crate::ui::layout::Rect;
 
-        let mut skin = Skin::parse("Skin(version: 5)")?;
+        let mut skin = Skin::parse("Skin(version: 6)")?;
         skin.art.push(ArtDef {
             key: ArtKey::Die(Seat::Captain, 4),
             file: "missing.png".to_owned(),
@@ -883,6 +968,7 @@ mod tests {
                 click: None,
                 turn: 0.0,
                 scale: 1.0,
+                size: None,
                 hint: String::new(),
             };
             commands.spawn(Node::default()).with_children(|parent| {
@@ -1042,7 +1128,7 @@ mod tests {
         ];
         std::fs::write(directory.join("pieces/tokens/retry.png"), png)?;
         std::fs::write(directory.join("pieces/tokens/traffic.png"), b"not a PNG")?;
-        std::fs::write(directory.join("skin.ron"), "Skin(version: 5)")?;
+        std::fs::write(directory.join("skin.ron"), "Skin(version: 6)")?;
         let skin = Skin::load(&root)?;
         let art = SkinArt::new(skin, &root, &mut Assets::<Image>::default());
         assert!(art.skin.art(ArtKey::Retry).is_some());
@@ -1176,7 +1262,7 @@ mod tests {
             Some(&[255, 255, 255, 255][..])
         );
 
-        let mut invalid = Skin::parse("Skin(version: 5)")?;
+        let mut invalid = Skin::parse("Skin(version: 6)")?;
         invalid.add_id(IdKind::Approach, "same".into(), "route.png".into());
         let (art, errors) = SkinArt::from_layers(
             root,

@@ -55,6 +55,7 @@ impl Rect {
     }
 
     /// Whether `self` and `other` share any area.
+    #[cfg(test)]
     pub(crate) fn overlaps(&self, other: &Self) -> bool {
         self.x < other.x + other.w
             && other.x < self.x + self.w
@@ -213,8 +214,8 @@ impl BoardLayout {
 
 /// Gives the anchors of each board.
 pub(crate) trait Layout {
-    fn token_scale(&self, _art: ArtKey) -> f32 {
-        1.0
+    fn component_rect(&self, _art: ArtKey, rect: Rect) -> Rect {
+        rect
     }
     /// Optional combined main board, using the supplied view's live marker positions.
     fn main(&self, _view: &CockpitView) -> Option<BoardLayout> {

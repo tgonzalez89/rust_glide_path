@@ -22,15 +22,15 @@ mod track;
 pub(crate) use geometry::PlateDef;
 #[cfg(feature = "bevy")]
 pub(crate) use geometry::illustrated as is_illustrated_board;
-pub(crate) use tokens::TokenKind;
+pub(crate) use tokens::ComponentKind;
 pub(crate) use track::TrackImage;
 
 #[cfg(test)]
-pub(crate) const TINY_TRACK_SKIN: &str = r"Skin(version: 5, track_layouts: [
+pub(crate) const TINY_TRACK_SKIN: &str = r"Skin(version: 6, track_layouts: [
     (kind: Approach, width: 1, top: 0, pitch: 0.5, bottom: 0,
      space: (0, 0, 1, 0.5), traffic: Some((0, 0, 1, 0.5)), token_size: Some(0.1)),
     (kind: Altitude, width: 1, top: 0, pitch: 0.14285714, bottom: 0,
-     space: (0, 0, 1, 0.14), retry: Some((0, 0, 0.1, 0.1))),
+     space: (0, 0, 1, 0.14), retry: Some((0.05, 0.05))),
 ])";
 
 use super::art::{ArtKey, Board};
@@ -120,18 +120,36 @@ pub(crate) struct Skin {
     invalid_boards: Vec<ArtKey>,
     #[serde(default)]
     pub(crate) plates: Vec<PlateDef>,
+    #[serde(
+        default,
+        deserialize_with = "tokens::deserialize",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub(crate) component_sizes: Vec<(ComponentKind, (f32, f32))>,
+    #[serde(skip)]
+    pub(crate) inherited_sizes: Vec<(ComponentKind, (f32, f32))>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) token_scales: Vec<(TokenKind, f32)>,
+    pub(crate) workspace: Vec<WorkspaceItem>,
     #[serde(default)]
     track_layouts: Vec<track::TrackDef>,
     #[serde(skip)]
     pub(crate) track_images: Vec<(ArtKey, TrackImage)>,
+    #[serde(skip)]
+    pub(crate) raw_track_sizes: Vec<(ArtKey, (f32, f32, f32))>,
     #[serde(skip)]
     pub(crate) headers: Vec<(ArtKey, f32)>,
     #[serde(skip)]
     pub(crate) board_candidates: Vec<(String, ArtKey, PlateDef)>,
     #[serde(skip)]
     pub(crate) track_sources: Vec<(ArtKey, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceItem {
+    pub(crate) file: String,
+    pub(crate) center: (f32, f32),
+    pub(crate) angle: f32,
 }
 
 impl Skin {
@@ -163,7 +181,11 @@ impl Skin {
     /// Read one skin, returning `None` when it has no manifest.
     pub(crate) fn read(assets: &Path, name: &str) -> Result<Option<(Self, Vec<String>)>, String> {
         let path = assets.join(name).join(SKIN_FILE);
-        let text = match std::fs::read_to_string(&path) {
+        Self::read_file(&path)
+    }
+
+    pub(crate) fn read_file(path: &Path) -> Result<Option<(Self, Vec<String>)>, String> {
+        let text = match std::fs::read_to_string(path) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 return Ok(None);
@@ -173,7 +195,7 @@ impl Skin {
         Self::parse_raw(&text)
             .map(|skin| {
                 let (mut skin, mut diagnostics) = skin.valid_assets();
-                let folder = assets.join(name);
+                let folder = path.parent().unwrap_or(Path::new("."));
                 for key in ArtKey::all() {
                     if let Some((file, label)) = asset_paths::fixed(key) {
                         if let ArtKey::Plate(board) = key
@@ -197,7 +219,7 @@ impl Skin {
                         }
                     }
                 }
-                skin.discover_ids(&folder, &mut diagnostics);
+                skin.discover_ids(folder, &mut diagnostics);
                 let diagnostics = diagnostics
                     .into_iter()
                     .map(|error| format!("{}: {error}", path.display()))
@@ -228,7 +250,16 @@ impl Skin {
     }
 
     fn check(&self) -> Result<(), String> {
-        tokens::check(&self.token_scales)?;
+        tokens::check(&self.component_sizes)?;
+        for item in &self.workspace {
+            if item.file.is_empty()
+                || !item.center.0.is_finite()
+                || !item.center.1.is_finite()
+                || !item.angle.is_finite()
+            {
+                return Err("workspace item has invalid file or geometry".into());
+            }
+        }
         for (n, plate) in self.plates.iter().enumerate() {
             let name = format!("{SKIN_FILE}: the {:?} plate", plate.board);
             if self
@@ -266,11 +297,12 @@ impl Skin {
         let mut valid = Self {
             version: self.version,
             track_layouts: self.track_layouts.clone(),
+            workspace: self.workspace.clone(),
             ..Self::default()
         };
         let mut diagnostics = Vec::new();
-        match tokens::check(&self.token_scales) {
-            Ok(()) => valid.token_scales.clone_from(&self.token_scales),
+        match tokens::check(&self.component_sizes) {
+            Ok(()) => valid.component_sizes.clone_from(&self.component_sizes),
             Err(error) => diagnostics.push(error),
         }
         for plate in &self.plates {
@@ -299,16 +331,204 @@ impl Skin {
         (valid, diagnostics)
     }
 
-    pub(crate) fn token_scale(&self, kind: TokenKind) -> f32 {
-        self.token_scales
+    pub(crate) fn component_size(&self, kind: ComponentKind) -> (f32, f32) {
+        self.component_sizes
             .iter()
             .find(|(candidate, _)| *candidate == kind)
-            .map_or(1.0, |(_, scale)| *scale)
+            .or_else(|| {
+                self.inherited_sizes
+                    .iter()
+                    .find(|(candidate, _)| *candidate == kind)
+            })
+            .map_or_else(
+                || {
+                    let factor = self
+                        .plates
+                        .iter()
+                        .find(|plate| plate.board == Board::Main)
+                        .map_or(1.0, |plate| self.board_size(Board::Main).0 / plate.width);
+                    let (w, h) = match kind {
+                        ComponentKind::PlayerDie
+                        | ComponentKind::TrafficDie
+                        | ComponentKind::Blocker
+                        | ComponentKind::FuelLeak => (60.0, 60.0),
+                        ComponentKind::Trainee => (40.0, 40.0),
+                        ComponentKind::Focus
+                        | ComponentKind::Retry
+                        | ComponentKind::Traffic
+                        | ComponentKind::Penguin => (30.0, 30.0),
+                        ComponentKind::Fault => (138.0, 73.0),
+                        ComponentKind::PlaneMarker => (18.0, 26.0),
+                        ComponentKind::Fuel => (29.0, 40.0),
+                        ComponentKind::Switch => (26.0, 26.0),
+                        ComponentKind::Axis => (254.0, 254.0),
+                        ComponentKind::WindPlane => (170.0, 170.0),
+                        ComponentKind::Board(board) => return self.board_size(board),
+                        ComponentKind::AbilityCard => (100.0, 150.0),
+                        ComponentKind::ScenarioHeader => (173.0, 35.0),
+                        ComponentKind::ApproachTrack | ComponentKind::AltitudeTrack => {
+                            (173.0, 96.0)
+                        }
+                    };
+                    (w * factor, h * factor)
+                },
+                |(_, size)| *size,
+            )
+    }
+
+    pub(crate) fn component_rect(
+        &self,
+        art: ArtKey,
+        rect: super::layout::Rect,
+    ) -> super::layout::Rect {
+        let kind = match art {
+            ArtKey::Slot(_) | ArtKey::MainSlot(_) => Some(ComponentKind::PlayerDie),
+            _ => ComponentKind::of(art),
+        };
+        let Some(kind) = kind else {
+            return rect;
+        };
+        if matches!(
+            kind,
+            ComponentKind::ApproachTrack | ComponentKind::AltitudeTrack | ComponentKind::Board(_)
+        ) {
+            return rect;
+        }
+        if self.plates.iter().all(|plate| plate.board != Board::Main)
+            && self
+                .component_sizes
+                .iter()
+                .all(|(candidate, _)| *candidate != kind)
+            && self
+                .inherited_sizes
+                .iter()
+                .all(|(candidate, _)| *candidate != kind)
+        {
+            return rect;
+        }
+        let (w, h) = self.component_size(kind);
+        super::layout::Rect::new(
+            rect.x + (rect.w - w) / 2.0,
+            rect.y + (rect.h - h) / 2.0,
+            w,
+            h,
+        )
+    }
+
+    pub(crate) fn board_size(&self, board: Board) -> (f32, f32) {
+        self.component_sizes
+            .iter()
+            .find(|(kind, _)| *kind == ComponentKind::Board(board))
+            .or_else(|| {
+                self.inherited_sizes
+                    .iter()
+                    .find(|(kind, _)| *kind == ComponentKind::Board(board))
+            })
+            .map(|(_, size)| *size)
+            .or_else(|| {
+                self.plates
+                    .iter()
+                    .find(|p| p.board == board)
+                    .map(|p| (p.width, p.height))
+            })
+            .unwrap_or((1.0, 1.0))
     }
 
     #[cfg(feature = "bevy")]
-    pub(crate) fn token_rect(&self, art: ArtKey, rect: super::layout::Rect) -> super::layout::Rect {
-        rect.scaled(TokenKind::of(art).map_or(1.0, |kind| self.token_scale(kind)))
+    pub(crate) fn local_component_rect(
+        &self,
+        board: Board,
+        art: ArtKey,
+        rect: super::layout::Rect,
+    ) -> super::layout::Rect {
+        let Some(plate) = self.plates.iter().find(|p| p.board == board) else {
+            return self.component_rect(art, rect);
+        };
+        let (w, h) = self.board_size(board);
+        let world = super::layout::Rect::new(
+            rect.x * w / plate.width,
+            rect.y * h / plate.height,
+            rect.w * w / plate.width,
+            rect.h * h / plate.height,
+        );
+        let resolved = self.component_rect(art, world);
+        super::layout::Rect::new(
+            resolved.x * plate.width / w,
+            resolved.y * plate.height / h,
+            resolved.w * plate.width / w,
+            resolved.h * plate.height / h,
+        )
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn preview_rect(
+        &self,
+        source: &Self,
+        art: ArtKey,
+        rect: super::layout::Rect,
+    ) -> super::layout::Rect {
+        if let Some(kind @ (ComponentKind::ApproachTrack | ComponentKind::AltitudeTrack)) =
+            ComponentKind::of(art)
+            && let Some(track) = source.track_image(art)
+            && let Some(height) = track.image_height()
+        {
+            let (original_width, original_pitch) = track.family_size();
+            let (width, pitch) = self
+                .component_sizes
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .or_else(|| self.inherited_sizes.iter().find(|(k, _)| *k == kind))
+                .or_else(|| source.component_sizes.iter().find(|(k, _)| *k == kind))
+                .map_or((original_width, original_pitch), |(_, size)| *size);
+            let height = height * pitch / original_pitch;
+            return super::layout::Rect::new(
+                rect.x + (rect.w - width) / 2.0,
+                rect.y + (rect.h - height) / 2.0,
+                width,
+                height,
+            );
+        }
+        if let Some(kind @ (ComponentKind::ApproachTrack | ComponentKind::AltitudeTrack)) =
+            ComponentKind::of(art)
+            && let Some((_, (image_width, image_height, reference_pitch))) =
+                source.raw_track_sizes.iter().find(|(key, _)| *key == art)
+        {
+            let (width, pitch) = self
+                .component_sizes
+                .iter()
+                .find(|(k, _)| *k == kind)
+                .or_else(|| self.inherited_sizes.iter().find(|(k, _)| *k == kind))
+                .or_else(|| source.component_sizes.iter().find(|(k, _)| *k == kind))
+                .map_or((*image_width, *reference_pitch), |(_, size)| *size);
+            let height = image_height * pitch / reference_pitch;
+            return super::layout::Rect::new(
+                rect.x + (rect.w - width) / 2.0,
+                rect.y + (rect.h - height) / 2.0,
+                width,
+                height,
+            );
+        }
+        let sizing = if ComponentKind::of(art).is_some_and(|kind| {
+            self.component_sizes
+                .iter()
+                .chain(&self.inherited_sizes)
+                .any(|(candidate, _)| *candidate == kind)
+        }) {
+            self
+        } else {
+            source
+        };
+        if let Some(ComponentKind::Board(board)) = ComponentKind::of(art) {
+            let (width, height) = sizing.board_size(board);
+            super::layout::Rect::new(
+                rect.x + (rect.w - width) / 2.0,
+                rect.y + (rect.h - height) / 2.0,
+                width,
+                height,
+            )
+        } else {
+            sizing.component_rect(art, rect)
+        }
     }
 
     fn discover_ids(&mut self, root: &Path, diagnostics: &mut Vec<String>) {
@@ -406,6 +626,19 @@ impl Skin {
         };
         definition.check()?;
         Ok(definition)
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn track_reference(&self, key: ArtKey) -> Option<(f32, f32)> {
+        let (ArtKey::ApproachTrack(index) | ArtKey::AltitudeTrack(index)) = key else {
+            return None;
+        };
+        let (kind, id) = self.ids.get(index)?;
+        Some(
+            self.track_definition(track::Kind::from_id(*kind)?, id)
+                .ok()?
+                .family_size(),
+        )
     }
 
     pub(crate) fn image_geometry(
@@ -613,16 +846,22 @@ impl SkinLayout<'_> {
                 .filter(|(_, _, plate)| plate.board == board)
                 .find_map(|(_, key, plate)| {
                     let mut layout = plate.for_view(view)?;
+                    let (w, h) = self.0.board_size(board);
+                    layout.scale(w / layout.width, h / layout.height);
                     layout.artwork = Some(*key);
                     Some(layout)
                 });
         }
         self.0.art(ArtKey::Plate(board))?;
-        self.0
+        let mut layout = self
+            .0
             .plates
             .iter()
             .find(|p| p.board == board)?
-            .for_view(view)
+            .for_view(view)?;
+        let (w, h) = self.0.board_size(board);
+        layout.scale(w / layout.width, h / layout.height);
+        Some(layout)
     }
 
     fn choose(self, code: BoardLayout) -> BoardLayout {
@@ -650,8 +889,8 @@ impl SkinLayout<'_> {
 }
 
 impl Layout for SkinLayout<'_> {
-    fn token_scale(&self, art: ArtKey) -> f32 {
-        TokenKind::of(art).map_or(1.0, |kind| self.0.token_scale(kind))
+    fn component_rect(&self, art: ArtKey, rect: super::layout::Rect) -> super::layout::Rect {
+        self.0.component_rect(art, rect)
     }
     fn main(&self, view: &CockpitView) -> Option<BoardLayout> {
         self.illustrated(Board::Main, view)
@@ -675,10 +914,23 @@ impl Layout for SkinLayout<'_> {
                 .map(|(_, ratio)| *ratio)
         });
         let key = self.approach_for(route);
-        if let Some(layout) = key
-            .and_then(|key| self.0.track_image(key))
-            .and_then(|track| track.route(route, header.unwrap_or(48.0 / 124.0)))
+        if let Some((track, mut layout)) =
+            key.and_then(|key| self.0.track_image(key))
+                .and_then(|track| {
+                    track
+                        .route(route, header.unwrap_or(48.0 / 124.0))
+                        .map(|layout| (track, layout))
+                })
         {
+            if let Some((_, (w, pitch))) = self
+                .0
+                .component_sizes
+                .iter()
+                .find(|(kind, _)| *kind == ComponentKind::ApproachTrack)
+            {
+                let (old_w, old_pitch) = track.family_size();
+                layout.scale(w / old_w, pitch / old_pitch);
+            }
             return layout;
         }
         let mut code = self.choose_track(CodeLayout.route(route));
@@ -713,11 +965,20 @@ impl Layout for SkinLayout<'_> {
     }
 
     fn descent(&self, descent: &Descent) -> BoardLayout {
-        if let Some(layout) = self
+        if let Some((track, mut layout)) = self
             .altitude_art(descent)
             .and_then(|key| self.0.track_image(key))
-            .and_then(|track| track.descent(descent))
+            .and_then(|track| track.descent(descent).map(|layout| (track, layout)))
         {
+            if let Some((_, (w, pitch))) = self
+                .0
+                .component_sizes
+                .iter()
+                .find(|(kind, _)| *kind == ComponentKind::AltitudeTrack)
+            {
+                let (old_w, old_pitch) = track.family_size();
+                layout.scale(w / old_w, pitch / old_pitch);
+            }
             return layout;
         }
         self.choose_track(CodeLayout.descent(descent))
@@ -760,24 +1021,30 @@ mod tests {
     use crate::ui::scene::{self, Input, Scene};
 
     #[test]
-    fn token_scale_validation_reports_duplicates_and_invalid_factors() -> Result<(), String> {
-        let skin = Skin::parse("Skin(version: 5)")?;
-        assert_eq!(skin.token_scale(TokenKind::Trainee), 1.0);
-        for scales in [
-            vec![(TokenKind::Trainee, 0.0)],
-            vec![(TokenKind::FuelLeak, -1.0)],
-            vec![(TokenKind::Focus, f32::NAN)],
-            vec![(TokenKind::Retry, f32::INFINITY)],
-            vec![(TokenKind::Trainee, 1.0), (TokenKind::Trainee, 2.0)],
+    fn component_size_validation_reports_duplicates_and_invalid_dimensions() -> Result<(), String> {
+        let skin = Skin::parse("Skin(version: 6)")?;
+        for sizes in [
+            vec![(ComponentKind::Trainee, (0.0, 1.0))],
+            vec![(ComponentKind::FuelLeak, (1.0, -1.0))],
+            vec![(ComponentKind::Focus, (f32::NAN, 1.0))],
+            vec![(ComponentKind::Retry, (1.0, f32::INFINITY))],
+            vec![
+                (ComponentKind::Trainee, (1.0, 1.0)),
+                (ComponentKind::Trainee, (2.0, 2.0)),
+            ],
         ] {
             let invalid = Skin {
-                token_scales: scales,
+                component_sizes: sizes,
                 ..skin.clone()
             };
             assert!(invalid.check().is_err());
             let (valid, diagnostics) = invalid.valid_assets();
             assert_eq!(diagnostics.len(), 1);
-            assert!(valid.token_scales.is_empty(), "{:?}", valid.token_scales);
+            assert!(
+                valid.component_sizes.is_empty(),
+                "{:?}",
+                valid.component_sizes
+            );
         }
         Ok(())
     }
@@ -863,9 +1130,9 @@ mod tests {
 
     #[test]
     fn custom_profile_accepts_optional_printed_steps() -> Result<(), String> {
-        let text = r#"Skin(version: 5, track_layouts: [
+        let text = r#"Skin(version: 6, track_layouts: [
           (kind: Altitude, id: Some("custom"), width: 1, top: 0, pitch: 0.5, bottom: 0,
-           space: (0, 0, 1, 0.5), retry: Some((0, 0, 0.1, 0.1)),
+           space: (0, 0, 1, 0.5), retry: Some((0.05, 0.05)),
            printed_steps: Some([
              (altitude: 6000, first: Captain, retry: true),
              (altitude: 0, first: FirstOfficer, retry: false),
@@ -993,7 +1260,7 @@ mod tests {
             skin_dir.join("pieces").join("tokens").join("retry.png"),
             b"fixture",
         )?;
-        std::fs::write(skin_dir.join("skin.ron"), "Skin(version: 5)")?;
+        std::fs::write(skin_dir.join("skin.ron"), "Skin(version: 6)")?;
         let skin = Skin::load(&root)?;
         assert!(skin.art(ArtKey::Retry).is_some());
         assert!(skin.art(ArtKey::Traffic).is_none());
@@ -1099,11 +1366,21 @@ mod tests {
             .anchors()
             .iter()
             .skip(1)
-            .map(|(anchor, rect)| (*anchor, (rect.x + 1.0, rect.y, rect.w, rect.h)))
+            .map(|(anchor, rect)| {
+                format!(
+                    "({anchor:?}, Area(({}, {}, {}, {})))",
+                    rect.x + 1.0,
+                    rect.y,
+                    rect.w,
+                    rect.h
+                )
+            })
             .collect();
         let text = format!(
-            "Skin(version: 5, plates: [(board: TrackFrame, width: {}, height: {}, anchors: {:?})])",
-            code.width, code.height, anchors
+            "Skin(version: 6, plates: [(board: TrackFrame, width: {}, height: {}, anchors: [{}])])",
+            code.width,
+            code.height,
+            anchors.join(", ")
         );
         let skin = Skin::parse(&text)?;
         assert_eq!(SkinLayout(&skin).track_frame(), code);
@@ -1166,11 +1443,11 @@ mod tests {
     #[test]
     fn mistakes_in_a_skin_are_reported() -> Result<(), String> {
         let cases = [
-            ("Skin(version: 5, art: [])", "art"),
-            ("Skin(version: 5, versoin: 1)", "versoin"),
+            ("Skin(version: 6, art: [])", "art"),
+            ("Skin(version: 6, versoin: 1)", "versoin"),
             (
-                "Skin(version: 5, plates: [(board: Hand, \
-                 width: 10, height: 10, anchors: [(HandDie(0), (5, 5, -20, 20))])])",
+                "Skin(version: 6, plates: [(board: Hand, \
+                 width: 10, height: 10, anchors: [(HandDie(0), Point((NaN, 5)))])])",
                 "invalid geometry",
             ),
         ];
@@ -1191,15 +1468,15 @@ mod tests {
             unsupported.contains("unsupported skin version 1"),
             "{unsupported}"
         );
-        assert!(unsupported.contains("expected 5"), "{unsupported}");
-        let previous = Skin::parse("Skin(version: 4)")
+        assert!(unsupported.contains("expected 6"), "{unsupported}");
+        let previous = Skin::parse("Skin(version: 5)")
             .err()
             .ok_or("accepted the previous filename contract")?;
         assert!(
-            previous.contains("unsupported skin version 4"),
+            previous.contains("unsupported skin version 5"),
             "{previous}"
         );
-        assert!(Skin::parse("Skin(version: 5)").is_ok());
+        assert!(Skin::parse("Skin(version: 6)").is_ok());
         Ok(())
     }
 
@@ -1207,7 +1484,7 @@ mod tests {
     fn illustrated_geometry_rejects_invalid_tracks_and_regions() -> Result<(), String> {
         let geometry = include_str!("../../tests/fixtures/board-geometry.ron");
         for (text, expected) in [
-            (geometry.replace("scale: 0.8", "scale: 0"), "scale"),
+            (geometry.replace("width: 607", "width: 0"), "dimensions"),
             (
                 geometry.replace("(LowDrag, [", "(HighDrag, ["),
                 "track is listed twice",
@@ -1221,15 +1498,8 @@ mod tests {
                 "Fuel track requires 22",
             ),
             (
-                geometry.replace("(Axis, (127, 127))", "(Axis, (NaN, 127))"),
+                geometry.replace("(Axis, (0.5, 0.5))", "(Axis, (NaN, 0.5))"),
                 "pivot is invalid",
-            ),
-            (
-                geometry.replace(
-                    "(DescentWindow, (341.5, 5, 155, 90))",
-                    "(DescentWindow, (200, 5, 155, 90))",
-                ),
-                "track openings overlap",
             ),
         ] {
             let error = Skin::parse(&text)
@@ -1237,6 +1507,13 @@ mod tests {
                 .ok_or("accepted invalid geometry")?;
             assert!(error.contains(expected), "{error}");
         }
+        assert!(
+            Skin::parse(&geometry.replace(
+                "(DescentWindow, Area((341.5, 5, 155, 90)))",
+                "(DescentWindow, Area((200, 5, 155, 90)))",
+            ))
+            .is_ok()
+        );
         Ok(())
     }
 
@@ -1247,10 +1524,16 @@ mod tests {
             .anchors()
             .iter()
             .skip(1)
-            .map(|(anchor, r)| format!("({anchor:?}, ({}, {}, {}, {}))", r.x, r.y, r.w, r.h))
+            .map(|(anchor, r)| {
+                format!(
+                    "({anchor:?}, Point(({}, {})))",
+                    r.x + r.w / 2.0,
+                    r.y + r.h / 2.0
+                )
+            })
             .collect();
         let text = format!(
-            "Skin(version: 5, plates: [(board: Hand, \
+            "Skin(version: 6, plates: [(board: Hand, \
              width: {}, height: {}, anchors: [{}])])",
             code.width,
             code.height,

@@ -499,7 +499,6 @@ fn spawn_tracks(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint, 
                 left: px(window.x),
                 width: px(window.w),
                 height: px(height),
-                overflow: Overflow::clip(),
                 ..default()
             })
             .with_children(|viewport| {
@@ -809,11 +808,12 @@ mod tests {
 
     #[test]
     fn design_size_accounts_for_large_custom_board_and_track_preview() -> Result<(), String> {
-        let text = include_str!("../../../tests/fixtures/board-geometry.ron").replace(
-            "board: Main, width: 607, height: 850, scale: 0.8",
-            "board: Main, width: 607, height: 850, scale: 8",
-        );
-        let mut skin = crate::ui::skin::Skin::parse(&text)?;
+        let text = include_str!("../../../tests/fixtures/board-geometry.ron");
+        let mut skin = crate::ui::skin::Skin::parse(text)?;
+        skin.component_sizes.push((
+            crate::ui::skin::ComponentKind::Board(Board::Main),
+            (4856.0, 6800.0),
+        ));
         skin.art = crate::ui::skin::fixture_skin()?.art;
         let scenario = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
             .map_err(|e| e.to_string())?

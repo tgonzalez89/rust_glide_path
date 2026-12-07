@@ -289,9 +289,9 @@ mod tests {
     }
 
     #[test]
-    fn scaled_tokens_keep_their_drawn_size_when_vanishing() -> Result<(), String> {
+    fn shared_size_is_retained_when_tokens_vanish() -> Result<(), String> {
         use crate::ui::skin::{Skin, SkinLayout};
-        let skin = Skin::parse("Skin(version: 5, token_scales: [(Traffic, 2)])")?;
+        let skin = Skin::parse("Skin(version: 6, component_sizes: [(Traffic, (40, 30))])")?;
         let layout = SkinLayout(&skin);
         let make = |view: &CockpitView| {
             scene::build(
@@ -322,10 +322,13 @@ mod tests {
             .gone_from(Board::Route)
             .find(|(e, _)| e.at == token.at)
             .ok_or("vanishing token")?;
-        assert_eq!((rect.w, rect.h), (base.w * 2.0, base.h * 2.0));
+        assert_eq!((rect.w, rect.h), (40.0, 30.0));
         assert_eq!(
             (rect.x, rect.y),
-            (base.x - base.w / 2.0, base.y - base.h / 2.0)
+            (
+                base.x + (base.w - 40.0) / 2.0,
+                base.y + (base.h - 30.0) / 2.0
+            )
         );
         Ok(())
     }

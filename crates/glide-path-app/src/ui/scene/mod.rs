@@ -59,6 +59,7 @@ pub(crate) struct Element {
     pub(crate) turn: f32,
     /// Visual size relative to the anchor, without changing its logical space.
     pub(crate) scale: f32,
+    pub(crate) size: Option<(f32, f32)>,
     /// What it is, for the pointer.
     pub(crate) hint: String,
 }
@@ -73,6 +74,7 @@ impl Element {
             click: None,
             turn: 0.0,
             scale: 1.0,
+            size: None,
             hint: String::new(),
         }
     }
@@ -143,9 +145,27 @@ impl BoardScene {
 
     /// Where `element` goes (`None` if the layout has no such anchor).
     pub(crate) fn rect(&self, element: &Element) -> Option<Rect> {
-        self.layout
-            .get(element.at)
-            .map(|rect| rect.scaled(element.scale))
+        self.layout.get(element.at).map(|rect| {
+            if let Some((w, h)) = element.size {
+                Rect::new(
+                    rect.x + (rect.w - w) / 2.0,
+                    rect.y + (rect.h - h) / 2.0,
+                    w,
+                    h,
+                )
+            } else {
+                rect.scaled(element.scale)
+            }
+        })
+    }
+
+    pub(crate) fn pivot(&self, element: &Element) -> Option<(f32, f32)> {
+        let (x, y) = self.layout.pivot(element.at)?;
+        let Some((w, h)) = element.size else {
+            return Some((x, y));
+        };
+        let base = self.layout.get(element.at)?;
+        Some((x * w / base.w, y * h / base.h))
     }
 
     /// Drawing bounds include out-of-board anchors and rotated pieces, without moving the board origin.
@@ -161,7 +181,7 @@ impl BoardScene {
             .iter()
             .filter_map(|element| {
                 self.rect(element)
-                    .map(|rect| rect.turned(element.turn, self.layout.pivot(element.at)))
+                    .map(|rect| rect.turned(element.turn, self.pivot(element)))
             })
             .fold(bounds, Rect::union)
     }
@@ -192,7 +212,7 @@ pub(crate) struct Scene {
 }
 
 impl Scene {
-    fn scale_tokens(&mut self, layout: &impl Layout) {
+    fn resolve_components(&mut self, layout: &impl Layout) {
         let boards = [
             &mut self.track_frame,
             &mut self.route,
@@ -209,7 +229,16 @@ impl Scene {
             .chain(&mut self.module_boards)
         {
             for element in &mut board.elements {
-                element.scale = layout.token_scale(element.art);
+                let turn = board.layout.turn(element.at);
+                if turn != 0.0 && !matches!(element.art, ArtKey::Axis | ArtKey::WindPlane) {
+                    element.turn = turn;
+                }
+                if let Some(base) = board.layout.get(element.at) {
+                    let rect = layout.component_rect(element.art, base);
+                    if rect != base {
+                        element.size = Some((rect.w, rect.h));
+                    }
+                }
             }
         }
     }
@@ -233,6 +262,14 @@ impl Scene {
                 module_bounds.x += origin.x;
                 module_bounds.y += preview + origin.y;
                 bounds = bounds.union(module_bounds);
+            }
+        }
+        for track in [&self.route, &self.descent] {
+            if let Some((x, y)) = self.track_position(track.layout.board) {
+                let mut track_bounds = track.bounds();
+                track_bounds.x += x;
+                track_bounds.y += y;
+                bounds = bounds.union(track_bounds);
             }
         }
         bounds
@@ -344,33 +381,6 @@ impl Scene {
     }
 }
 
-fn align_track(track: &mut BoardScene, frame: &BoardLayout, opening: Anchor, first: Anchor) {
-    if let Some((window, cell)) = frame.get(opening).zip(track.layout.get(first))
-        && cell.w > 0.0
-        && cell.h > 0.0
-    {
-        track.layout.scale(window.w / cell.w, window.h / cell.h);
-    } else {
-        eprintln!("Cannot align {:?} with {opening:?}", track.layout.board);
-    }
-}
-
-fn align_tracks(scene: &mut Scene) {
-    let frame = &scene.main.as_ref().unwrap_or(&scene.track_frame).layout;
-    align_track(
-        &mut scene.route,
-        frame,
-        Anchor::ApproachWindow,
-        Anchor::Segment(0),
-    );
-    align_track(
-        &mut scene.descent,
-        frame,
-        Anchor::DescentWindow,
-        Anchor::Step(0),
-    );
-}
-
 /// What the scene is built from, besides the layout.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Input<'a> {
@@ -471,8 +481,7 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
             input.view.focus_tokens, input.view.retry
         ),
     };
-    align_tracks(&mut scene);
-    scene.scale_tokens(layout);
+    scene.resolve_components(layout);
     let covered = |index: usize, scene: &Scene| {
         scene
             .boards()

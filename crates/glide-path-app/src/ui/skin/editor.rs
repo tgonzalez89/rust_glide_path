@@ -7,9 +7,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use glide_path_rules::Seat;
 
+use super::ComponentKind;
 use super::Skin;
-use super::TokenKind;
-use super::geometry::{PlateDef, Supply, Track};
+use super::geometry::{PlateDef, PointId, Supply, Track, anchor_is_area};
 use crate::ui::art::{Anchor, ArtKey, Board};
 use crate::ui::layout::Rect;
 
@@ -39,6 +39,28 @@ pub(crate) struct Properties {
 }
 
 impl Target {
+    fn point_id(self, plate: &PlateDef) -> Option<PointId> {
+        match self {
+            Self::Anchor(i) if !self.is_area(plate) && !self.supports_pivot(plate) => {
+                Some(PointId::Anchor(plate.anchors.get(i)?.0))
+            }
+            Self::SupplyPosition(i, n) => Some(PointId::Supply(plate.supplies.get(i)?.0, n)),
+            Self::FaultSlot(i) => Some(PointId::FaultSlot(i)),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_area(self, plate: &PlateDef) -> bool {
+        match self {
+            Self::SupplyArea(_) => true,
+            Self::Anchor(index) => plate
+                .anchors
+                .get(index)
+                .is_some_and(|(anchor, _)| anchor_is_area(*anchor)),
+            _ => false,
+        }
+    }
+
     pub(crate) fn label(self, plate: &PlateDef) -> String {
         match self {
             Self::Anchor(i) => plate.anchors.get(i).map(|(a, _)| match a {
@@ -163,7 +185,13 @@ impl Target {
                     .unwrap_or(0.0),
             )
         } else {
-            None
+            self.point_id(plate).map(|id| {
+                plate
+                    .rotations
+                    .iter()
+                    .find(|(key, _)| *key == id)
+                    .map_or(0.0, |(_, angle)| *angle)
+            })
         };
         let pivot = if let Self::Anchor(i) = self {
             let anchor = plate.anchors.get(i)?.0;
@@ -192,6 +220,18 @@ impl Target {
     }
 
     fn set(self, plate: &mut PlateDef, properties: Properties) -> Result<(), String> {
+        if let Some(id) = self.point_id(plate)
+            && let Some(angle) = properties.angle
+        {
+            if !angle.is_finite() {
+                return Err("rotation must be finite".into());
+            }
+            let angle = wrap_rotation(angle);
+            plate.rotations.retain(|(existing, _)| *existing != id);
+            if angle != 0.0 {
+                plate.rotations.push((id, angle));
+            }
+        }
         if matches!(self.art(plate), Some(ArtKey::Axis)) {
             plate.axis_step = properties.step;
         }
@@ -311,21 +351,126 @@ pub(crate) struct Document {
 }
 
 impl Document {
+    pub(crate) fn open_or_create(path: &Path) -> Result<Self, String> {
+        match fs::symlink_metadata(path) {
+            Ok(_) => Self::open(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::create(path),
+            Err(error) => Err(format!("cannot inspect {}: {error}", path.display())),
+        }
+    }
+
+    pub(crate) fn create(path: &Path) -> Result<Self, String> {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::image::{CompressedImageFormats, Image, ImageSampler, ImageType};
+
+        if path
+            .try_exists()
+            .map_err(|error| format!("cannot inspect {}: {error}", path.display()))?
+        {
+            return Err(format!(
+                "cannot create {}: file already exists",
+                path.display()
+            ));
+        }
+        let folder = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let template = include_str!("../../../tests/fixtures/board-geometry.ron");
+        let mut skin = Skin::parse_raw(template)?;
+        skin.component_sizes.clear();
+        let mut files: Vec<_> = ArtKey::all()
+            .into_iter()
+            .filter_map(|key| crate::ui::asset_paths::fixed(key).map(|(file, _)| (key, file)))
+            .collect();
+        let mut diagnostics = Vec::new();
+        skin.discover_ids(folder, &mut diagnostics);
+        if !diagnostics.is_empty() {
+            return Err(diagnostics.join("; "));
+        }
+        files.extend(skin.art.iter().map(|art| (art.key, art.file.clone())));
+        for (key, file) in files {
+            let Some(kind) = ComponentKind::of(key) else {
+                continue;
+            };
+            if skin
+                .component_sizes
+                .iter()
+                .any(|(candidate, _)| *candidate == kind)
+            {
+                continue;
+            }
+            let bytes = match fs::read(folder.join(&file)) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => {
+                    return Err(format!(
+                        "cannot read {}: {error}",
+                        folder.join(&file).display()
+                    ));
+                }
+            };
+            let image = Image::from_buffer(
+                &bytes,
+                ImageType::Extension("png"),
+                CompressedImageFormats::NONE,
+                true,
+                ImageSampler::Default,
+                RenderAssetUsages::default(),
+            )
+            .map_err(|error| format!("cannot decode {}: {error}", folder.join(&file).display()))?;
+            let width =
+                f32::from(u16::try_from(image.width()).map_err(|_| "image width is too large")?);
+            let height =
+                f32::from(u16::try_from(image.height()).map_err(|_| "image height is too large")?);
+            let size = match key {
+                ArtKey::ApproachTrack(index) | ArtKey::AltitudeTrack(index) => {
+                    let (id_kind, id) = skin.ids.get(index).ok_or("invalid artwork identity")?;
+                    let track_kind =
+                        super::track::Kind::from_id(*id_kind).ok_or("missing track kind")?;
+                    let (reference_width, reference_pitch) =
+                        skin.track_definition(track_kind, id)?.family_size();
+                    (width, reference_pitch * width / reference_width)
+                }
+                _ => (width, height),
+            };
+            skin.component_sizes.push((kind, size));
+        }
+        skin.art.clear();
+        skin.ids.clear();
+        if !skin
+            .component_sizes
+            .iter()
+            .any(|(kind, _)| *kind == ComponentKind::Board(Board::Main))
+        {
+            return Err(format!(
+                "missing main board image beside {}",
+                path.display()
+            ));
+        }
+        initialize_supply_positions(&mut skin)?;
+        let text =
+            ron::ser::to_string_pretty(&skin, ron::ser::PrettyConfig::default().struct_names(true))
+                .map_err(|e| format!("cannot serialize skin: {e}"))?;
+        write_new(path, format!("{text}\n").as_bytes())?;
+        Self::open(path)
+    }
+
     pub(crate) fn open(path: &Path) -> Result<Self, String> {
         let path = path
             .canonicalize()
             .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
         let source = fs::read_to_string(&path)
             .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-        let skin = Skin::parse_raw(&source)?;
-        skin.check()?;
+        let mut skin = Skin::parse_raw(&source)?;
+        initialize_supply_positions(&mut skin)?;
         if skin.plates.is_empty() {
             return Err(
                 "This initial editor needs an existing skin with board geometry in plates"
                     .to_owned(),
             );
         }
-        Ok(Self {
+        let mut document = Self {
             path,
             saved: skin.clone(),
             skin,
@@ -333,11 +478,52 @@ impl Document {
             undo: Vec::new(),
             redo: Vec::new(),
             gesture: None,
-        })
+        };
+        if let Some(folder) = document.path.parent()
+            && folder.file_name().is_none_or(|name| name != "default")
+            && let Some(root) = folder.parent()
+            && let Ok(Some((fallback, _))) = Skin::read(root, "default")
+        {
+            document.set_context(&fallback);
+        }
+        Ok(document)
     }
 
     pub(crate) fn dirty(&self) -> bool {
         self.skin != self.saved
+    }
+
+    pub(crate) fn set_context(&mut self, source: &Skin) {
+        let sizes = &source.component_sizes;
+        self.skin.inherited_sizes.clone_from(sizes);
+        self.saved.inherited_sizes.clone_from(sizes);
+        for snapshot in self
+            .undo
+            .iter_mut()
+            .chain(&mut self.redo)
+            .chain(self.gesture.iter_mut())
+        {
+            snapshot.inherited_sizes.clone_from(sizes);
+        }
+    }
+
+    pub(crate) fn properties(&self, board: usize, target: Target) -> Option<Properties> {
+        let plate = self.skin.plates.get(board)?;
+        let mut properties = target.properties(plate)?;
+        if let Target::Origin(module) = target {
+            let (w, h) = self.skin.board_size(module);
+            let (main_w, main_h) = self.skin.board_size(plate.board);
+            properties.bounds.w = w * plate.width / main_w;
+            properties.bounds.h = h * plate.height / main_h;
+        } else if let Some(art) = target.art(plate) {
+            properties.bounds = self
+                .skin
+                .local_component_rect(plate.board, art, properties.bounds);
+        }
+        if let Some((x, y)) = properties.pivot {
+            properties.pivot = Some((x * properties.bounds.w, y * properties.bounds.h));
+        }
+        Some(properties)
     }
 
     pub(crate) fn change(
@@ -367,37 +553,47 @@ impl Document {
         properties: Properties,
     ) -> Result<Skin, String> {
         let mut candidate = self.skin.clone();
-        target.set(
-            candidate.plates.get_mut(board).ok_or("Missing board")?,
-            properties,
-        )?;
+        let plate = candidate.plates.get_mut(board).ok_or("Missing board")?;
+        let mut stored = properties;
+        if let Some((x, y)) = stored.pivot {
+            stored.pivot = Some((x / properties.bounds.w, y / properties.bounds.h));
+        }
+        if !target.is_area(plate) && !matches!(target, Target::Origin(_)) {
+            let old = target.properties(plate).ok_or("Missing target")?.bounds;
+            stored.bounds = Rect::new(
+                properties.bounds.x + properties.bounds.w / 2.0 - old.w / 2.0,
+                properties.bounds.y + properties.bounds.h / 2.0 - old.h / 2.0,
+                old.w,
+                old.h,
+            );
+        }
+        target.set(plate, stored)?;
         candidate.check()?;
         Ok(candidate)
     }
 
-    pub(crate) fn scale(&mut self, board: usize, scale: f32) -> Result<(), String> {
-        let mut candidate = self.skin.clone();
-        candidate
-            .plates
-            .get_mut(board)
-            .ok_or("Missing board")?
-            .scale = scale;
-        candidate.check()?;
-        self.replace(candidate);
-        Ok(())
+    pub(crate) fn component_size(
+        &mut self,
+        kind: ComponentKind,
+        width: f32,
+        height: f32,
+    ) -> Result<(), String> {
+        self.edit(|candidate| {
+            if let Some((_, current)) = candidate
+                .component_sizes
+                .iter_mut()
+                .find(|(token, _)| *token == kind)
+            {
+                *current = (width, height);
+            } else {
+                candidate.component_sizes.push((kind, (width, height)));
+            }
+        })
     }
 
-    pub(crate) fn token_scale(&mut self, kind: TokenKind, scale: f32) -> Result<(), String> {
+    pub(crate) fn edit(&mut self, change: impl FnOnce(&mut Skin)) -> Result<(), String> {
         let mut candidate = self.skin.clone();
-        if let Some((_, current)) = candidate
-            .token_scales
-            .iter_mut()
-            .find(|(token, _)| *token == kind)
-        {
-            *current = scale;
-        } else {
-            candidate.token_scales.push((kind, scale));
-        }
+        change(&mut candidate);
         candidate.check()?;
         self.replace(candidate);
         Ok(())
@@ -448,7 +644,9 @@ impl Document {
         // Verify that export is consumable by the normal loader before touching the source.
         let roundtrip = Skin::parse_raw(&text)?;
         roundtrip.check()?;
-        if roundtrip != self.skin {
+        let mut authored = self.skin.clone();
+        authored.inherited_sizes.clear();
+        if roundtrip != authored {
             return Err("Skin export did not round-trip the authored document".to_owned());
         }
         Ok(format!("{text}\n"))
@@ -489,6 +687,16 @@ impl Document {
     }
 }
 
+fn initialize_supply_positions(skin: &mut Skin) -> Result<(), String> {
+    skin.check()?;
+    for plate in &mut skin.plates {
+        for (_, region) in &mut plate.supplies {
+            region.initialize_positions()?;
+        }
+    }
+    skin.check()
+}
+
 fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut file = OpenOptions::new()
         .write(true)
@@ -505,29 +713,333 @@ mod tests {
     use super::*;
 
     #[test]
-    fn token_scales_roundtrip_save_and_undo_without_resizing_spaces() -> Result<(), String> {
+    fn opening_or_creating_only_initializes_missing_files_from_pngs() -> Result<(), String> {
+        const MAIN_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 3,
+            8, 6, 0, 0, 0, 180, 244, 174, 198, 0, 0, 0, 18, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 25, 51, 16, 20, 0, 0, 97, 237, 23, 233, 145, 108, 19, 4, 0, 0, 0, 0, 73,
+            69, 78, 68, 174, 66, 96, 130,
+        ];
+        const DIE_PNG: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2,
+            8, 6, 0, 0, 0, 114, 182, 13, 36, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 132, 25, 96, 12, 0, 71, 202, 7, 249, 103, 89, 110, 183, 0, 0, 0, 0, 73,
+            69, 78, 68, 174, 66, 96, 130,
+        ];
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_nanos();
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".glide-fresh-{}-{nonce}", std::process::id()));
+        fs::create_dir_all(folder.join("boards")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(folder.join("pieces").join("dice")).map_err(|e| e.to_string())?;
+        fs::write(folder.join("boards").join("main.png"), MAIN_PNG).map_err(|e| e.to_string())?;
+        fs::write(
+            folder.join("pieces").join("dice").join("cpt_1.png"),
+            DIE_PNG,
+        )
+        .map_err(|e| e.to_string())?;
+        let path = folder.join("skin2.ron");
+        let mut doc = Document::open_or_create(&path)?;
+        assert_eq!(doc.skin.board_size(Board::Main), (4.0, 3.0));
+        assert_eq!(
+            targets(doc.skin.plates.first().ok_or("main")?)
+                .iter()
+                .filter(|target| matches!(target, Target::SupplyPosition(..)))
+                .count(),
+            6
+        );
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::PlayerDie),
+            (2.0, 2.0)
+        );
+        let text = doc.text()?;
+        assert!(text.contains("Point("));
+        assert!(text.contains("Area("));
+        assert_eq!(Document::open_or_create(&path)?.skin, doc.skin);
+        fs::write(folder.join("skin.ron"), "not the selected document")
+            .map_err(|e| e.to_string())?;
+        let (loaded, _) = Skin::read_file(&path)?.ok_or("selected skin")?;
+        assert_eq!(loaded.board_size(Board::Main), (4.0, 3.0));
+        assert!(Document::create(&path).is_err());
+        assert_eq!(fs::read_to_string(&path).map_err(|e| e.to_string())?, text);
+        doc.component_size(ComponentKind::PlayerDie, 23.0, 29.0)?;
+        doc.save()?;
+        fs::remove_file(folder.join("boards").join("main.png")).map_err(|e| e.to_string())?;
+        let saved = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        assert_eq!(Document::open_or_create(&path)?.skin, doc.skin);
+        assert_eq!(fs::read_to_string(&path).map_err(|e| e.to_string())?, saved);
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn opening_or_creating_rejects_invalid_existing_files_without_replacing_them()
+    -> Result<(), String> {
+        let (folder, doc) = fixture()?;
+        for (source, expected) in [
+            ("not valid RON", "skin.ron:"),
+            ("Skin(version: 5)", "unsupported skin version"),
+            ("Skin(version: 7)", "unsupported skin version"),
+            ("Skin(version: 6, unknown: true)", "Unexpected field"),
+        ] {
+            fs::write(&doc.path, source).map_err(|e| e.to_string())?;
+            let error = Document::open_or_create(&doc.path)
+                .err()
+                .ok_or("accepted invalid skin")?;
+            assert!(error.contains(expected), "{error}");
+            assert_eq!(
+                fs::read_to_string(&doc.path).map_err(|e| e.to_string())?,
+                source
+            );
+            assert_eq!(fs::read_dir(&folder).map_err(|e| e.to_string())?.count(), 1);
+        }
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_supplies_expose_six_editable_shared_size_positions_and_preserve_saved_edits()
+    -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let source = fs::read_to_string(&doc.path).map_err(|e| e.to_string())?;
+        assert!(!doc.dirty());
+        let main = doc.skin.plates.first().ok_or("main")?;
+        assert_eq!(
+            targets(main)
+                .iter()
+                .filter(|target| matches!(target, Target::SupplyPosition(..)))
+                .count(),
+            6
+        );
+        doc.component_size(ComponentKind::Focus, 47.0, 48.0)?;
+        doc.component_size(ComponentKind::Retry, 37.0, 38.0)?;
+        for (supply, kind, centers) in [
+            (
+                0,
+                ComponentKind::Focus,
+                [(42.2, 742.2), (78.2, 742.2), (114.2, 742.2)],
+            ),
+            (
+                1,
+                ComponentKind::Retry,
+                [(25.5, 31.5), (55.5, 31.5), (85.5, 31.5)],
+            ),
+        ] {
+            for (index, (x, y)) in centers.into_iter().enumerate() {
+                let target = Target::SupplyPosition(supply, index);
+                let p = doc.properties(0, target).ok_or("token")?;
+                assert_eq!((p.bounds.w, p.bounds.h), doc.skin.component_size(kind));
+                assert!((p.bounds.x + p.bounds.w / 2.0 - x).abs() < 0.001);
+                assert!((p.bounds.y + p.bounds.h / 2.0 - y).abs() < 0.001);
+            }
+        }
+        let target = Target::SupplyPosition(0, 2);
+        let before = doc.properties(0, target).ok_or("focus token")?;
+        let mut p = before;
+        p.bounds.x += 100.25;
+        p.angle = Some(45.0);
+        doc.change(0, target, p)?;
+        let edited = doc.skin.clone();
+        doc.undo();
+        assert_eq!(doc.properties(0, target), Some(before));
+        doc.redo();
+        assert_eq!(doc.skin, edited);
+        assert_eq!(
+            fs::read_to_string(&doc.path).map_err(|e| e.to_string())?,
+            source
+        );
+        let backup = doc.save()?;
+        assert_eq!(
+            fs::read_to_string(backup).map_err(|e| e.to_string())?,
+            source
+        );
+        assert_eq!(Document::open(&doc.path)?.skin, edited);
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn point_rotation_and_component_relative_pivot_round_trip() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let main = doc.skin.plates.first().ok_or("Main")?;
+        let slot_anchor = Anchor::Slot(glide_path_rules::SlotId::new(
+            glide_path_rules::StationKind::Attitude,
+            0,
+        ));
+        let slot = Target::Anchor(
+            main.anchors
+                .iter()
+                .position(|(a, _)| *a == slot_anchor)
+                .ok_or("slot")?,
+        );
+        let axis = Target::Anchor(
+            main.anchors
+                .iter()
+                .position(|(a, _)| *a == Anchor::Axis)
+                .ok_or("axis")?,
+        );
+        assert_eq!(doc.properties(0, axis).ok_or("axis")?.angle, None);
+        let mut properties = doc.properties(0, slot).ok_or("slot")?;
+        assert_eq!(properties.angle, Some(0.0));
+        properties.angle = Some(-45.0);
+        properties.bounds.x += 20.0;
+        doc.change(0, slot, properties)?;
+        assert_eq!(doc.properties(0, slot).ok_or("slot")?.angle, Some(315.0));
+        assert_eq!(
+            doc.skin
+                .plates
+                .first()
+                .ok_or("Main")?
+                .layout()
+                .turn(slot_anchor),
+            315.0
+        );
+        let mut invalid = properties;
+        invalid.angle = Some(f32::NAN);
+        assert!(doc.check_change(0, slot, invalid).is_err());
+        doc.component_size(ComponentKind::Axis, 200.0, 100.0)?;
+        let pivot = doc
+            .properties(0, axis)
+            .ok_or("axis")?
+            .pivot
+            .ok_or("pivot")?;
+        assert_eq!(pivot, (100.0, 50.0));
+        doc.component_size(ComponentKind::Axis, 400.0, 200.0)?;
+        assert_eq!(
+            doc.properties(0, axis).ok_or("axis")?.pivot,
+            Some((200.0, 100.0))
+        );
+        let exported = doc.text()?;
+        let reloaded = Skin::parse_raw(&exported)?;
+        assert_eq!(reloaded, doc.skin);
+        assert_eq!(
+            reloaded
+                .plates
+                .first()
+                .ok_or("Main")?
+                .layout()
+                .turn(slot_anchor),
+            315.0
+        );
+        doc.undo();
+        doc.redo();
+        assert_eq!(
+            doc.properties(0, axis).ok_or("axis")?.pivot,
+            Some((200.0, 100.0))
+        );
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_sizes_are_resolved_without_being_saved() -> Result<(), String> {
+        let (folder, mut doc) = fixture()?;
+        let mut source = Skin::default();
+        source
+            .component_sizes
+            .push((ComponentKind::PlayerDie, (81.0, 62.0)));
+        doc.set_context(&source);
+        assert!(!doc.dirty());
+        let main = doc.skin.plates.first().ok_or("Main")?;
+        let target = Target::Anchor(
+            main.anchors
+                .iter()
+                .position(|(a, _)| matches!(a, Anchor::Slot(_)))
+                .ok_or("slot")?,
+        );
+        let bounds = doc.properties(0, target).ok_or("properties")?.bounds;
+        assert_eq!((bounds.w, bounds.h), (81.0, 62.0));
+        let exported = doc.text()?;
+        assert!(!exported.contains("PlayerDie"));
+        doc.component_size(ComponentKind::PlayerDie, 40.0, 50.0)?;
+        assert_eq!(
+            doc.properties(0, target).ok_or("properties")?.bounds.w,
+            40.0
+        );
+        doc.undo();
+        assert_eq!(
+            doc.properties(0, target).ok_or("properties")?.bounds.w,
+            81.0
+        );
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn opening_custom_skin_inherits_default_sizes_without_decoding_images() -> Result<(), String> {
+        let (folder, _) = fixture()?;
+        let default = folder.join("default");
+        let custom = folder.join("custom");
+        fs::create_dir(&default).map_err(|e| e.to_string())?;
+        fs::create_dir(&custom).map_err(|e| e.to_string())?;
+        let fixture = include_str!("../../../tests/fixtures/board-geometry.ron");
+        fs::write(
+            default.join("skin.ron"),
+            fixture.replace(
+                "Skin(version: 6, plates:",
+                "Skin(version: 6, component_sizes: [(PlayerDie, (77, 66))], plates:",
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(custom.join("skin.ron"), fixture).map_err(|e| e.to_string())?;
+        let doc = Document::open(&custom.join("skin.ron"))?;
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::PlayerDie),
+            (77.0, 66.0)
+        );
+        assert!(!doc.dirty());
+        assert!(!doc.text()?.contains("PlayerDie"));
+        fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    #[test]
+    fn component_sizes_roundtrip_save_and_undo_without_moving_spaces() -> Result<(), String> {
         let (folder, mut doc) = fixture()?;
         let plates = doc.skin.plates.clone();
-        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
-        doc.token_scale(TokenKind::Trainee, 85.0 / 55.0)?;
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::Trainee),
+            (40.0, 40.0)
+        );
+        doc.component_size(ComponentKind::Trainee, 85.0, 85.0)?;
         doc.undo();
-        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::Trainee),
+            (40.0, 40.0)
+        );
         doc.redo();
-        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 85.0 / 55.0);
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::Trainee),
+            (85.0, 85.0)
+        );
         for invalid in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert!(doc.token_scale(TokenKind::Trainee, invalid).is_err());
-            assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 85.0 / 55.0);
+            assert!(
+                doc.component_size(ComponentKind::Trainee, invalid, 85.0)
+                    .is_err()
+            );
+            assert_eq!(
+                doc.skin.component_size(ComponentKind::Trainee),
+                (85.0, 85.0)
+            );
         }
-        doc.token_scale(TokenKind::FuelLeak, 0.75)?;
+        doc.component_size(ComponentKind::FuelLeak, 40.0, 50.0)?;
         doc.save()?;
         let loaded = Document::open(&doc.path)?;
         assert_eq!(loaded.skin, doc.skin);
         assert_eq!(loaded.skin.plates, plates);
-        doc.token_scale(TokenKind::Trainee, 85.0 / 55.0)?;
+        doc.component_size(ComponentKind::Trainee, 85.0, 85.0)?;
         assert!(!doc.dirty());
-        doc.token_scale(TokenKind::Trainee, 1.0)?;
-        assert_eq!(doc.skin.token_scale(TokenKind::Trainee), 1.0);
-        assert_eq!(doc.skin.token_scale(TokenKind::FuelLeak), 0.75);
+        doc.component_size(ComponentKind::Trainee, 10.0, 20.0)?;
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::Trainee),
+            (10.0, 20.0)
+        );
+        assert_eq!(
+            doc.skin.component_size(ComponentKind::FuelLeak),
+            (40.0, 50.0)
+        );
         fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
         Ok(())
     }
@@ -537,8 +1049,8 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .map_err(|e| e.to_string())?
             .as_nanos();
-        let folder =
-            std::env::temp_dir().join(format!("glide-skin-editor-{}-{nonce}", std::process::id()));
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!(".glide-skin-editor-{}-{nonce}", std::process::id()));
         fs::create_dir(&folder).map_err(|e| e.to_string())?;
         let path = folder.join("skin.ron");
         fs::write(
@@ -553,6 +1065,7 @@ mod tests {
     #[test]
     fn edits_export_and_gestures_undo_as_one_operation() -> Result<(), String> {
         let (folder, mut doc) = fixture()?;
+        let source = fs::read_to_string(&doc.path).map_err(|e| e.to_string())?;
         let original = doc.skin.clone();
         let target = Target::Marker(0, 0);
         let mut properties = target
@@ -578,8 +1091,8 @@ mod tests {
         let reloaded = Document::open(&doc.path)?;
         assert_eq!(reloaded.skin, edited);
         assert_eq!(
-            Skin::parse_raw(&fs::read_to_string(&backup).map_err(|e| e.to_string())?)?,
-            original
+            fs::read_to_string(&backup).map_err(|e| e.to_string())?,
+            source
         );
         fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
         Ok(())
@@ -616,7 +1129,7 @@ mod tests {
             .ok_or("missing supply")?
             .1
             .positions
-            .push((30.0, 730.0, 30.0, 30.0));
+            .push((44.5, 744.5, 1.0, 1.0));
         let axis = main
             .anchors
             .iter()
@@ -691,7 +1204,7 @@ mod tests {
         }
         assert_eq!(Skin::parse_raw(&doc.text()?)?, doc.skin);
         let layout = doc.skin.plates.first().ok_or("missing board")?.layout();
-        assert_eq!(layout.pivot(Anchor::Axis), Some((-80.0, 400.0)));
+        assert_eq!(layout.pivot(Anchor::Axis), Some((-100.0, 500.0)));
         let mut p = Target::Anchor(axis)
             .properties(doc.skin.plates.first().ok_or("missing board")?)
             .ok_or("missing axis")?;
@@ -867,7 +1380,7 @@ mod tests {
                     .get(board.origin().ok_or("origin")?)
                     .ok_or("position")?
                     .x,
-                -240.0
+                -300.0
             );
             doc.undo();
             doc.undo();

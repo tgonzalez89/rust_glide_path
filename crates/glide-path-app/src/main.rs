@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use clap::{Parser, ValueEnum};
 
 /// Version of the external skin contract, independent of the application version.
-pub(crate) const SKIN_VERSION: u32 = 5;
+pub(crate) const SKIN_VERSION: u32 = 6;
 
 /// Command-line options.
 #[derive(Debug, Parser)]
@@ -31,7 +31,7 @@ struct Args {
     /// Print the supported skin compatibility version and exit.
     #[arg(long)]
     skin_version: bool,
-    /// Edit an existing skin.ron in a window, without loading gameplay data.
+    /// Edit a skin metadata file, creating it beside existing artwork if missing.
     #[arg(long, value_name = "SKIN_RON", conflicts_with_all = ["ui", "data_dir", "assets_dir", "skin_version"])]
     skin_editor: Option<PathBuf>,
 }
@@ -124,5 +124,6 @@ mod tests {
                     .is_err()
             );
         }
+        assert!(Args::try_parse_from(["glide-path", "--new-skin-editor", "skin.ron"]).is_err());
     }
 }

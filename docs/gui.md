@@ -140,26 +140,26 @@ assets/
 `my-skin/skin.ron`:
 
 ```ron
-Skin(version: 5)
+Skin(version: 6)
 ```
 
 Select `my-skin` in Options. Its Focus image overrides the default; other images fall back
 independently to default and then code-drawn graphics. Without a default skin, they are drawn
 in code. The PNG need not have an entry in `skin.ron`.
 
-- Version 5 uses the paths below, with no manifest entry for each image. A skin containing
+- Version 6 uses the paths below, with no manifest entry for each image. A skin containing
   an illustrated main or module board must also provide that board's geometry in `plates`.
   A token-only skin needs no plate entries. Unknown fields, missing versions and unsupported
   versions are reported.
 - `glide-path --skin-version` prints the supported version. It is independent of the app,
   rules, save and network versions. Only the exact version is accepted; a breaking change to
   the tree, naming, geometry or rendering contract increments it. Skin authors will need to
-  migrate their metadata to the new contract when it changes. To migrate version 1, remove
-  `art` and move images to the standard paths; to migrate version 2, add the required
-  geometry for each illustrated board; to migrate version 3, add `ApproachWindow` and
-  `DescentWindow` to Main and add track geometry for illustrated tracks. To migrate version 4,
-  rename ID-based PNGs from their hex-encoded filenames to their exact current rules IDs
-  (including the renamed route and scenario IDs), then set `version: 5`. The
+  author compatible metadata when it changes. Version 6 deliberately starts fresh:
+  use `--skin-editor` with a missing metadata filename alongside existing artwork and
+  manually calibrate.
+  Changing an old file's version number is not a migration. Old calibration is not
+  reinterpreted, and creation never overwrites an existing file. For older image packs,
+  use exact current rules IDs rather than hex-encoded filenames. The
   [transcription reference](../crates/glide-path-rules/tests/fixtures/approach-tracks.txt)
   maps each old sheet-and-column identifier to its new airport ID.
   Existing saves retain their old IDs, so renamed artwork may fall back to generated graphics
@@ -186,132 +186,69 @@ in code. The PNG need not have an entry in `skin.ron`.
 - Images are PNG. Draw at twice the board size for sharpness. Keep SVG or other sources next
   to them if you like; only PNGs are loaded.
 
-#### Token appearance
+#### Shared component sizes
 
-The optional `token_scales` field in `skin.ron` adjusts a token's visual size everywhere
-it appears, including dedicated reserves, occupied die spaces and editor previews:
+The main board is a fixed logical ruler. Its reference dimensions are seeded from its
+PNG when creating a fresh document and then saved, independently of future image exports.
+There is no extra Main Game scale. Window fitting and editor zoom scale the view only.
+A 1000 x 1000 main board and a 30 x 30 component become 500 x 500 and 15 x 15 at 50% zoom.
 
-```ron
-token_scales: [(Trainee, 1.5454545), (FuelLeak, 1.25)],
-```
-
-Each factor multiplies both dimensions of the destination rectangle, keeping its centre
-fixed. It does not resize or move the underlying logical space. Board Game scale still
-applies normally. A 55 x 55 base space and a factor of `85 / 55` give an 85 x 85 token
-before board scaling. Dedicated token spaces use the same multiplier as die spaces.
-Existing rectangle sizes are not automatically changed.
-
-Supported types are `Trainee`, `FuelLeak`, `Focus`, `Retry`, `Traffic`, `Penguin`, `Fault`,
-`Blocker`, `BlueDrag`, `OrangeDrag`, `Brake` and `Fuel`.
-All six trainee faces share one factor; alarm fronts and backs also share one.
-Missing factors default to 1. Factors must be finite and positive, and each type may be
-listed only once. Invalid scale metadata is reported and ignored without discarding the
-skin's other assets. A selected skin overrides only its listed factors, independently
-of artwork fallback; explicit `1` resets a factor inherited from the default skin.
-Enlarged or rotated token artwork is included in gameplay's fitted bounds.
-
-#### Board geometry
-
-The separately distributed `default/skin.ron` and the synthetic
-[test fixture](../crates/glide-path-app/tests/fixtures/board-geometry.ron) show complete
-definitions. Each `plates` entry has `board`, `width`, `height`, `scale`, and `anchors`:
-`width` and `height` define a reference canvas, and `scale` (default 1) converts all its
-coordinates to display pixels. The image is stretched to that canvas: use the same aspect
-ratio, but any resolution, such as twice the reference size. Each rectangle is
-`(x, y, width, height)` from the canvas's top-left. Slot rectangles control both the clickable
-space and the placed piece, including its size. Dimensions, scales and rectangles must be
-finite, with positive dimensions and scales. Coordinates may be negative and rectangles
-may extend outside the canvas. Entries and anchors must be
-unique. F3 outlines the resulting anchors.
-
-An anchor looks like `(Slot((station: Attitude, index: 0)), (112, 126, 60, 60))`.
-The required entries are:
-
-| Board | Required geometry |
-|---|---|
-| `Main` | `ApproachWindow` and `DescentWindow`; `Slot` for all base panel spaces; `SlotLight` and both `SlotSwitch(..., false/true)` for each Gear, Flaps and Brakes space; `Axis`; `IcyOrigin`; `LowDrag`, `HighDrag`, and `Brakes` tracks; `Focus` and `Retry` supplies. The top-left of `IcyOrigin` positions the Icy board; its width and height are only required to be positive. |
-| `Fuel` | `Slot((station: Fuel, index: 0))` and `Fuel` track. |
-| `Trainee` | Two `Training` slots, indices 0–1, and `ModuleCell(Trainee, n)` for n 0–5. |
-| `Icy` | Eight `IcyRung` slots, indices 0–7, and `Icy` track. The board is placed at `IcyOrigin` and may extend beyond Main. |
-| `Faults` | `ModuleCell(SystemFaults, n)` for n 0–5 and six `fault_slots` rectangles, ordered top to bottom. Revealed faults use the corresponding slot rectangle. |
-| `Wind` | `WindPlane`. |
-
-Main may also contain `(ModuleOrigin(Fuel), (x, y, 1, 1))` anchors, likewise for
-`Trainee`, `Faults` and `Wind`. The top-left is in Main's reference coordinates;
-width/height are positive placeholders, not module sizes. Omit an origin to retain the
-legacy automatic position (fuel left, intern below, wind/alarms right). Only active modules
-are rendered or included in the cockpit's fitted bounds. Icy retains its existing `IcyOrigin`.
-Each module's own `scale` scales its image **and** elements, independently of Main's scale.
-
-`tracks` is a list of `(name, [rectangles...])`: `LowDrag` and `HighDrag` each have 11
-positions in speed order 2–12; `Brakes` has seven in rating order 0–6; `Fuel` has 22
-in level order 20 down to -1 (X); `Icy` has five in completed-rung order 0–4. Values
-outside these ranges are clamped. Each rectangle specifies the marker's position and size.
-Optional `track_rotations` entries use the same track names and one clockwise angle in degrees
-per position, for example `(Brakes, [0, 0, -20, -40, -60, -80, -100])`. Omitted tracks
-default to zero rotation.
-`supplies` is a list such as `(Focus, (area: (26, 726, 145, 96), size: 36, columns: 6,
-fill: 0.9))`. The grid fits the current number of tokens inside `area`, caps each grid cell
-at `size`, uses at most `columns` columns, and sizes the token to `fill` (0–1] of the cell.
-The same fields are required for `Retry`. Optional `positions: [(x, y, w, h), ...]` places
-tokens in those exact rectangles in order; if there are more tokens than positions, the grid
-is used instead.
-
-Optional `pivots` entries are `(Axis, (x, y))` on Main and `(WindPlane, (x, y))` or
-`(Board, (x, y))` on Wind. The point is relative to that anchor's top-left; the default is
-its centre. The pivot stays fixed during rotation and animation.
-
-Main also accepts `axis_step: Some(25)` (degrees per tilt position). Omission defaults
-to 25 degrees, including for older skins. The Axis editor's Step deg property saves this
-value; it drives both preview steps and gameplay rotation, independently of the rules'
-spin limit. Values must be finite and in (0, 360]. This changes presentation only, not rules.
-WindPlane's step is not skin-configurable: it is 360 divided by the rules' standard wind
-ring length (20 spaces), hence 18 degrees.
-
-The main opening rectangles must not overlap. Their scaled width and height must each be
-between 0.01 and 1,000,000 display pixels. The generated frame uses its own openings.
-Nonstandard fuel, wind or icy rules, or a current view whose spaces cannot be represented,
-use the next compatible board layer or generated controls. The interface scales to fit the
-current board arrangement, including large custom boards.
-
-#### Sliding-track geometry
-
-Define `track_layouts` in the same file. Each entry describes a vertical strip in a
-resolution-independent reference canvas. One entry per `kind` is shared; an entry with
-`id: Some("exact rules ID")` overrides it for that image. For example:
+`component_sizes` defines target dimensions in these units, for example:
 
 ```ron
-track_layouts: [
-    (kind: Approach, width: 173, top: 5, pitch: 96, bottom: 10,
-     space: (0, 0, 173, 90.94737), traffic: Some((6, 22.74, 67, 55.58)),
-     token_size: Some(16.7)),
-    (kind: Altitude, width: 173, top: 40, pitch: 96, bottom: 8,
-     space: (0, 0, 173, 90.94737), retry: Some((123, 24, 28, 28))),
-]
+component_sizes: [(Trainee, (85, 85)), (FuelLeak, (70, 70))],
 ```
 
-`width`, `top`, `pitch` and `bottom` describe the strip: its height is
-`top + row_count * pitch + bottom`. `space` is the current-space rectangle within each
-pitch, while `traffic` is the region for traffic tokens and `retry` is the retry-token
-rectangle; all are `(x, y, width, height)` relative to a row. `token_size` caps the
-traffic-token cell. Rows run from runway or ground at the top to the first space at the
-bottom. Width and pitch must be 0.01–100,000; space dimensions must be at least 0.01.
-The space rectangle must fit its row, and traffic and retry rectangles must fit inside the
-space. Images must have 2–512 rows matching the configured
-pitch and margins. Images can use any resolution with the same proportions.
+These are absolute sizes, not multipliers on destination spaces. All player-die colours
+and faces share one size; trainee faces share one; alarm fronts and backs share one.
+Boards, switches, indicators, cards and distinct marker types have their own groups.
+A 20 x 20 and a 40 x 40 source PNG assigned the same 30 x 30 size are drawn equally large.
+Size refers to the PNG canvas; transparent padding is not trimmed automatically.
 
-Each track's `space` is fitted exactly to its opening, scaling horizontally and vertically
-independently; all its artwork and overlays use that same transform. Each strip is clipped
-to the opening's horizontal bounds. A scenario header uses its image's aspect ratio, fits
-the approach strip's width and is placed immediately above it.
+Size overrides inherit per component type across skin layers, independently of which
+layer supplies the decoded image. Dimensions must be finite and positive. Old
+`token_scales` and per-board `scale` fields are not part of this contract.
 
-For an optional additional check, an altitude entry may provide
-`printed_steps: Some([...])`, with one `(altitude: 6000, first: Captain, retry: true,
-weather: [])`-style record per row in rules order (highest first). If provided, altitude,
-first player and weather are compared to the live profile; live retry state controls the
-token overlay. This metadata is not required for default or custom profiles. A mismatch
-uses the next compatible layer or generated track and is reported. Missing, invalid or
-incompatible geometry never borrows geometry from another skin's image.
+#### Point-based board geometry
+
+The synthetic [test fixture](../crates/glide-path-app/tests/fixtures/board-geometry.ron)
+and fresh documents generated by the editor show the complete schema. Each board retains
+a stable local reference canvas. Ordinary piece placements are centre points with
+rotation, not rectangles that control piece size.
+
+Resizing a module board transforms its points along with the printed artwork. The pieces
+placed at those points retain their shared dimensions in main-board units. A die and an
+oversized trainee or blocking token can therefore occupy the same centre without adopting
+each other's size. Explicit reserve positions work exactly like occupied die spaces.
+
+Marker tracks hold points in state order; placement rotations may differ at each stop.
+Supplies may use explicit points or a region/grid. A genuine area still has bounds, but
+its bounds may affect placement or spacing only, never the size of the pieces within it.
+Module origins remain top-left placements on Main; the module's size comes from its
+component definition, not an origin placeholder or inherited scale.
+
+Negative coordinates, overlap and out-of-bounds drawing are allowed. There are no added
+overflow checks, warnings, boundary clamps or automatic fit-to-space reductions.
+The game's fit bounds include visible overflow. Numeric validation still rejects
+non-finite coordinates and non-positive component dimensions.
+
+Axis and Wind indicators rotate around their centres unless a custom component-relative
+pivot is configured. Axis `axis_step` remains skin-authored (25 degrees by default);
+Wind uses 360 divided by the rules' 20-space ring, hence 18 degrees.
+
+#### Sliding tracks
+
+Each approach/altitude family has a shared physical width and row pitch. The second
+dimension shown in Component Sizes for a track family is **Row pitch**, not whole-image
+height. Track height follows its row count and calibrated top/bottom margins. Per-image
+calibration still describes the printed spaces and attachment points; different-length
+tracks must not be forced into one common height.
+
+The current row is aligned with the main-board opening, but the opening does not resize
+the track artwork or its pieces. Traffic and retry tokens use their own shared component
+sizes. Space dimensions, family dimensions and row counts must be authored consistently.
+Existing rules-ID discovery, profile compatibility and per-image fallback remain in use;
+the image's printed contents are the skin author's responsibility.
 
 ### 5.2 Standard image paths
 
@@ -325,7 +262,7 @@ are always drawn by code.
 | Boards | `boards/{main,panel,route,descent,hand,instruments,modules,fuel,trainee,icy,fault,wind,track_frame}.png` |
 | Cards | `cards/{anticipation,adaptation,mastery,synchronisation,working_together,control}.png` |
 | Dice | `pieces/dice/{cpt,fo}_1.png` through `_6.png`; `pieces/dice/traffic_1.png` through `traffic_6.png` (result value) |
-| Tokens | `pieces/tokens/{plane,traffic,penguin,retry,focus,blocker,fuel_leak}.png`; `pieces/tokens/trainee_1.png` through `_6.png` |
+| Tokens | `pieces/tokens/{traffic,penguin,retry,focus,blocker,fuel_leak}.png`; `pieces/tokens/trainee_1.png` through `_6.png` |
 | Faults | `pieces/fault/{back,focus,brakes,gear,flaps,cpt_comms,fo_comms}.png` |
 | Markers | `pieces/markers/{fuel,brake,drag_low,drag_high,switch}.png` |
 | Indicators | `pieces/indicators/{attitude,wind}.png` |
@@ -452,97 +389,103 @@ pilots' pace setting spaces their moves.
 
 ## 10. Skin layout editor
 
-Launch with `glide-path --skin-editor PATH_TO_SKIN_RON`, or from the workspace:
+Open or create a document with `glide-path --skin-editor PATH_TO_SKIN_RON`:
 
 ```powershell
 cargo run -p glide-path-app -- --skin-editor assets\default\skin.ron
 ```
 
 This is a separate mode in the graphical executable, not a gameplay screen. It does not
-load a catalogue, saves, network sessions or skin-selection preferences. The explicit file
-must be named `skin.ron` and contain valid existing plate geometry. The editor loads that
-skin's assets using the same PNG decoding as the game, without merging default layers into
-the authored document. Missing board artwork is visibly identified.
+load a catalogue, saves, network sessions or skin-selection preferences. The editor loads that
+skin's assets using the same PNG decoding and default-artwork inheritance as the game,
+without copying inherited metadata into the authored document. Missing board artwork is
+visibly identified. Uncalibrated track PNGs remain available for comparison even when they
+cannot yet be used as live gameplay tracks.
 
-- Choose a board with Previous/Next board, and a named element from the paged list or canvas.
-- Open Tokens in the toolbar to adjust global token sizes against a 55 x 55 reference space.
-  Choose a token type, edit Token scale, and Apply token scale (or press Enter).
-  Reset token scale to 1 removes the size adjustment. Back to boards returns to the
-  previously selected board and space. Missing token artwork is identified explicitly.
-  Token scale also appears in the inspector when selecting a token preview on a board;
-  it edits the same global setting, not a local override.
-  Factors always allow fractions regardless of Fine tuning. Apply and Reset preserve
-  zoom and pan. Save and undo/redo work as for geometry edits.
-- On Main, choose a module's origin from the last list page(s), including Icy.
-  Unconfigured origins are labelled "(not set)"; selecting one alone does not modify the skin.
-  The selected module's plain artwork appears alongside Main, without its individual
-  elements. Drag the board or origin point, use arrows, or apply X/Y to save its position.
-  Choosing an origin in the list fits Main and the module together; Fit board can be used again.
-  Resize by changing Game scale on the module's own screen, then return to its origin.
-  Preview dimensions use `module size * module scale / Main scale`, so they match gameplay.
-  Missing module artwork/geometry is identified instead of guessing its dimensions.
-- Drag a rectangle to move it; drag the selected bottom-right handle to resize it.
-  Smaller overlapping rectangles take selection priority; the list can select any element.
-- Drag the upper-left R handle to rotate a marker or preview an indicator.
-- Coordinates, sizes and marker angles snap to integers by default. Enable Fine tuning
-  for fractional edits (including mouse drags). Existing fractions remain unchanged until
-  edited. Game scale and Axis Step deg always allow fractions.
-- Edit X/Y, Width/Height and supported angles/pivots in the inspector, then Apply properties.
-  Invalid numbers have red borders and an error message. Apply restores accepted values
-  when validation fails, without changing the document.
-- Negative coordinates and elements extending beyond the board are allowed; the game
-  reserves their drawing space rather than clipping them to the board.
-- Marker positions expose clockwise angles. Axis and WindPlane rotate around their own
-  centre by default. Enable Custom pivot to enter or drag the red pivot point. Its X/Y
-  are **local to the element's top-left**, not board coordinates; centre is
-  `(width / 2, height / 2)`. Pivots may also be outside the element.
-- Axis Step deg is an editable, saved property, defaulting to 25 degrees. WindPlane uses
-  the fixed rules-derived 18-degree step and has no editable step property.
-  Preview deg is read-only, with Rotate -, Rotate + and Reset buttons. Preview rotation
-  is not saved: gameplay controls it. Axis step and marker rotation are saved.
-- Editor rotation angles wrap into [0, 360) degrees: 360 becomes 0, and -25 becomes 335.
-  This applies to buttons, keyboard shortcuts, mouse rotation and authored marker angles.
-  Step deg is an increment, not a rotation angle, and is not wrapped.
-- The selected die, switch, marker, token or indicator has a sample-image preview when its
-  asset exists, including face-down alarm tokens in module cells. Show/Hide sample piece toggles it.
-- On Faults, Flip alarms switches all alarm-token previews between backs and fronts.
-  Each reveal shuffles all six distinct fronts into a new order; that order stays fixed
-  while selecting spaces or redrawing. It works with selected previews and Show all elements.
-  Fault die spaces preview a die rather than a blocker. Flipping is preview-only and
-  does not alter saved geometry, zoom or pan.
-- Enable Show all elements to preview every available sample together on any board.
-  On Main this includes all plain module boards at their own Game scales, including
-  provisional positions for origins not yet set. Toggling preserves zoom and pan;
-  use Fit board to fit the combined preview. Visible module boards can also be selected
-  by clicking their artwork.
-  This checkbox follows you between board screens and overrides Hide sample piece while
-  enabled. It is preview-only: it neither changes the skin nor represents a legal game state.
-- Mouse wheel zooms around the cursor; middle-drag pans; Fit board resets the canvas.
-  Scroll over the inspector to reveal its lower controls. Canvas zoom is independent of
-  the plate's saved game scale.
-- Arrow keys move by one step; Shift+arrows move by ten steps.
-  Ctrl+arrows resize width/height; Ctrl+Shift+arrows resize by ten steps.
-  Right/Down increase width/height; Left/Up decrease them.
-  Q/E rotate supported markers by one degree (Shift: ten).
-  In Fine tuning these units are 0.1 and 1. For indicators, Q/E use the preview step.
-  Hold movement, rotation or resize keys to repeat at the operating system's keyboard rate.
-  Keyboard geometry shortcuts do not run while a property input is focused.
-- Enter (including numpad Enter) in a property field applies the inspector properties;
-  in a game-scale field it applies game scale instead.
-  It uses the same validation and error reporting as the Apply buttons.
-- Undo/Redo or Ctrl+Z/Ctrl+Y restore edits; a whole drag is one undo step.
-- Save or Ctrl+S validates and round-trips the authored geometry, creates a timestamped
-  `skin.ron.<timestamp>.bak`, and replaces the source through a temporary file. It refuses
-  to overwrite a file edited externally since opening or the last save.
-  Save normalizes formatting and does not preserve RON comments. Images are never written.
-- Closing a dirty document requires Save followed by Close, or explicit Discard & close.
+If the file exists, it must contain valid skin RON for the supported version. Invalid
+metadata and older or newer versions are rejected without replacing the file.
+Existing calibration is kept, and edits use the normal save, backup and conflict checks.
 
-The first version edits existing anchors, gauge positions/rotations, explicit token positions,
-fallback supply rectangles, fault die rectangles, indicator pivots, module origins and plate scale. It preserves
-sliding-track metadata unchanged; it does not yet edit track geometry, add/remove anchors,
-configure fallback-grid parameters, import/split images, or preview
-complete gameplay states. To create a separate skin, copy its folder before opening it.
-Restart the game to load saved geometry.
+If the file is missing, the same command creates and opens a fresh document beside the
+existing PNG tree. The main board image is required. Image dimensions provide initial
+sizes and semantic templates provide placements, which you then calibrate.
+There is deliberately no version-5 calibration migration: choose a missing filename to
+start fresh rather than overwriting incompatible metadata.
+
+Alternate filenames such as `assets\default\skin2.ron` are accepted; artwork is loaded
+beside the selected file. Gameplay still reads `skin.ron`.
+
+The blue/orange aerodynamic markers and red brake marker use one `PlaneMarker`
+component size. Existing equal `BlueDrag`, `OrangeDrag` and `Brake` size entries
+are accepted and consolidated on save. Conflicting old marker sizes require choosing
+one shared size in the metadata.
+
+The sizing workbench always draws its added comparisons. **Remove comparison** removes
+the selected example (Undo restores it), not its source asset. Sample-piece visibility
+and **Show all elements** apply only to board screens and are hidden on the workbench.
+
+### Component Sizes
+
+- The main board is a locked reference. Browse physical types with Previous/Next type.
+  Each type lists its available image variants; click Add to place one on the comparison
+  canvas. Add the same image more than once if useful.
+- Width and Height edit the shared dimensions for that physical type. Track families
+  instead expose Width and Row pitch. Use Apply shared size or Enter in a size field.
+  Lock aspect ratio preserves proportions while changing ordinary component dimensions.
+- Drag comparisons together to judge relative sizes. Select the frontmost comparison by
+  clicking it; Backward/Forward or Send to back/Bring to front change stacking.
+  Remove comparison removes only that canvas instance, never its asset or size definition.
+- The bottom-right handle or Ctrl+arrows changes the shared size. Other instances and
+  gameplay uses update with it. Comparison X/Y are centres; comparison rotation and
+  stacking do not change gameplay placement.
+- Shared sizes and editor-only workspace arrangement participate in normal Save,
+  Undo/Redo and external-change checks. Size edits preserve canvas zoom and pan.
+
+### Board placement
+
+- Choose a board and a named element from the paged list or canvas. Drag pieces to move
+  their centres; X/Y edits the centre in that board's reference coordinates.
+  Genuine regions and module origins use top-left X/Y.
+- Individual piece spaces and marker stops have no editable Width/Height. Their shared
+  size is shown read-only; Edit shared size opens its Component Sizes entry.
+  Region rectangles remain resizable because they control layout rather than piece size.
+- On Main, module origins display plain module boards at their shared physical sizes.
+  Drag a module to position it. Set its dimensions in Component Sizes, not through a
+  board Game scale. Points on the module move with its artwork while pieces keep their
+  own physical sizes.
+- The upper-left R handle and Q/E rotate supported placements or indicator previews.
+  Axis and Wind use centred rotation by default; Custom pivot enables local pivot fields
+  and a draggable red point. Pivots may be outside the component.
+- Axis Step deg is saved and defaults to 25 degrees. Wind's 18-degree step is derived
+  from the rules and is not editable. Preview deg is read-only; Rotate -, Rotate + and
+  Reset change the preview, not gameplay state. Rotation wraps into [0, 360).
+- Show/Hide sample piece toggles the selected sample. Show all elements displays samples
+  together, including Main's plain module boards. Toggling does not reset zoom or pan.
+- On Faults, Flip alarms switches all alarm samples together; each front reveal reshuffles
+  the six fronts. Die spaces preview dice. These controls are preview-only.
+- Negative positions, overlap and drawing outside a board/region are allowed without
+  warnings or automatic shrinking. Fit board includes overflow.
+
+### Common controls and persistence
+
+- Mouse wheel zooms around the cursor; middle-drag pans. Scroll over the inspector to see
+  lower controls. Fit board fits the current composition.
+- Arrows move; Shift+arrows use ten steps. Ctrl+arrows resize shared sizes in the workbench
+  or genuine regions on board screens; they never resize individual placement points.
+  Right/Down increase dimensions, Left/Up decrease them. Q/E rotate.
+  Hold shortcuts to repeat. Geometry shortcuts are inactive while editing a text field.
+- Edits snap to integers by default; Fine tuning enables fractional coordinates/sizes and
+  0.1-step shortcuts (Shift: 1). Axis Step deg allows fractional values.
+- Enter, including numpad Enter, applies the focused property group. Invalid numbers show
+  red borders and an error; applying restores valid values without corrupting the document.
+- Undo/Redo or Ctrl+Z/Y restores edits; a whole drag is one undo operation.
+- Save or Ctrl+S round-trips metadata, creates `skin.ron.<timestamp>.bak` and replaces the
+  source through a temporary file. External source changes prevent overwrite. Save
+  normalizes formatting and does not retain RON comments. Images are never written.
+- Closing with unsaved edits requires Save or explicit Discard & close.
+
+This editor does not import/split/crop images or preview complete legal game states.
+Restart the game to load saved metadata.
 
 Gauge positions are labelled with actual thresholds/ratings. The generalized engine
 threshold and brake ranges remain supported: custom data can use lower thresholds,

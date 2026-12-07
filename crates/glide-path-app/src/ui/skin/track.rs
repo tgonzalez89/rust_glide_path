@@ -41,7 +41,7 @@ pub(super) struct TrackDef {
     #[serde(default)]
     token_size: Option<f32>,
     #[serde(default)]
-    retry: Option<BoxDef>,
+    retry: Option<(f32, f32)>,
     #[serde(default)]
     printed_steps: Option<Vec<AltitudeStep>>,
 }
@@ -53,18 +53,8 @@ pub(crate) struct TrackImage {
     printed_steps: Option<Vec<AltitudeStep>>,
 }
 
-fn bounds((x, y, w, h): BoxDef, width: f32, height: f32) -> bool {
-    [x, y, w, h].iter().all(|v| v.is_finite())
-        && w > 0.0
-        && h > 0.0
-        && x >= 0.0
-        && y >= 0.0
-        && x + w <= width
-        && y + h <= height
-}
-
-fn inside((x, y, w, h): BoxDef, (sx, sy, sw, sh): BoxDef) -> bool {
-    x >= sx && y >= sy && x + w <= sx + sw && y + h <= sy + sh
+fn bounds((x, y, w, h): BoxDef, _width: f32, _height: f32) -> bool {
+    [x, y, w, h].iter().all(|v| v.is_finite()) && w > 0.0 && h > 0.0
 }
 
 fn count(value: usize) -> f32 {
@@ -78,6 +68,10 @@ fn count(value: usize) -> f32 {
 }
 
 impl TrackDef {
+    pub(super) fn family_size(&self) -> (f32, f32) {
+        (self.width, self.pitch)
+    }
+
     pub(super) fn check(&self) -> Result<(), String> {
         if !self.width.is_finite()
             || !(0.01..=100_000.0).contains(&self.width)
@@ -97,7 +91,7 @@ impl TrackDef {
             Kind::Approach => {
                 if !self
                     .traffic
-                    .is_some_and(|r| bounds(r, self.width, self.pitch) && inside(r, self.space))
+                    .is_some_and(|r| bounds(r, self.width, self.pitch))
                     || !self.token_size.is_some_and(|v| v.is_finite() && v > 0.0)
                 {
                     return Err(
@@ -108,9 +102,9 @@ impl TrackDef {
             Kind::Altitude => {
                 if !self
                     .retry
-                    .is_some_and(|r| bounds(r, self.width, self.pitch) && inside(r, self.space))
+                    .is_some_and(|(x, y)| x.is_finite() && y.is_finite())
                 {
-                    return Err("altitude track requires a valid retry rectangle".into());
+                    return Err("altitude track requires a valid retry point".into());
                 }
             }
         }
@@ -151,6 +145,15 @@ impl TrackDef {
 }
 
 impl TrackImage {
+    pub(crate) fn family_size(&self) -> (f32, f32) {
+        self.def.family_size()
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn image_height(&self) -> Option<f32> {
+        Some(self.def.top + count(self.rows?) * self.def.pitch + self.def.bottom)
+    }
+
     pub(crate) fn bind_profile(&mut self) -> Result<(), String> {
         if let Some(steps) = &self.def.printed_steps {
             if !self.supports(steps.len()) {
@@ -200,7 +203,7 @@ impl TrackImage {
             let tokens = usize::from(segment.traffic);
             let columns = tokens.clamp(1, 4);
             let rows = tokens.div_ceil(columns).max(1);
-            let size = maximum.min(tw / count(columns)).min(th / count(rows));
+            let size = maximum;
             let top = ty + (th - count(rows) * size) / 2.0;
             for k in 0..tokens {
                 let row = k / columns;
@@ -233,11 +236,14 @@ impl TrackImage {
             Rect::new(0.0, 0.0, d.width, height),
         );
         let (sx, sy, sw, sh) = d.space;
-        let (rx, ry, rw, rh) = d.retry?;
+        let (rx, ry) = d.retry?;
         for index in 0..n {
             let y = d.top + count(n - 1 - index) * d.pitch;
             layout.put(Anchor::Step(index), Rect::new(sx, y + sy, sw, sh));
-            layout.put(Anchor::StepRetry(index), Rect::new(rx, y + ry, rw, rh));
+            layout.put(
+                Anchor::StepRetry(index),
+                Rect::new(rx - 0.5, y + ry - 0.5, 1.0, 1.0),
+            );
         }
         Some(layout)
     }

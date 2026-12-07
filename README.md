@@ -34,31 +34,47 @@ the default directory. It also draws in
 code if there is no skin. Choose a discovered skin or None in the graphical Options menu;
 the choice is saved locally. Missing images fall back to the default skin and then to
 code-drawn graphics; None uses only code-drawn graphics. Run `glide-path --skin-version` to
-print the supported skin compatibility version. Version 5 uses conventional paths rather than
-an image list and configures board and sliding-track geometry in `skin.ron`. See
+print the supported skin compatibility version. Version 6 uses conventional image paths,
+shared physical component sizes and point-based board placements in `skin.ron`. See
 [docs/gui.md](docs/gui.md) for the format. The
 Atkinson Hyperlegible Next font is embedded in the binary; its
 [license](crates/glide-path-app/assets/fonts/OFL.txt) is included in the repository.
 
 ### Skin layout editor
 
-Open an existing skin with board geometry without starting a game:
+Open or create a skin without starting a game:
 
-```powershell
+```sh
 cargo run -p glide-path-app -- --skin-editor assets/default/skin.ron
 ```
 
-Select a board and a space, then drag to move or use the bottom-right handle to resize.
-The upper-left R handle rotates; Q/E provide rotation shortcuts. Edits snap to integers
-unless Fine tuning is enabled. The inspector edits coordinates, marker angles, optional
-local pivots, the saved Axis rotation step (25 degrees by default), indicator previews and
-game scale, with visible input validation. Wind uses the rules-derived 18-degree step.
-Elements can extend beyond the board.
-Select a module origin on Main to position its plain board preview; it uses the module's
-Game scale, edited on that module's own screen. Saved origins also control gameplay layout.
-The Tokens screen edits global token-size multipliers against a 55 x 55 reference space.
-These also appear in token inspectors and apply consistently in previews and gameplay.
-Mouse wheel zooms; middle-drag pans. Undo/redo and sample-piece previews are available.
+If the file exists, the editor validates it and opens it for editing. Invalid RON,
+invalid skin metadata and unsupported skin versions are rejected without changing the file.
+If it is missing, the editor creates a fresh version-6 document from the PNG tree beside
+it, then opens it. The main board image is required to establish the reference size.
+The same command accepts alternate names such as `assets/default/skin2.ron`.
+Version-5 calibration is not migrated; keep the original and choose a new filename.
+Gameplay continues to load the conventional `skin.ron`.
+
+**Component Sizes** is a comparison workbench: add image variants, drag them together,
+change a shared width/height, and bring comparisons forward or backward. Sizes are in
+main-board units, independent of source PNG resolution. Dice, token faces and other
+variants of a physical type share one size everywhere. Track families share width and
+row pitch; longer tracks stay longer. The main board is a locked reference ruler.
+Blue, orange and red plane markers share one size. Use **Remove comparison** to remove
+the selected workbench example without deleting its asset; Undo restores it.
+Comparison positions and stacking are saved but never affect gameplay placement.
+
+On each board screen, place piece centres and edit rotations, not individual sizes.
+Main includes three individual Focus-token positions and three Retry-token positions.
+Missing position lists start from the existing reserve layout; saved placements are kept.
+Resizing a module board moves its points with the artwork without resizing its pieces.
+Only genuine regions have editable area dimensions. Pieces may overlap or extend outside
+boards without warnings or automatic shrinking. Window resizing scales the whole view.
+The Axis step remains skin-authored (25 degrees by default); Wind uses the rules-derived
+18-degree step. Edits snap to integers unless Fine tuning is enabled.
+Mouse wheel zooms; middle-drag pans. Held keyboard shortcuts, Undo/Redo, pivots, alarm
+flipping and show-all previews remain available.
 Save writes readable `skin.ron` with a timestamped backup and refuses to overwrite external
 edits. Copy the skin folder first if you want to preserve it as a separate skin.
 The editor requires the graphical build; it does not need a data catalogue.

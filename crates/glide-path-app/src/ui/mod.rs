@@ -16,7 +16,7 @@ mod scene;
 #[cfg(any(feature = "bevy", test))]
 mod skin;
 
-/// Open the isolated skin-layout editor; it never starts a game or loads saves.
+/// Open or create a skin in the isolated editor; it never starts a game or loads saves.
 pub(crate) fn run_skin_editor(path: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(feature = "bevy")]
     {

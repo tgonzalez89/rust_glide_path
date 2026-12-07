@@ -8,6 +8,154 @@ use crate::ui::layout::{BoardLayout, Rect, main_station};
 
 type BoxDef = (f32, f32, f32, f32);
 
+fn point(bounds: BoxDef) -> (f32, f32) {
+    (bounds.0 + bounds.2 / 2.0, bounds.1 + bounds.3 / 2.0)
+}
+
+fn point_box((x, y): (f32, f32)) -> BoxDef {
+    (x - 0.5, y - 0.5, 1.0, 1.0)
+}
+
+pub(super) fn anchor_is_area(anchor: Anchor) -> bool {
+    matches!(
+        anchor,
+        Anchor::ApproachWindow
+            | Anchor::DescentWindow
+            | Anchor::SlotLight(_)
+            | Anchor::ApproachArtwork
+            | Anchor::AltitudeArtwork
+            | Anchor::ScenarioArtwork
+            | Anchor::ScenarioHeader
+            | Anchor::Segment(_)
+            | Anchor::SegmentTraffic(_)
+            | Anchor::SegmentDice(_)
+            | Anchor::SegmentHeading(_)
+            | Anchor::SegmentEvent(_, _)
+            | Anchor::Step(_)
+            | Anchor::StepFirst(_)
+            | Anchor::StepWeather(_, _)
+            | Anchor::Station(_)
+            | Anchor::TiltDial
+            | Anchor::TiltNeedle
+            | Anchor::SpeedCell(_)
+            | Anchor::Note(_)
+            | Anchor::Module(_)
+            | Anchor::ModuleReadout(_)
+            | Anchor::Badge(_)
+            | Anchor::CardTitle(_)
+            | Anchor::CardDescription(_)
+    )
+}
+
+mod points {
+    use super::{BoxDef, point, point_box};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[BoxDef],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        values
+            .iter()
+            .copied()
+            .map(point)
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<BoxDef>, D::Error> {
+        Ok(Vec::<(f32, f32)>::deserialize(deserializer)?
+            .into_iter()
+            .map(point_box)
+            .collect())
+    }
+}
+
+mod track_points {
+    use super::{BoxDef, Track, point, point_box};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[(Track, Vec<BoxDef>)],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        values
+            .iter()
+            .map(|(kind, boxes)| (*kind, boxes.iter().copied().map(point).collect::<Vec<_>>()))
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<(Track, Vec<BoxDef>)>, D::Error> {
+        Ok(Vec::<(Track, Vec<(f32, f32)>)>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(kind, values)| (kind, values.into_iter().map(point_box).collect()))
+            .collect())
+    }
+}
+
+mod anchors {
+    use super::{Anchor, BoxDef, anchor_is_area, point, point_box};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    enum Geometry {
+        Point((f32, f32)),
+        Area(BoxDef),
+        Origin((f32, f32)),
+    }
+
+    fn is_origin(anchor: Anchor) -> bool {
+        matches!(anchor, Anchor::IcyOrigin | Anchor::ModuleOrigin(_))
+    }
+
+    pub(super) fn serialize<S: Serializer>(
+        values: &[(Anchor, BoxDef)],
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        values
+            .iter()
+            .map(|(anchor, bounds)| {
+                (
+                    *anchor,
+                    if anchor_is_area(*anchor) {
+                        Geometry::Area(*bounds)
+                    } else if is_origin(*anchor) {
+                        Geometry::Origin((bounds.0, bounds.1))
+                    } else {
+                        Geometry::Point(point(*bounds))
+                    },
+                )
+            })
+            .collect::<Vec<_>>()
+            .serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<(Anchor, BoxDef)>, D::Error> {
+        use serde::de::Error;
+        Vec::<(Anchor, Geometry)>::deserialize(deserializer)?
+            .into_iter()
+            .map(|(anchor, geometry)| {
+                let bounds = match geometry {
+                    Geometry::Area(bounds) if anchor_is_area(anchor) => bounds,
+                    Geometry::Origin((x, y)) if is_origin(anchor) => (x, y, 1.0, 1.0),
+                    Geometry::Point(p) if !anchor_is_area(anchor) && !is_origin(anchor) => {
+                        point_box(p)
+                    }
+                    _ => return Err(D::Error::custom("anchor geometry does not match its kind")),
+                };
+                Ok((anchor, bounds))
+            })
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(super) enum Track {
     LowDrag,
@@ -23,6 +171,13 @@ pub(super) enum Supply {
     Retry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) enum PointId {
+    Anchor(Anchor),
+    Supply(Supply, usize),
+    FaultSlot(usize),
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Region {
@@ -30,8 +185,33 @@ pub(super) struct Region {
     size: f32,
     columns: usize,
     fill: f32,
-    #[serde(default)]
+    #[serde(default, with = "points")]
     pub(super) positions: Vec<BoxDef>,
+}
+
+impl Region {
+    fn fallback_position(&self, index: usize, columns: usize) -> Option<BoxDef> {
+        let units = |value| u16::try_from(value).ok().map(f32::from);
+        Some((
+            self.area.0 + units(index % columns)? * self.size,
+            self.area.1 + units(index / columns)? * self.size,
+            self.size * self.fill,
+            self.size * self.fill,
+        ))
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(super) fn initialize_positions(&mut self) -> Result<(), String> {
+        if self.positions.is_empty() {
+            for index in 0..3 {
+                let bounds = self
+                    .fallback_position(index, self.columns.min(3))
+                    .ok_or("cannot initialize supply token positions")?;
+                self.positions.push(point_box(point(bounds)));
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Coordinates use the reference canvas, regardless of the image's pixel dimensions.
@@ -41,27 +221,24 @@ pub(crate) struct PlateDef {
     pub(crate) board: Board,
     pub(crate) width: f32,
     pub(crate) height: f32,
-    #[serde(default = "one")]
-    pub(crate) scale: f32,
     /// Degrees per tilt position, authored only on the main board.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) axis_step: Option<f32>,
+    #[serde(with = "anchors")]
     pub(crate) anchors: Vec<(Anchor, BoxDef)>,
-    #[serde(default)]
+    #[serde(default, with = "track_points")]
     pub(super) tracks: Vec<(Track, Vec<BoxDef>)>,
     #[serde(default)]
     pub(super) track_rotations: Vec<(Track, Vec<f32>)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) rotations: Vec<(PointId, f32)>,
     #[serde(default)]
     pub(super) supplies: Vec<(Supply, Region)>,
-    #[serde(default)]
+    #[serde(default, with = "points")]
     pub(super) fault_slots: Vec<BoxDef>,
-    /// Points are relative to the anchor rectangle, not the board.
+    /// Pivot coordinates are fractions of the resolved component size.
     #[serde(default)]
     pub(super) pivots: Vec<(Anchor, (f32, f32))>,
-}
-
-const fn one() -> f32 {
-    1.0
 }
 
 pub(crate) const fn illustrated(board: Board) -> bool {
@@ -89,19 +266,21 @@ impl PlateDef {
         let anchors: Vec<_> = self
             .anchors
             .iter()
-            .map(|(a, r)| (*a, rect(*r, self.scale)))
+            .map(|(a, r)| (*a, rect(*r, 1.0)))
             .collect();
-        let mut layout = BoardLayout::plate(
-            self.board,
-            self.width * self.scale,
-            self.height * self.scale,
-            &anchors,
-        );
+        let mut layout = BoardLayout::plate(self.board, self.width, self.height, &anchors);
         layout.axis_step = self
             .axis_step
             .unwrap_or(crate::ui::layout::DEFAULT_AXIS_STEP);
         for (anchor, (x, y)) in &self.pivots {
-            layout.set_pivot(*anchor, (x * self.scale, y * self.scale));
+            if let Some(bounds) = layout.get(*anchor) {
+                layout.set_pivot(*anchor, (x * bounds.w, y * bounds.h));
+            }
+        }
+        for (id, angle) in &self.rotations {
+            if let PointId::Anchor(anchor) = id {
+                layout.set_turn(*anchor, *angle);
+            }
         }
         layout
     }
@@ -114,21 +293,17 @@ impl PlateDef {
                 "axis_step is only supported on Main and must be in (0, 360] degrees".into(),
             );
         }
-        if ![self.width, self.height, self.scale]
+        if ![self.width, self.height]
             .iter()
             .all(|v| v.is_finite() && *v > 0.0)
-            || !(self.width * self.scale).is_finite()
-            || !(self.height * self.scale).is_finite()
-            || self.width * self.scale <= 0.0
-            || self.height * self.scale <= 0.0
         {
-            return Err("dimensions and scale must be finite and positive".into());
+            return Err("dimensions must be finite and positive".into());
         }
         for (i, (anchor, bounds)) in self.anchors.iter().enumerate() {
             if self.anchors.iter().skip(i + 1).any(|(a, _)| a == anchor) {
                 return Err(format!("{anchor:?} is listed twice"));
             }
-            if *anchor == Anchor::Board || !valid_rect(*bounds, self.scale) {
+            if *anchor == Anchor::Board || !valid_rect(*bounds, 1.0) {
                 return Err(format!("{anchor:?} has invalid geometry or is reserved"));
             }
         }
@@ -136,32 +311,16 @@ impl PlateDef {
             if self.tracks.iter().skip(i + 1).any(|(k, _)| k == kind) {
                 return Err(format!("{kind:?} track is listed twice"));
             }
-            if boxes.iter().any(|b| !valid_rect(*b, self.scale)) {
+            if boxes.iter().any(|b| !valid_rect(*b, 1.0)) {
                 return Err(format!("{kind:?} track has invalid rectangle geometry"));
             }
         }
-        for (i, (kind, angles)) in self.track_rotations.iter().enumerate() {
-            if self
-                .track_rotations
-                .iter()
-                .skip(i + 1)
-                .any(|(k, _)| k == kind)
-                || !self
-                    .tracks
-                    .iter()
-                    .any(|(k, boxes)| k == kind && boxes.len() == angles.len())
-                || angles.iter().any(|angle| !angle.is_finite())
-            {
-                return Err(format!(
-                    "{kind:?} track rotations must match its positions and be finite"
-                ));
-            }
-        }
+        self.check_rotations()?;
         for (i, (kind, region)) in self.supplies.iter().enumerate() {
             if self.supplies.iter().skip(i + 1).any(|(k, _)| k == kind) {
                 return Err(format!("{kind:?} supply is listed twice"));
             }
-            if !valid_rect(region.area, self.scale)
+            if !valid_rect(region.area, 1.0)
                 || !region.size.is_finite()
                 || region.size <= 0.0
                 || region.columns == 0
@@ -171,12 +330,12 @@ impl PlateDef {
                 || region
                     .positions
                     .iter()
-                    .any(|bounds| !valid_rect(*bounds, self.scale))
+                    .any(|bounds| !valid_rect(*bounds, 1.0))
             {
                 return Err(format!("{kind:?} supply has invalid geometry"));
             }
         }
-        if self.fault_slots.iter().any(|b| !valid_rect(*b, self.scale)) {
+        if self.fault_slots.iter().any(|b| !valid_rect(*b, 1.0)) {
             return Err("fault slot has invalid geometry".into());
         }
         for (i, (anchor, (x, y))) in self.pivots.iter().enumerate() {
@@ -194,16 +353,65 @@ impl PlateDef {
             if !matches!(
                 (self.board, anchor),
                 (Board::Main, Anchor::Axis) | (Board::Wind, Anchor::WindPlane | Anchor::Board)
-            ) || !bounds.is_some_and(|_| {
-                x.is_finite()
-                    && y.is_finite()
-                    && (x * self.scale).is_finite()
-                    && (y * self.scale).is_finite()
-            }) {
+            ) || !bounds.is_some_and(|_| x.is_finite() && y.is_finite())
+            {
                 return Err(format!("{anchor:?} pivot is invalid"));
             }
         }
         self.check_required()
+    }
+
+    fn check_rotations(&self) -> Result<(), String> {
+        for (i, (kind, angles)) in self.track_rotations.iter().enumerate() {
+            if self
+                .track_rotations
+                .iter()
+                .skip(i + 1)
+                .any(|(k, _)| k == kind)
+                || !self
+                    .tracks
+                    .iter()
+                    .any(|(k, boxes)| k == kind && boxes.len() == angles.len())
+                || angles.iter().any(|angle| !angle.is_finite())
+            {
+                return Err(format!(
+                    "{kind:?} track rotations must match its positions and be finite"
+                ));
+            }
+        }
+        for (i, (id, angle)) in self.rotations.iter().enumerate() {
+            if !angle.is_finite()
+                || self
+                    .rotations
+                    .iter()
+                    .skip(i + 1)
+                    .any(|(other, _)| other == id)
+            {
+                return Err("placement rotations must be unique and finite".into());
+            }
+            let exists = match id {
+                PointId::Anchor(anchor) => {
+                    self.anchors.iter().any(|(a, _)| a == anchor)
+                        && !anchor_is_area(*anchor)
+                        && !matches!(
+                            anchor,
+                            Anchor::Axis
+                                | Anchor::WindPlane
+                                | Anchor::IcyOrigin
+                                | Anchor::ModuleOrigin(_)
+                        )
+                }
+                PointId::Supply(kind, index) => self
+                    .supplies
+                    .iter()
+                    .any(|(k, region)| k == kind && *index < region.positions.len()),
+                PointId::FaultSlot(index) => *index < self.fault_slots.len(),
+            };
+            if !exists {
+                return Err("rotation references an invalid placement".into());
+            }
+        }
+        Ok(())
     }
 
     fn check_required(&self) -> Result<(), String> {
@@ -242,13 +450,6 @@ impl PlateDef {
                             "{anchor:?} dimensions are outside the supported range"
                         ));
                     }
-                }
-                if layout
-                    .get(Anchor::ApproachWindow)
-                    .zip(layout.get(Anchor::DescentWindow))
-                    .is_some_and(|(a, b)| a.overlaps(&b))
-                {
-                    return Err("track openings overlap".into());
                 }
                 for slot in &Panel::base().slots {
                     require(Anchor::Slot(slot.id))?;
@@ -346,7 +547,7 @@ impl PlateDef {
         anchor: Anchor,
     ) -> Option<()> {
         let bounds = self.tracks.iter().find(|(k, _)| *k == kind)?.1.get(index)?;
-        layout.put(anchor, rect(*bounds, self.scale));
+        layout.put(anchor, rect(*bounds, 1.0));
         if let Some((_, angles)) = self.track_rotations.iter().find(|(k, _)| *k == kind) {
             layout.set_turn(anchor, *angles.get(index)?);
         }
@@ -364,28 +565,20 @@ impl PlateDef {
         let count = usize::from(count);
         if !region.positions.is_empty() && count <= region.positions.len() {
             for (n, bounds) in region.positions.iter().take(count).enumerate() {
-                layout.put(at(n), rect(*bounds, self.scale));
+                layout.put(at(n), rect(*bounds, 1.0));
+                if let Some((_, angle)) = self
+                    .rotations
+                    .iter()
+                    .find(|(id, _)| *id == PointId::Supply(kind, n))
+                {
+                    layout.set_turn(at(n), *angle);
+                }
             }
             return Some(());
         }
         let columns = count.clamp(1, region.columns);
-        let rows = count.div_ceil(columns).max(1);
-        let (x, y, w, h) = region.area;
-        let units = |value| u16::try_from(value).ok().map(f32::from);
-        let size = region.size.min(w / units(columns)?).min(h / units(rows)?);
         for n in 0..count {
-            layout.put(
-                at(n),
-                rect(
-                    (
-                        x + units(n % columns)? * size,
-                        y + units(n / columns)? * size,
-                        size * region.fill,
-                        size * region.fill,
-                    ),
-                    self.scale,
-                ),
-            );
+            layout.put(at(n), rect(region.fallback_position(n, columns)?, 1.0));
         }
         Some(())
     }
@@ -456,10 +649,15 @@ impl PlateDef {
                     return None;
                 }
                 for (n, fault) in faults.active.iter().enumerate() {
-                    layout.put(
-                        Anchor::Slot(SlotId::new(StationKind::Fault, fault.slot().index)),
-                        rect(*self.fault_slots.get(n)?, self.scale),
-                    );
+                    let anchor = Anchor::Slot(SlotId::new(StationKind::Fault, fault.slot().index));
+                    layout.put(anchor, rect(*self.fault_slots.get(n)?, 1.0));
+                    if let Some((_, angle)) = self
+                        .rotations
+                        .iter()
+                        .find(|(id, _)| *id == PointId::FaultSlot(n))
+                    {
+                        layout.set_turn(anchor, *angle);
+                    }
                 }
                 Some(StationKind::Fault)
             }

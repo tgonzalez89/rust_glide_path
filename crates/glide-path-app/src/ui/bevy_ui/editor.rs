@@ -1,5 +1,7 @@
 //! Standalone editing mode using the game's decoded artwork and reference coordinates.
 
+mod sizing;
+
 use std::path::Path;
 
 use bevy::input::ButtonState;
@@ -19,14 +21,13 @@ use super::widgets::text_box;
 use super::{ACCENT, BACKGROUND, BUTTON, ERROR_COLOR, PANEL, TEXT_COLOR};
 use crate::ui::art::{Anchor, ArtKey, Board};
 use crate::ui::skin::editor::{Document, Properties, Target, targets, wrap_rotation};
-use crate::ui::skin::{SKIN_FILE, Skin, TokenKind};
+use crate::ui::skin::{ComponentKind, Skin};
 
 const LEFT: f32 = 300.0;
 const RIGHT: f32 = 300.0;
 const TOP: f32 = 70.0;
 const FOOT: f32 = 100.0;
 const PAGE: usize = 12;
-const TOKEN_REFERENCE: f32 = 55.0;
 
 #[derive(Component, Debug)]
 struct Canvas;
@@ -50,16 +51,19 @@ enum Action {
     Samples,
     AllElements,
     FlipFaults,
-    Tokens,
-    Token(TokenKind),
-    TokenScale,
-    TokenReset,
+    Sizes,
+    Component(ComponentKind),
+    Family(i32),
+    Asset(usize),
+    Remove,
+    Order(i32),
+    Aspect,
+    SizeApply,
     PreviewTurn(i32),
     PreviewReset,
     FineTuning,
     CustomPivot,
     Apply,
-    Scale,
     Undo,
     Redo,
     Save,
@@ -76,9 +80,9 @@ enum Field {
     Angle,
     PivotX,
     PivotY,
-    Scale,
     Step,
-    TokenScale,
+    SizeWidth,
+    SizeHeight,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -125,8 +129,12 @@ struct Editor {
     show_all: bool,
     faults_face_up: bool,
     fault_order: [FaultId; FaultId::ALL.len()],
-    token_screen: bool,
-    token: TokenKind,
+    sizing_screen: bool,
+    component: ComponentKind,
+    assets: Vec<sizing::Asset>,
+    asset_context: Skin,
+    workspace_selected: Option<usize>,
+    aspect_locked: bool,
     preview_turn: f32,
     fine_tuning: bool,
     inspector_scroll: f32,
@@ -152,8 +160,12 @@ impl Editor {
             show_all: false,
             faults_face_up: false,
             fault_order: FaultId::ALL,
-            token_screen: false,
-            token: TokenKind::Trainee,
+            sizing_screen: false,
+            component: ComponentKind::Trainee,
+            assets: Vec::new(),
+            asset_context: Skin::default(),
+            workspace_selected: None,
+            aspect_locked: true,
             preview_turn: 0.0,
             fine_tuning: false,
             inspector_scroll: 0.0,
@@ -164,7 +176,7 @@ impl Editor {
     }
 
     fn target(&self) -> Option<Target> {
-        if self.token_screen {
+        if self.sizing_screen {
             return None;
         }
         targets(self.document.skin.plates.get(self.board)?)
@@ -173,19 +185,14 @@ impl Editor {
     }
 
     fn properties(&self) -> Option<Properties> {
+        if self.sizing_screen {
+            return sizing::properties(self);
+        }
         self.target_properties(self.target()?)
     }
 
     fn target_properties(&self, target: Target) -> Option<Properties> {
-        let plate = self.document.skin.plates.get(self.board)?;
-        let mut p = target.properties(plate)?;
-        if let Target::Origin(board) = target
-            && let Some(module) = self.document.skin.plates.iter().find(|p| p.board == board)
-        {
-            p.bounds.w = module.width * module.scale / plate.scale;
-            p.bounds.h = module.height * module.scale / plate.scale;
-        }
-        Some(p)
+        self.document.properties(self.board, target)
     }
 
     fn sample_art(&self, target: Target) -> Option<ArtKey> {
@@ -202,17 +209,12 @@ impl Editor {
         target.art(plate)
     }
 
-    fn token_kind(&self) -> Option<TokenKind> {
-        if self.token_screen {
-            Some(self.token)
+    fn component_kind(&self) -> Option<ComponentKind> {
+        if self.sizing_screen {
+            Some(self.component)
         } else {
-            TokenKind::of(self.sample_art(self.target()?)?)
+            ComponentKind::of(self.sample_art(self.target()?)?)
         }
-    }
-
-    fn sample_bounds(&self, target: Target, p: Properties) -> crate::ui::layout::Rect {
-        self.sample_art(target)
-            .map_or(p.bounds, |key| self.document.skin.token_rect(key, p.bounds))
     }
 
     fn flip_faults(&mut self) {
@@ -243,6 +245,26 @@ impl Editor {
         self.errors.clear();
     }
 
+    fn toggle_sizes(&mut self) {
+        self.sizing_screen = !self.sizing_screen;
+        self.page = if self.sizing_screen {
+            0
+        } else {
+            self.selected / PAGE
+        };
+        self.selection_changed();
+        self.fit();
+    }
+
+    fn open_component(&mut self, kind: ComponentKind) {
+        self.component = kind;
+        self.sizing_screen = true;
+        self.workspace_selected = None;
+        self.page = 0;
+        self.selection_changed();
+        self.fit();
+    }
+
     fn preview_step(&self) -> f32 {
         self.target()
             .zip(self.document.skin.plates.get(self.board))
@@ -257,6 +279,11 @@ impl Editor {
         }
     }
 
+    fn snap_position(&self, value: f32, extent: f32) -> f32 {
+        let offset = if self.centered() { extent / 2.0 } else { 0.0 };
+        self.snap(value + offset) - offset
+    }
+
     fn sample_turn(&self, p: Properties) -> f32 {
         p.angle.unwrap_or(if self.indicator() {
             self.preview_turn
@@ -266,30 +293,46 @@ impl Editor {
     }
 
     fn value(&self, field: Field) -> Option<f32> {
-        if field == Field::TokenScale {
-            return Some(self.document.skin.token_scale(self.token_kind()?));
-        }
-        if field == Field::Scale {
-            return self.document.skin.plates.get(self.board).map(|p| p.scale);
+        if matches!(field, Field::SizeWidth | Field::SizeHeight) {
+            let (width, height) = self.document.skin.component_size(self.component_kind()?);
+            return Some(if field == Field::SizeWidth {
+                width
+            } else {
+                height
+            });
         }
         let p = self.properties()?;
+        let centered = self.centered();
         Some(match field {
-            Field::X => p.bounds.x,
-            Field::Y => p.bounds.y,
+            Field::X => p.bounds.x + if centered { p.bounds.w / 2.0 } else { 0.0 },
+            Field::Y => p.bounds.y + if centered { p.bounds.h / 2.0 } else { 0.0 },
             Field::Width => p.bounds.w,
             Field::Height => p.bounds.h,
             Field::Angle => p.angle?,
             Field::PivotX => p.pivot.map_or(p.bounds.w / 2.0, |v| v.0),
             Field::PivotY => p.pivot.map_or(p.bounds.h / 2.0, |v| v.1),
             Field::Step => p.step?,
-            Field::Scale | Field::TokenScale => return None,
+            Field::SizeWidth | Field::SizeHeight => return None,
         })
     }
 
+    fn centered(&self) -> bool {
+        self.sizing_screen
+            || self
+                .target()
+                .is_some_and(|target| !matches!(target, Target::Origin(_)) && !self.area())
+    }
+
+    fn area(&self) -> bool {
+        self.target()
+            .zip(self.document.skin.plates.get(self.board))
+            .is_some_and(|(target, plate)| target.is_area(plate))
+    }
+
     fn fit(&mut self) {
-        if self.token_screen {
-            let rect = crate::ui::layout::Rect::new(0.0, 0.0, TOKEN_REFERENCE, TOKEN_REFERENCE);
-            self.fit_bounds(rect.union(self.document.skin.token_rect(self.token.art(), rect)));
+        if self.sizing_screen {
+            let bounds = sizing::bounds(self);
+            self.fit_bounds(bounds);
             return;
         }
         if let Some(plate) = self.document.skin.plates.get(self.board) {
@@ -297,30 +340,18 @@ impl Editor {
                 .iter()
                 .enumerate()
                 .filter_map(|(index, target)| {
-                    let p = if index == self.selected || self.show_all {
-                        self.target_properties(*target)
-                    } else {
-                        target.properties(plate)
-                    }?;
-                    Some((index, *target, p))
+                    let p = self.target_properties(*target)?;
+                    Some((index, p))
                 })
                 .fold(
                     crate::ui::layout::Rect::new(0.0, 0.0, plate.width, plate.height),
-                    |bounds, (index, target, p)| {
+                    |bounds, (index, p)| {
                         let turn = if index == self.selected {
                             self.sample_turn(p)
                         } else {
                             p.angle.unwrap_or(0.0)
                         };
-                        let sample = if self.show_all || (self.samples && index == self.selected) {
-                            self.sample_bounds(target, p)
-                        } else {
-                            p.bounds
-                        };
-                        let bounds = bounds
-                            .union(p.bounds)
-                            .union(p.bounds.turned(turn, p.pivot))
-                            .union(sample.turned(turn, p.pivot));
+                        let bounds = bounds.union(p.bounds).union(p.bounds.turned(turn, p.pivot));
                         p.pivot.map_or(bounds, |(x, y)| {
                             bounds.union(crate::ui::layout::Rect::new(
                                 p.bounds.x + x,
@@ -345,6 +376,10 @@ impl Editor {
     }
 
     fn change(&mut self, properties: Properties) {
+        if self.sizing_screen {
+            sizing::change(self, properties);
+            return;
+        }
         if let Some(target) = self.target() {
             match self.document.change(self.board, target, properties) {
                 Ok(()) => {
@@ -382,10 +417,7 @@ impl Editor {
 }
 
 pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    if path.file_name().is_none_or(|name| name != SKIN_FILE) {
-        return Err("pass the path to an existing skin.ron file".into());
-    }
-    let document = Document::open(path)?;
+    let document = Document::open_or_create(path)?;
     let folder = document
         .path
         .parent()
@@ -395,7 +427,10 @@ pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         .and_then(|name| name.to_str())
         .ok_or("skin directory needs a UTF-8 name")?;
     let root = folder.parent().ok_or("skin directory has no parent")?;
-    let (skin, diagnostics) = Skin::read(root, name)?.ok_or("skin.ron disappeared")?;
+    let (skin, mut diagnostics) =
+        Skin::read_file(&document.path)?.ok_or("skin document disappeared")?;
+    let (layers, inherited_diagnostics) = artwork_layers(root, name, skin);
+    diagnostics.extend(inherited_diagnostics);
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
@@ -420,10 +455,9 @@ pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     super::use_bundled_font(&mut app)?;
     let (art, image_diagnostics) = SkinArt::from_layers(
         root,
-        vec![(name, skin)],
+        layers,
         &mut app.world_mut().resource_mut::<Assets<Image>>(),
     );
-    let mut diagnostics = diagnostics;
     diagnostics.extend(image_diagnostics);
     for diagnostic in &diagnostics {
         warn!("{diagnostic}");
@@ -433,8 +467,11 @@ pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         diagnostics.join("\n")
     };
+    let mut editor = Editor::new(document, message);
+    editor.assets = sizing::catalogue(&art.skin);
+    editor.asset_context = art.skin.clone();
     app.insert_resource(art)
-        .insert_resource(Editor::new(document, message))
+        .insert_resource(editor)
         .insert_resource(ClearColor(BACKGROUND))
         .add_systems(Startup, setup)
         .add_systems(
@@ -447,6 +484,27 @@ pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
     } else {
         Ok(())
     }
+}
+
+fn artwork_layers<'a>(
+    root: &Path,
+    name: &'a str,
+    skin: Skin,
+) -> (Vec<(&'a str, Skin)>, Vec<String>) {
+    let mut layers = Vec::new();
+    let mut diagnostics = Vec::new();
+    if name != "default" {
+        match Skin::read(root, "default") {
+            Ok(Some((default, notes))) => {
+                layers.push(("default", default));
+                diagnostics.extend(notes);
+            }
+            Ok(None) => {}
+            Err(error) => diagnostics.push(error),
+        }
+    }
+    layers.push((name, skin));
+    (layers, diagnostics)
 }
 
 fn setup(mut commands: Commands) {
@@ -603,22 +661,26 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
         .with_children(|bar| {
             bar.spawn(text("Skin Editor", 22.0));
             bar.spawn(button(
-                Action::Tokens,
-                if editor.token_screen {
+                Action::Sizes,
+                if editor.sizing_screen {
                     "Back to boards"
                 } else {
-                    "Tokens"
+                    "Component Sizes"
                 },
             ));
             bar.spawn(button(Action::Fit, "Fit board"));
-            bar.spawn(button(
-                Action::Samples,
-                if editor.samples {
-                    "Hide sample piece"
-                } else {
-                    "Show sample piece"
-                },
-            ));
+            if editor.sizing_screen {
+                bar.spawn(button(Action::Remove, "Remove comparison"));
+            } else {
+                bar.spawn(button(
+                    Action::Samples,
+                    if editor.samples {
+                        "Hide sample piece"
+                    } else {
+                        "Show sample piece"
+                    },
+                ));
+            }
             bar.spawn(button(Action::Undo, "Undo"));
             bar.spawn(button(Action::Redo, "Redo"));
             bar.spawn(button(Action::Save, "Save"));
@@ -628,17 +690,19 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 "Fine tuning (fractions)",
                 editor.fine_tuning,
             ));
-            bar.spawn(checkbox(
-                Action::AllElements,
-                "Show all elements",
-                editor.show_all,
-            ));
+            if !editor.sizing_screen {
+                bar.spawn(checkbox(
+                    Action::AllElements,
+                    "Show all elements",
+                    editor.show_all,
+                ));
+            }
             if editor.closing {
                 bar.spawn(button(Action::Discard, "Discard & close"));
             }
         });
-    if editor.token_screen {
-        token_chrome(commands, editor);
+    if editor.sizing_screen {
+        sizing::chrome(commands, editor);
         return;
     }
     let Some(plate) = editor.document.skin.plates.get(editor.board) else {
@@ -721,13 +785,13 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 (Field::Width, "Width"),
                 (Field::Height, "Height"),
             ] {
-                if !matches!(target, Target::Origin(_)) || matches!(field, Field::X | Field::Y) {
+                if matches!(field, Field::X | Field::Y) || editor.area() {
                     property_field(inspector, editor, field, label, true);
                 }
             }
             if let Target::Origin(board) = target {
-                if let Some(module) = editor.document.skin.plates.iter().find(|p| p.board == board) {
-                    inspector.spawn(text(format!("Plain {board:?} board preview.\nGame scale: {} (edit on its own board screen).\nSize on Main: {} x {}.\nOrigin is the board's top-left in Main coordinates.", module.scale, p.bounds.w, p.bounds.h), 12.0));
+                if editor.document.skin.plates.iter().any(|p| p.board == board) {
+                    inspector.spawn(text(format!("Plain {board:?} board preview.\nSize: {} x {} (set in Component Sizes).\nOrigin is the board's top-left in Main coordinates.", p.bounds.w, p.bounds.h), 12.0));
                 } else {
                     inspector.spawn((text(format!("No {board:?} plate geometry in this skin; preview size is unavailable."), 12.0), TextColor(ERROR_COLOR)));
                 }
@@ -751,7 +815,7 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 }
             }
             inspector.spawn(button(Action::Apply, "Apply properties"));
-            token_controls(inspector, editor);
+            component_controls(inspector, editor);
             inspector.spawn((ValidationMessage, text("", 12.0))).insert(TextColor(ERROR_COLOR));
             if target.supports_pivot(plate) {
                 inspector.spawn(text(format!("Preview deg: {}", editor.preview_turn), 14.0));
@@ -762,100 +826,23 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 });
             }
         }
-        property_field(inspector, editor, Field::Scale, "Game scale", true);
-        inspector.spawn(button(Action::Scale, "Apply game scale"));
         inspector.spawn(text(
-            "Mouse wheel: zoom / scroll inspector\nMiddle drag: pan\nBottom-right handle: resize\nTop-left R handle: rotate\nArrows: move; Shift+arrows: move 10 steps\nCtrl+arrows: resize\nCtrl+Shift+arrows: resize 10 steps\nQ / E: rotate - / +; Shift: larger steps\nHold movement / rotation / resize keys to repeat\nEnter in a field: apply properties / scale\nCtrl+Z / Ctrl+Y: undo / redo\nCtrl+S: save\n\nIndicator rotation is a preview; Axis step and marker rotation are saved.",
+            "X/Y: piece centre; top-left of areas/modules.\nMouse wheel: zoom / scroll inspector\nMiddle drag: pan\nArrows: move; Shift: 10 steps\nCtrl+arrows: resize areas only\nSet piece sizes in Component Sizes.\nQ / E: rotate - / +; Shift: larger steps\nHold shortcuts to repeat\nEnter: apply\nCtrl+Z / Ctrl+Y: undo / redo\nCtrl+S: save\n\nIndicator rotation is a preview; Axis step and placement rotation are saved.",
             12.0,
         ));
         });
     });
 }
 
-fn token_controls(parent: &mut ChildSpawnerCommands, editor: &Editor) {
-    if let Some(kind) = editor.token_kind() {
-        parent.spawn(text(format!("{}: global size", kind.label()), 13.0));
-        property_field(parent, editor, Field::TokenScale, "Token scale", true);
-        parent.spawn(button(Action::TokenScale, "Apply token scale"));
-        parent.spawn(button(Action::TokenReset, "Reset token scale to 1"));
+fn component_controls(parent: &mut ChildSpawnerCommands, editor: &Editor) {
+    if let Some(kind) = editor.component_kind() {
+        let (w, h) = editor.document.skin.component_size(kind);
         parent.spawn(text(
-            "Shared by all faces and all board locations.\nSpace geometry stays unchanged.",
-            12.0,
+            format!("{}: {w} x {h} main-board units", kind.label()),
+            13.0,
         ));
+        parent.spawn(button(Action::Component(kind), "Edit shared size"));
     }
-}
-
-fn token_chrome(commands: &mut Commands, editor: &Editor) {
-    commands
-        .spawn((
-            Chrome,
-            Node {
-                position_type: PositionType::Absolute,
-                top: px(TOP),
-                left: px(12),
-                width: px(LEFT - 24.0),
-                padding: UiRect::all(px(8)),
-                row_gap: px(5),
-                flex_direction: FlexDirection::Column,
-                ..default()
-            },
-            BackgroundColor(PANEL),
-        ))
-        .with_children(|list| {
-            list.spawn(text("Tokens", 18.0));
-            for kind in TokenKind::ALL.iter().skip(editor.page * PAGE).take(PAGE) {
-                list.spawn(button(
-                    Action::Token(*kind),
-                    format!(
-                        "{}{}",
-                        if *kind == editor.token { "> " } else { "" },
-                        kind.label()
-                    ),
-                ));
-            }
-            list.spawn(row()).with_children(|r| {
-                r.spawn(button(Action::Page(-1), "Previous"));
-                r.spawn(button(Action::Page(1), "Next"));
-                r.spawn(text(
-                    format!(
-                        "{}/{}",
-                        editor.page + 1,
-                        TokenKind::ALL.len().div_ceil(PAGE)
-                    ),
-                    13.0,
-                ));
-            });
-        });
-    commands.spawn((
-        Chrome,
-        Node {
-            position_type: PositionType::Absolute,
-            top: px(TOP),
-            right: px(12),
-            bottom: px(FOOT),
-            width: px(RIGHT - 24.0),
-            overflow: Overflow::clip(),
-            ..default()
-        },
-        BackgroundColor(PANEL),
-    )).with_children(|panel| {
-        panel.spawn((
-            InspectorBody,
-            Node {
-                width: percent(100),
-                padding: UiRect::all(px(8)),
-                row_gap: px(5),
-                flex_direction: FlexDirection::Column,
-                ..default()
-            },
-            UiTransform::from_translation(Val2::px(0.0, -editor.inspector_scroll)),
-        )).with_children(|inspector| {
-            token_controls(inspector, editor);
-            let size = TOKEN_REFERENCE * editor.document.skin.token_scale(editor.token);
-            inspector.spawn(text(format!("Reference space: 55 x 55\nToken size: {size:.2} x {size:.2}\n\nKeep base spaces consistent and adjust appearance here.\nEnter applies the scale.\nMouse wheel zooms; middle drag pans.\nFit board frames the preview.\nCtrl+Z / Ctrl+Y: undo / redo\nCtrl+S: save"), 13.0));
-            inspector.spawn((ValidationMessage, text("", 12.0))).insert(TextColor(ERROR_COLOR));
-        });
-    });
 }
 
 #[expect(
@@ -928,7 +915,7 @@ fn draw_sample(
     {
         return;
     }
-    let b = editor.sample_bounds(target, p);
+    let b = p.bounds;
     let zoom = editor.zoom;
     let position = editor.pan + Vec2::new(b.x, b.y) * zoom;
     let node = placed(position.x, position.y, b.w * zoom, b.h * zoom);
@@ -969,8 +956,8 @@ fn draw_samples(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &SkinA
 }
 
 fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &SkinArt) {
-    if editor.token_screen {
-        draw_token_canvas(commands, parent, editor, art);
+    if editor.sizing_screen {
+        sizing::draw(commands, parent, editor, art);
         return;
     }
     let Some(plate) = editor.document.skin.plates.get(editor.board) else {
@@ -1028,23 +1015,25 @@ fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &S
                         }),
                     ));
                     if selected {
-                        drawing.spawn((
-                            placed(
-                                if origin {
-                                    position.x - 4.0
-                                } else {
-                                    position.x + b.w * zoom - 5.0
-                                },
-                                if origin {
-                                    position.y - 4.0
-                                } else {
-                                    position.y + b.h * zoom - 5.0
-                                },
-                                10.0,
-                                10.0,
-                            ),
-                            BackgroundColor(Color::srgb(1.0, 0.85, 0.15)),
-                        ));
+                        if origin || editor.area() {
+                            drawing.spawn((
+                                placed(
+                                    if origin {
+                                        position.x - 4.0
+                                    } else {
+                                        position.x + b.w * zoom - 5.0
+                                    },
+                                    if origin {
+                                        position.y - 4.0
+                                    } else {
+                                        position.y + b.h * zoom - 5.0
+                                    },
+                                    10.0,
+                                    10.0,
+                                ),
+                                BackgroundColor(Color::srgb(1.0, 0.85, 0.15)),
+                            ));
+                        }
                         if p.angle.is_some() || target.supports_pivot(plate) {
                             drawing.spawn((
                                 placed(position.x - 22.0, position.y - 22.0, 18.0, 18.0),
@@ -1069,53 +1058,6 @@ fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &S
     });
 }
 
-fn draw_token_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &SkinArt) {
-    let reference = crate::ui::layout::Rect::new(0.0, 0.0, TOKEN_REFERENCE, TOKEN_REFERENCE);
-    let bounds = editor
-        .document
-        .skin
-        .token_rect(editor.token.art(), reference);
-    let zoom = editor.zoom;
-    commands.entity(parent).with_children(|canvas| {
-        canvas
-            .spawn((
-                Drawing,
-                Node {
-                    width: percent(100),
-                    height: percent(100),
-                    ..default()
-                },
-            ))
-            .with_children(|drawing| {
-                let mut node = placed(
-                    editor.pan.x,
-                    editor.pan.y,
-                    reference.w * zoom,
-                    reference.h * zoom,
-                );
-                node.border = UiRect::all(px(2));
-                drawing.spawn((node, BackgroundColor(PANEL), BorderColor::all(ACCENT)));
-                if editor.samples || editor.show_all {
-                    let position = editor.pan + Vec2::new(bounds.x, bounds.y) * zoom;
-                    let node = placed(position.x, position.y, bounds.w * zoom, bounds.h * zoom);
-                    if let Some((image, _)) = art.image(editor.token.art()) {
-                        drawing.spawn((node, ImageNode::new(image)));
-                    } else {
-                        drawing.spawn((node, children![text("Token image missing", 16.0)]));
-                    }
-                }
-                let mut outline = placed(
-                    editor.pan.x,
-                    editor.pan.y,
-                    reference.w * zoom,
-                    reference.h * zoom,
-                );
-                outline.border = UiRect::all(px(1));
-                drawing.spawn((outline, BorderColor::all(ACCENT.with_alpha(0.6))));
-            });
-    });
-}
-
 fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Result<f32, String> {
     let text = &values
         .iter()
@@ -1126,14 +1068,12 @@ fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Res
     if !value.is_finite() {
         return Err(format!("{field:?} must be finite"));
     }
-    if !matches!(field, Field::Scale | Field::Step | Field::TokenScale)
-        && editor.value(field) != Some(value)
-    {
+    if !matches!(field, Field::Step) && editor.value(field) != Some(value) {
         value = editor.snap(value);
     }
     if matches!(
         field,
-        Field::Width | Field::Height | Field::Scale | Field::Step | Field::TokenScale
+        Field::Width | Field::Height | Field::Step | Field::SizeWidth | Field::SizeHeight
     ) && value <= 0.0
     {
         return Err(format!("{field:?} must be positive"));
@@ -1149,9 +1089,19 @@ fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Res
 
 fn edited_properties(editor: &Editor, values: &[(Field, String)]) -> Result<Properties, String> {
     let mut p = editor.properties().ok_or("No selected space")?;
-    p.bounds.x = field_value(editor, values, Field::X)?;
-    p.bounds.y = field_value(editor, values, Field::Y)?;
-    if !matches!(editor.target(), Some(Target::Origin(_))) {
+    p.bounds.x = field_value(editor, values, Field::X)?
+        - if editor.centered() {
+            p.bounds.w / 2.0
+        } else {
+            0.0
+        };
+    p.bounds.y = field_value(editor, values, Field::Y)?
+        - if editor.centered() {
+            p.bounds.h / 2.0
+        } else {
+            0.0
+        };
+    if editor.area() {
         p.bounds.w = field_value(editor, values, Field::Width)?;
         p.bounds.h = field_value(editor, values, Field::Height)?;
     }
@@ -1253,8 +1203,12 @@ fn activate(
             }
         }
         Action::Page(direction) => {
-            if editor.token_screen {
-                editor.page = cycle(editor.page, TokenKind::ALL.len().div_ceil(PAGE), direction);
+            if editor.sizing_screen {
+                editor.page = cycle(
+                    editor.page,
+                    sizing::family_count(&editor).div_ceil(PAGE),
+                    direction,
+                );
             } else if let Some(plate) = editor.document.skin.plates.get(editor.board) {
                 editor.page = cycle(editor.page, targets(plate).len().div_ceil(PAGE), direction);
             }
@@ -1263,22 +1217,17 @@ fn activate(
         Action::Samples => editor.samples = !editor.samples,
         Action::AllElements => editor.show_all = !editor.show_all,
         Action::FlipFaults => editor.flip_faults(),
-        Action::Tokens => {
-            editor.token_screen = !editor.token_screen;
-            editor.page = if editor.token_screen {
-                0
-            } else {
-                editor.selected / PAGE
-            };
-            editor.selection_changed();
-            editor.fit();
+        Action::Sizes => editor.toggle_sizes(),
+        Action::Component(kind) => editor.open_component(kind),
+        Action::SizeApply => {
+            sizing::apply(&mut editor, &values);
         }
-        Action::Token(kind) => {
-            editor.token = kind;
-            editor.selection_changed();
-        }
-        Action::TokenScale | Action::TokenReset => {
-            apply_token_scale(&mut editor, &values, *action == Action::TokenReset);
+        Action::Family(_)
+        | Action::Asset(_)
+        | Action::Remove
+        | Action::Order(_)
+        | Action::Aspect => {
+            sizing::activate(&mut editor, *action);
         }
         Action::FineTuning => editor.fine_tuning = !editor.fine_tuning,
         Action::CustomPivot => {
@@ -1314,8 +1263,8 @@ fn activate(
             }
         }
         Action::Apply => apply_properties(&mut editor, &values),
-        Action::Scale => apply_game_scale(&mut editor, &values),
     }
+    sizing::sync_selection(&mut editor);
     for (field, mut text) in &mut fields {
         if let Some(value) = editor.value(*field) {
             *text = EditableText::new(value.to_string());
@@ -1327,39 +1276,15 @@ fn activate(
 
 fn apply_properties(editor: &mut Editor, values: &[(Field, String)]) {
     let result = edited_properties(editor, values).and_then(|p| {
+        if editor.sizing_screen {
+            return sizing::set_properties(editor, p);
+        }
         let target = editor.target().ok_or("No selected space")?;
         editor.document.change(editor.board, target, p)
     });
     editor.message = match result {
         Ok(()) => "Applied properties.".to_owned(),
         Err(error) => format!("Not applied: {error}; restored last valid properties."),
-    };
-}
-
-fn apply_game_scale(editor: &mut Editor, values: &[(Field, String)]) {
-    let result = field_value(editor, values, Field::Scale)
-        .and_then(|scale| editor.document.scale(editor.board, scale));
-    editor.message = match result {
-        Ok(()) => "Applied game scale (canvas zoom is separate).".to_owned(),
-        Err(error) => format!("Not applied: {error}; restored game scale."),
-    };
-}
-
-fn apply_token_scale(editor: &mut Editor, values: &[(Field, String)], reset: bool) {
-    let result = editor
-        .token_kind()
-        .ok_or("No token selected".to_owned())
-        .and_then(|kind| {
-            let scale = if reset {
-                Ok(1.0)
-            } else {
-                field_value(editor, values, Field::TokenScale)
-            }?;
-            editor.document.token_scale(kind, scale)
-        });
-    editor.message = match result {
-        Ok(()) => "Applied global token scale; base spaces are unchanged.".to_owned(),
-        Err(error) => format!("Not applied: {error}; restored token scale."),
     };
 }
 
@@ -1392,8 +1317,7 @@ fn apply_on_enter(
         return;
     };
     let apply = match field {
-        Field::Scale => Action::Scale,
-        Field::TokenScale => Action::TokenScale,
+        Field::SizeWidth | Field::SizeHeight => Action::SizeApply,
         _ => Action::Apply,
     };
     if let Some((entity, _)) = actions.iter().find(|(_, action)| **action == apply) {
@@ -1485,9 +1409,6 @@ fn input(
 }
 
 fn start_drag(editor: &mut Editor, local: Vec2) {
-    if editor.token_screen {
-        return;
-    }
     let point = (local - editor.pan) / editor.zoom;
     if let Some(p) = editor.properties() {
         if matches!(editor.target(), Some(Target::Origin(_)))
@@ -1531,7 +1452,7 @@ fn start_drag(editor: &mut Editor, local: Vec2) {
             }
         }
         let corner = Vec2::new(p.bounds.x + p.bounds.w, p.bounds.y + p.bounds.h);
-        if !matches!(editor.target(), Some(Target::Origin(_)))
+        if (editor.sizing_screen || editor.area())
             && (point - corner).abs().max_element() * editor.zoom <= 9.0
         {
             editor.document.begin_gesture();
@@ -1541,6 +1462,10 @@ fn start_drag(editor: &mut Editor, local: Vec2) {
             });
             return;
         }
+    }
+    if editor.sizing_screen {
+        sizing::pick(editor, point);
+        return;
     }
     if let Some(plate) = editor.document.skin.plates.get(editor.board) {
         // Prefer small spaces over overlapping dials and supply areas.
@@ -1635,8 +1560,8 @@ fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
         p.bounds.w = editor.snap(p.bounds.w + delta.x).max(minimum);
         p.bounds.h = editor.snap(p.bounds.h + delta.y).max(minimum);
     } else {
-        p.bounds.x = editor.snap(p.bounds.x + delta.x);
-        p.bounds.y = editor.snap(p.bounds.y + delta.y);
+        p.bounds.x = editor.snap_position(p.bounds.x + delta.x, p.bounds.w);
+        p.bounds.y = editor.snap_position(p.bounds.y + delta.y, p.bounds.h);
     }
 
     if editor.properties() != Some(p) {
@@ -1658,17 +1583,16 @@ fn keyboard(keys: &ButtonInput<KeyCode>, repeats: &[KeyCode], editor: &mut Edito
         }
         if keys.just_pressed(KeyCode::KeyZ) {
             editor.document.undo();
+            sizing::sync_selection(editor);
             editor.refresh();
             return;
         }
         if keys.just_pressed(KeyCode::KeyY) {
             editor.document.redo();
+            sizing::sync_selection(editor);
             editor.refresh();
             return;
         }
-    }
-    if editor.token_screen {
-        return;
     }
     let shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
     let unit = if editor.fine_tuning {
@@ -1703,8 +1627,8 @@ fn keyboard(keys: &ButtonInput<KeyCode>, repeats: &[KeyCode], editor: &mut Edito
     if (x != 0.0 || y != 0.0 || angle != 0.0)
         && let Some(mut p) = editor.properties()
     {
-        if ctrl && matches!(editor.target(), Some(Target::Origin(_))) {
-            "Resize module boards using Game scale on their own board screen."
+        if ctrl && !editor.sizing_screen && !editor.area() {
+            "Resize components in Component Sizes; board screens edit placement only."
                 .clone_into(&mut editor.message);
             return;
         }
@@ -1717,10 +1641,10 @@ fn keyboard(keys: &ButtonInput<KeyCode>, repeats: &[KeyCode], editor: &mut Edito
             }
         } else {
             if x != 0.0 {
-                p.bounds.x = editor.snap(p.bounds.x + x);
+                p.bounds.x = editor.snap_position(p.bounds.x + x, p.bounds.w);
             }
             if y != 0.0 {
-                p.bounds.y = editor.snap(p.bounds.y + y);
+                p.bounds.y = editor.snap_position(p.bounds.y + y, p.bounds.h);
             }
         }
         if angle != 0.0 {
@@ -1766,12 +1690,60 @@ mod tests {
     use crate::ui::art::Anchor;
 
     #[test]
+    fn editor_artwork_and_sizes_inherit_without_copying_metadata_into_the_document()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "glide-editor-inheritance-{}-{nonce}",
+            std::process::id()
+        ));
+        let default = root.join("default");
+        let custom = root.join("custom");
+        std::fs::create_dir_all(default.join("pieces").join("tokens"))?;
+        std::fs::create_dir_all(&custom)?;
+        std::fs::write(
+            default.join("skin.ron"),
+            "Skin(version: 6, component_sizes: [(Focus, (31, 32))])",
+        )?;
+        let source =
+            "Skin(version: 6, plates: [(board: Hand, width: 10, height: 10, anchors: [])])";
+        std::fs::write(custom.join("skin.ron"), source)?;
+        let png: &[u8] = &[
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,
+            255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
+            66, 96, 130,
+        ];
+        std::fs::write(default.join("pieces").join("tokens").join("focus.png"), png)?;
+        let document = Document::open(&custom.join("skin.ron"))?;
+        let (skin, _) = Skin::read(&root, "custom")?.ok_or("custom")?;
+        let (layers, diagnostics) = artwork_layers(&root, "custom", skin);
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        let (art, diagnostics) =
+            SkinArt::from_layers(&root, layers, &mut Assets::<Image>::default());
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert!(art.image(ArtKey::Focus).is_some());
+        assert_eq!(
+            document.skin.component_size(ComponentKind::Focus),
+            (31.0, 32.0)
+        );
+        assert!(!document.dirty());
+        assert!(!document.text()?.contains("Focus"));
+        assert_eq!(std::fs::read_to_string(custom.join("skin.ron"))?, source);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn pointer_edits_use_reference_coordinates_at_any_zoom() -> Result<(), String> {
         let document = Document::open(Path::new(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/board-geometry.ron"
         )))?;
         let mut editor = Editor::new(document, String::new());
+        select(&mut editor, Target::SupplyArea(0))?;
         editor.fine_tuning = true;
         editor.zoom = 2.0;
         editor.pan = Vec2::new(35.0, 70.0);
@@ -1901,10 +1873,12 @@ mod tests {
     }
 
     #[test]
-    fn token_screen_applies_fractional_scales_with_enter_reset_and_keyboard_undo()
-    -> Result<(), String> {
+    fn sizing_screen_applies_shared_dimensions_with_enter_and_keyboard_undo() -> Result<(), String>
+    {
         let mut editor = test_editor()?;
-        editor.token_screen = true;
+        editor.sizing_screen = true;
+        editor.fine_tuning = true;
+        editor.aspect_locked = false;
         editor.zoom = 2.5;
         editor.pan = Vec2::new(30.0, -40.0);
         let plates = editor.document.skin.plates.clone();
@@ -1917,10 +1891,12 @@ mod tests {
             .add_observer(activate);
         let field = app
             .world_mut()
-            .spawn((Field::TokenScale, EditableText::new("1.54545")))
+            .spawn((Field::SizeWidth, EditableText::new("85.25")))
             .id();
-        let apply = app.world_mut().spawn(Action::TokenScale).id();
-        let reset = app.world_mut().spawn(Action::TokenReset).id();
+        app.world_mut()
+            .spawn((Field::SizeHeight, EditableText::new("85.5")));
+        let apply = app.world_mut().spawn(Action::SizeApply).id();
+        let before = app.world().resource::<Editor>().value(Field::SizeWidth);
         app.insert_resource(InputFocus::from_entity(field));
         app.world_mut()
             .resource_mut::<ButtonInput<KeyCode>>()
@@ -1928,7 +1904,8 @@ mod tests {
         app.update();
         {
             let editor = app.world().resource::<Editor>();
-            assert_eq!(editor.value(Field::TokenScale), Some(1.54545));
+            assert_eq!(editor.value(Field::SizeWidth), Some(85.25));
+            assert_eq!(editor.value(Field::SizeHeight), Some(85.5));
             assert_eq!(editor.zoom, 2.5);
             assert_eq!(editor.pan, Vec2::new(30.0, -40.0));
             assert_eq!(editor.document.skin.plates, plates);
@@ -1944,8 +1921,8 @@ mod tests {
                 .starts_with("Not applied:")
         );
         assert_eq!(
-            app.world().resource::<Editor>().value(Field::TokenScale),
-            Some(1.54545)
+            app.world().resource::<Editor>().value(Field::SizeWidth),
+            Some(85.25)
         );
         assert_eq!(
             app.world()
@@ -1953,26 +1930,29 @@ mod tests {
                 .ok_or("input")?
                 .value()
                 .to_string(),
-            "1.54545"
-        );
-        app.world_mut().trigger(Activate { entity: reset });
-        assert_eq!(
-            app.world().resource::<Editor>().value(Field::TokenScale),
-            Some(1.0)
+            "85.25"
         );
         let mut keys = ButtonInput::default();
         keys.press(KeyCode::ControlLeft);
         keys.press(KeyCode::KeyZ);
         keyboard(&keys, &[], &mut app.world_mut().resource_mut::<Editor>());
         assert_eq!(
-            app.world().resource::<Editor>().value(Field::TokenScale),
-            Some(1.54545)
+            app.world().resource::<Editor>().value(Field::SizeWidth),
+            before
+        );
+        keys.reset_all();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::KeyY);
+        keyboard(&keys, &[], &mut app.world_mut().resource_mut::<Editor>());
+        assert_eq!(
+            app.world().resource::<Editor>().value(Field::SizeWidth),
+            Some(85.25)
         );
         Ok(())
     }
 
     #[test]
-    fn board_previews_and_token_screen_share_scale_without_changing_base_geometry()
+    fn board_previews_and_sizing_screen_share_dimensions_without_changing_points()
     -> Result<(), String> {
         let mut editor = test_editor()?;
         editor.board = editor
@@ -1986,29 +1966,36 @@ mod tests {
             .document
             .skin
             .plates
-            .get_mut(editor.board)
+            .get(editor.board)
             .ok_or("plate")?;
         let index = plate
             .anchors
             .iter()
             .position(|(a, _)| matches!(a, Anchor::ModuleCell(ModuleTag::Trainee, _)))
-            .ok_or("token")?;
-        plate.anchors.get_mut(index).ok_or("token")?.1 = (10.0, 20.0, 55.0, 55.0);
+            .ok_or("component")?;
         select(&mut editor, Target::Anchor(index))?;
+        let before = editor.properties().ok_or("properties")?.bounds;
+        let plates = editor.document.skin.plates.clone();
         editor
             .document
-            .token_scale(TokenKind::Trainee, 85.0 / 55.0)?;
-        let target = editor.target().ok_or("target")?;
+            .component_size(ComponentKind::Trainee, 85.0, 85.0)?;
         let p = editor.properties().ok_or("properties")?;
-        let drawn = editor.sample_bounds(target, p);
-        assert!((drawn.w - 85.0).abs() < 0.001);
-        assert!((drawn.h - 85.0).abs() < 0.001);
-        assert!((drawn.x + 5.0).abs() < 0.001);
-        assert!((drawn.y - 5.0).abs() < 0.001);
+        let drawn = p.bounds;
+        let plate = editor
+            .document
+            .skin
+            .plates
+            .get(editor.board)
+            .ok_or("plate")?;
+        let physical = editor.document.skin.board_size(Board::Trainee);
+        assert!((drawn.w * physical.0 / plate.width - 85.0).abs() < 0.001);
+        assert!((drawn.h * physical.1 / plate.height - 85.0).abs() < 0.001);
+        assert!((drawn.x + drawn.w / 2.0 - before.x - before.w / 2.0).abs() < 0.001);
+        assert_eq!(editor.document.skin.plates, plates);
         assert_eq!(editor.properties(), Some(p));
-        assert_eq!(editor.value(Field::TokenScale), Some(85.0 / 55.0));
-        editor.token_screen = true;
-        assert_eq!(editor.value(Field::TokenScale), Some(85.0 / 55.0));
+        assert_eq!(editor.value(Field::SizeWidth), Some(85.0));
+        editor.sizing_screen = true;
+        assert_eq!(editor.value(Field::SizeWidth), Some(85.0));
         let mut app = App::new();
         app.insert_resource(editor).add_systems(
             Startup,
@@ -2019,11 +2006,13 @@ mod tests {
         app.update();
         let world = app.world_mut();
         let fields: Vec<_> = world.query::<&Field>().iter(world).copied().collect();
-        assert_eq!(fields, [Field::TokenScale]);
+        assert_eq!(fields, [Field::SizeWidth, Field::SizeHeight]);
         let actions: Vec<_> = world.query::<&Action>().iter(world).copied().collect();
-        assert!(actions.contains(&Action::Token(TokenKind::FuelLeak)));
-        assert!(actions.contains(&Action::TokenReset));
-        assert!(actions.contains(&Action::Tokens));
+        assert!(actions.contains(&Action::SizeApply));
+        assert!(actions.contains(&Action::Sizes));
+        assert!(actions.contains(&Action::Remove));
+        assert!(!actions.contains(&Action::Samples));
+        assert!(!actions.contains(&Action::AllElements));
         Ok(())
     }
 
@@ -2102,9 +2091,14 @@ mod tests {
         let mut editor = test_editor()?;
         editor.samples = false;
         editor.viewport = Vec2::new(800.0, 700.0);
-        for plate in &mut editor.document.skin.plates {
+        let modules = editor.document.skin.plates.clone();
+        for plate in &modules {
             if plate.board != Board::Main {
-                plate.scale = 0.4;
+                editor.document.component_size(
+                    ComponentKind::Board(plate.board),
+                    plate.width * 0.4,
+                    plate.height * 0.4,
+                )?;
             }
         }
         let original = editor.document.skin.clone();
@@ -2154,16 +2148,14 @@ mod tests {
         );
         let moved = editor.properties().ok_or("missing marker")?;
         assert_eq!((moved.bounds.x, moved.bounds.y), (-10.0, -21.0));
-        drag_to(
-            &mut editor,
-            Drag::Resize {
-                start: Vec2::ZERO,
-                properties: moved,
-            },
-            Vec2::new(3.7, 4.2),
+        let resized = moved;
+        editor.document.finish_gesture();
+        let corner = Vec2::new(
+            moved.bounds.x + moved.bounds.w,
+            moved.bounds.y + moved.bounds.h,
         );
-        let resized = editor.properties().ok_or("missing marker")?;
-        assert_eq!((resized.bounds.w, resized.bounds.h), (22.0, 30.0));
+        start_drag(&mut editor, corner);
+        assert!(!matches!(editor.drag, Some(Drag::Resize { .. })));
         editor.document.finish_gesture();
         let handle = Vec2::new(resized.bounds.x - 12.0, resized.bounds.y - 12.0);
         start_drag(&mut editor, handle);
@@ -2433,7 +2425,7 @@ mod tests {
                     (KeyCode::ArrowUp, 0.0, -1.0),
                 ] {
                     let mut editor = test_editor()?;
-                    select(&mut editor, Target::Anchor(2))?;
+                    select(&mut editor, Target::SupplyArea(0))?;
                     let before = editor.properties().ok_or("space")?;
                     let mut keys = ButtonInput::default();
                     keys.press(key);
@@ -2490,14 +2482,14 @@ mod tests {
         keys.press(KeyCode::ArrowRight);
         keyboard(&keys, &[], &mut editor);
         let p = editor.properties().ok_or("marker")?;
-        assert_eq!(p.bounds.x, before.bounds.x + 0.1);
+        assert!((p.bounds.x - before.bounds.x - 0.1).abs() < 0.0001);
         keys.reset_all();
         keys.press(KeyCode::ControlRight);
         keys.press(KeyCode::ShiftRight);
         keys.press(KeyCode::ArrowDown);
         keyboard(&keys, &[], &mut editor);
         let p = editor.properties().ok_or("marker")?;
-        assert_eq!(p.bounds.h, before.bounds.h + 1.0);
+        assert_eq!(p.bounds.h, before.bounds.h);
         assert_eq!(p.bounds.y, before.bounds.y);
         keys.reset_all();
         keys.press(KeyCode::KeyE);
@@ -2539,7 +2531,6 @@ mod tests {
             Field::PivotX,
             Field::PivotY,
             Field::Step,
-            Field::Scale,
         ] {
             let value = app
                 .world()
@@ -2553,13 +2544,10 @@ mod tests {
                     .id(),
             ));
         }
-        for action in [Action::Apply, Action::Scale] {
-            app.world_mut().spawn(action);
-        }
+        app.world_mut().spawn(Action::Apply);
         for (field, text, key) in [
             (Field::X, "-12.25", KeyCode::Enter),
             (Field::Step, "27.5", KeyCode::NumpadEnter),
-            (Field::Scale, "0.5", KeyCode::Enter),
             (Field::Y, "invalid", KeyCode::Enter),
         ] {
             let entity = inputs.iter().find(|(f, _)| *f == field).ok_or("input")?.1;
@@ -2575,7 +2563,7 @@ mod tests {
             app.update();
             assert_eq!(app.world().resource::<InputFocus>().get(), None);
             let editor = app.world().resource::<Editor>();
-            assert_eq!(editor.properties().ok_or("axis")?.bounds.x, -12.25);
+            assert_eq!(editor.value(Field::X), Some(-12.25));
             match field {
                 Field::Step => {
                     assert_eq!(editor.preview_step(), 27.5);
@@ -2591,7 +2579,6 @@ mod tests {
                         27.5
                     );
                 }
-                Field::Scale => assert_eq!(editor.value(Field::Scale), Some(0.5)),
                 Field::Y => {
                     assert!(editor.message.starts_with("Not applied: Y:"));
                     assert_eq!(
@@ -2647,6 +2634,8 @@ mod tests {
             let world = app.world_mut();
             let fields: Vec<_> = world.query::<&Field>().iter(world).copied().collect();
             assert_eq!(fields.contains(&Field::Step), board == Board::Main);
+            assert!(!fields.contains(&Field::Width));
+            assert!(!fields.contains(&Field::Height));
             assert!(
                 world
                     .query::<(&Text, Option<&EditableText>)>()
@@ -2770,19 +2759,23 @@ mod tests {
     }
 
     #[test]
-    fn module_origin_previews_use_relative_game_scales_and_drag_without_resizing()
+    fn module_origin_previews_use_shared_board_sizes_and_drag_without_resizing()
     -> Result<(), String> {
         use crate::ui::art::Board;
         let mut editor = test_editor()?;
         for board in Board::MODULES {
-            editor
+            let module = editor
                 .document
                 .skin
                 .plates
-                .iter_mut()
+                .iter()
                 .find(|p| p.board == board)
-                .ok_or("module")?
-                .scale = 0.4;
+                .ok_or("module")?;
+            editor.document.component_size(
+                ComponentKind::Board(board),
+                module.width * 0.4,
+                module.height * 0.4,
+            )?;
             select(&mut editor, Target::Origin(board))?;
             let module = editor
                 .document
@@ -2792,8 +2785,8 @@ mod tests {
                 .find(|p| p.board == board)
                 .ok_or("module")?;
             let before = editor.properties().ok_or("origin")?;
-            assert!((before.bounds.w - module.width / 2.0).abs() < 0.0001);
-            assert!((before.bounds.h - module.height / 2.0).abs() < 0.0001);
+            assert!((before.bounds.w - module.width * 0.4).abs() < 0.0001);
+            assert!((before.bounds.h - module.height * 0.4).abs() < 0.0001);
             editor.zoom = 2.0;
             editor.pan = Vec2::new(30.0, 40.0);
             let corner = Vec2::new(
@@ -2832,10 +2825,13 @@ mod tests {
     }
 
     #[test]
-    fn origin_inspector_only_edits_xy_and_apply_persists_without_changing_scale()
-    -> Result<(), String> {
+    fn origin_inspector_only_edits_xy_without_changing_shared_size() -> Result<(), String> {
         use crate::ui::art::Board;
         let mut editor = test_editor()?;
+        let size = editor
+            .document
+            .skin
+            .component_size(ComponentKind::Board(Board::Fuel));
         select(&mut editor, Target::Origin(Board::Fuel))?;
         assert!(!editor.document.dirty());
         let mut app = App::new();
@@ -2864,29 +2860,13 @@ mod tests {
             .0;
         world.trigger(Activate { entity: apply });
         let editor = world.resource::<Editor>();
+        assert_eq!(editor.value(Field::X), Some(-200.0));
         assert_eq!(
             editor
                 .document
                 .skin
-                .plates
-                .first()
-                .ok_or("Main")?
-                .layout()
-                .get(Anchor::ModuleOrigin(Board::Fuel))
-                .ok_or("origin")?
-                .x,
-            -160.0
-        );
-        assert_eq!(
-            editor
-                .document
-                .skin
-                .plates
-                .iter()
-                .find(|p| p.board == Board::Fuel)
-                .ok_or("Fuel")?
-                .scale,
-            0.8
+                .component_size(ComponentKind::Board(Board::Fuel)),
+            size
         );
         Ok(())
     }

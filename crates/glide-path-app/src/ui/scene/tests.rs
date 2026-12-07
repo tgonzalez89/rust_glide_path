@@ -144,13 +144,40 @@ fn reference_geometry_preserves_original_board_positions() -> Result<(), String>
         }
         for (old, new) in pairs {
             for (anchor, expected) in old.anchors() {
+                if matches!(anchor, Anchor::FocusToken(_) | Anchor::RetryToken(_)) {
+                    continue;
+                }
                 let actual = new.get(*anchor).ok_or_else(|| format!("{id} {anchor:?}"))?;
-                for (a, b) in [
-                    (actual.x, expected.x),
-                    (actual.y, expected.y),
-                    (actual.w, expected.w),
-                    (actual.h, expected.h),
-                ] {
+                let area = matches!(
+                    anchor,
+                    Anchor::Board
+                        | Anchor::ApproachWindow
+                        | Anchor::DescentWindow
+                        | Anchor::SlotLight(_)
+                );
+                let origin = matches!(anchor, Anchor::IcyOrigin | Anchor::ModuleOrigin(_));
+                let pairs = if area {
+                    vec![
+                        (actual.x, expected.x * 1.25),
+                        (actual.y, expected.y * 1.25),
+                        (actual.w, expected.w * 1.25),
+                        (actual.h, expected.h * 1.25),
+                    ]
+                } else if origin {
+                    vec![(actual.x, expected.x * 1.25), (actual.y, expected.y * 1.25)]
+                } else {
+                    vec![
+                        (
+                            actual.x + actual.w / 2.0,
+                            (expected.x + expected.w / 2.0) * 1.25,
+                        ),
+                        (
+                            actual.y + actual.h / 2.0,
+                            (expected.y + expected.h / 2.0) * 1.25,
+                        ),
+                    ]
+                };
+                for (a, b) in pairs {
                     assert!(
                         (a - b).abs() < 0.001,
                         "{id} {anchor:?}: {actual:?} != {expected:?}"
@@ -166,18 +193,14 @@ fn reference_geometry_preserves_original_board_positions() -> Result<(), String>
 fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String> {
     let text = include_str!("../../../tests/fixtures/board-geometry.ron")
         .replace(
-            "board: Main, width: 607, height: 850, scale: 0.8",
-            "board: Main, width: 800, height: 950, scale: 1",
+            "board: Main, width: 607, height: 850",
+            "board: Main, width: 800, height: 950",
         )
         .replace(
-            "(Slot((station: Attitude, index: 0)), (112, 126, 60, 60))",
-            "(Slot((station: Attitude, index: 0)), (220, 150, 70, 50))",
+            "(Slot((station: Attitude, index: 0)), Point((142, 156)))",
+            "(Slot((station: Attitude, index: 0)), Point((255, 175)))",
         )
-        .replace("(Axis, (127, 127))", "(Axis, (100, 110))")
-        .replace(
-            "board: Fuel, width: 118, height: 637, scale: 0.8",
-            "board: Fuel, width: 118, height: 637, scale: 1",
-        );
+        .replace("(Axis, (0.5, 0.5))", "(Axis, (0.4, 0.6))");
     let mut skin = Skin::parse(&text)?;
     let fixture = fixture_skin()?;
     skin.art = fixture.art;
@@ -189,9 +212,9 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
     assert_eq!(main.height, 950.0);
     assert_eq!(
         main.get(Anchor::Slot(slot)),
-        Some(crate::ui::layout::Rect::new(220.0, 150.0, 70.0, 50.0))
+        Some(crate::ui::layout::Rect::new(254.5, 174.5, 1.0, 1.0))
     );
-    assert_eq!(main.pivot(Anchor::Axis), Some((100.0, 110.0)));
+    assert_eq!(main.pivot(Anchor::Axis), Some((0.4, 0.6)));
     assert_eq!(
         layout.module_board(Board::Fuel, &view).ok_or("fuel")?.width,
         118.0
@@ -249,7 +272,7 @@ fn configured_marker_angles_and_supply_positions_follow_live_state() -> Result<(
         )
         .replacen(
             "size: 36, columns: 6, fill: 0.9",
-            "size: 36, columns: 6, fill: 0.9, positions: [(40, 730, 30, 30), (80, 780, 30, 30)]",
+            "size: 36, columns: 6, fill: 0.9, positions: [(55, 745), (95, 795)]",
             1,
         );
     let mut skin = Skin::parse(&text)?;
@@ -270,11 +293,75 @@ fn configured_marker_angles_and_supply_positions_follow_live_state() -> Result<(
     assert_eq!(element(main, Anchor::LowMarker)?.turn, 10.0);
     assert_eq!(
         main.layout.get(Anchor::FocusToken(1)),
-        Some(crate::ui::layout::Rect::new(64.0, 624.0, 24.0, 24.0))
+        Some(crate::ui::layout::Rect::new(94.5, 794.5, 1.0, 1.0))
     );
     assert!(
         Skin::parse(&text.replace("[0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100]", "[0]")).is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn authored_die_and_supply_angles_reach_scene_geometry() -> Result<(), String> {
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron")
+        .replacen(
+            "supplies: [",
+            "rotations: [(Anchor(Slot((station: Attitude, index: 0))), 35), (Supply(Focus, 0), 70)], supplies: [",
+            1,
+        )
+        .replacen(
+            "size: 36, columns: 6, fill: 0.9",
+            "size: 36, columns: 6, fill: 0.9, positions: [(55, 745)]",
+            1,
+        );
+    let mut skin = Skin::parse(&text)?;
+    skin.art = fixture_skin()?.art;
+    let mut view = placing("S00")?.view(CPT);
+    view.focus_tokens = 1;
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    let main = scene.main.as_ref().ok_or("main")?;
+    let slot = Anchor::Slot(SlotId::new(StationKind::Attitude, 0));
+    assert_eq!(element(main, slot)?.turn, 35.0);
+    assert_eq!(element(main, Anchor::FocusToken(0))?.turn, 70.0);
+    Ok(())
+}
+
+#[test]
+fn authored_fault_and_fault_slot_angles_follow_active_faults() -> Result<(), String> {
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron").replace(
+        "fault_slots: [",
+        "rotations: [(FaultSlot(0), 55), (Anchor(ModuleCell(SystemFaults, 0)), 30)], fault_slots: [",
+    );
+    let mut skin = Skin::parse(&text)?;
+    skin.art = fixture_skin()?.art;
+    let mut view = placing(&scenario_with(ModuleTag::SystemFaults)?)?.view(CPT);
+    let fault = glide_path_rules::FaultId::F3;
+    let faults = view.modules.faults.as_mut().ok_or("faults")?;
+    faults.hidden.retain(|entry| *entry != fault);
+    faults.active.push(fault);
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    let board = scene.module_board(Board::Faults).ok_or("fault board")?;
+    assert_eq!(
+        element(board, Anchor::ModuleCell(ModuleTag::SystemFaults, 0))?.turn,
+        30.0
+    );
+    assert_eq!(board.layout.turn(Anchor::Slot(fault.slot())), 55.0);
     Ok(())
 }
 
@@ -293,11 +380,12 @@ fn unexpected_main_slot_keeps_the_generated_panel() -> Result<(), String> {
 
 #[test]
 fn oversized_icy_board_keeps_its_controls_and_expands_the_cockpit() -> Result<(), String> {
-    let text = include_str!("../../../tests/fixtures/board-geometry.ron").replace(
-        "board: Icy, width: 402, height: 233, scale: 0.8",
-        "board: Icy, width: 402, height: 233, scale: 2",
-    );
-    let mut skin = Skin::parse(&text)?;
+    let text = include_str!("../../../tests/fixtures/board-geometry.ron");
+    let mut skin = Skin::parse(text)?;
+    skin.component_sizes.push((
+        crate::ui::skin::ComponentKind::Board(Board::Icy),
+        (804.0, 466.0),
+    ));
     skin.art = fixture_skin()?.art;
     let view = placing(&scenario_with(ModuleTag::IcyRunway)?)?.view(CPT);
     let options = view.options(&[]);
@@ -476,7 +564,7 @@ fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(),
     for anchor in [Anchor::ScenarioArtwork, Anchor::ApproachArtwork] {
         let before_y = before.route.layout.get(anchor).ok_or("anchor")?.y + before_top;
         let after_y = after.route.layout.get(anchor).ok_or("anchor")?.y + after_top;
-        assert!((after_y - before_y - 76.0).abs() < 0.01);
+        assert!((after_y - before_y - 96.0).abs() < 0.01);
     }
     let header = before
         .route
@@ -612,7 +700,6 @@ fn check_track_alignment(
             let (left, top) = scene.track_position(board).ok_or("position")?;
             assert!((left + cell.x - window.x).abs() < 0.01);
             assert!((top + cell.y - scene.preview_height() - window.y).abs() < 0.01);
-            assert!((cell.w - window.w).abs() < 0.01 && (cell.h - window.h).abs() < 0.01);
         }
         let header = scene
             .route
@@ -815,10 +902,7 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
     let initial = main_scene(&view, &[])?;
     let main = initial.main.as_ref().ok_or("no main board")?;
     for window in [Anchor::ApproachWindow, Anchor::DescentWindow] {
-        assert_eq!(
-            main.layout.get(window),
-            initial.track_frame.layout.get(window)
-        );
+        assert!(main.layout.get(window).is_some());
     }
     assert_eq!(initial.panel.elements.len(), 1);
     for slot in &view.panel.slots {
@@ -1047,16 +1131,14 @@ fn placed_trainee_tokens_are_not_drawn_as_dice() -> Result<(), String> {
 }
 
 #[test]
-fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice()
+fn shared_trainee_size_matches_reserves_and_placed_tokens_without_changing_dice()
 -> Result<(), String> {
-    use crate::ui::skin::TokenKind;
+    use crate::ui::skin::ComponentKind;
     let mut skin = fixture_skin()?;
-    skin.token_scales.push((TokenKind::Trainee, 85.0 / 55.0));
+    skin.component_sizes
+        .push((ComponentKind::Trainee, (85.0, 85.0)));
     let slot = SlotId::new(StationKind::Attitude, 0);
     for plate in &mut skin.plates {
-        if plate.board == Board::Trainee {
-            plate.scale = 0.4;
-        }
         for (anchor, bounds) in &mut plate.anchors {
             if *anchor == Anchor::Slot(slot)
                 || matches!(anchor, Anchor::ModuleCell(ModuleTag::Trainee, _))
@@ -1084,8 +1166,8 @@ fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice
         &SkinLayout(&skin),
     );
     for (board, expected_size) in [
-        (scene.main.as_ref().ok_or("Main")?, 68.0),
-        (scene.module_board(Board::Trainee).ok_or("Trainee")?, 34.0),
+        (scene.main.as_ref().ok_or("Main")?, 85.0),
+        (scene.module_board(Board::Trainee).ok_or("Trainee")?, 85.0),
     ] {
         let tokens: Vec<_> = board
             .elements
@@ -1102,8 +1184,8 @@ fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice
             let drawn = board.rect(token).ok_or("token")?;
             assert!((drawn.w - expected_size).abs() < 0.001);
             assert!((drawn.h - expected_size).abs() < 0.001);
-            assert!((drawn.x + drawn.w / 2.0 - base.w / 2.0).abs() < 0.001);
-            assert!((drawn.y + drawn.h / 2.0 - base.h / 2.0).abs() < 0.001);
+            assert!((drawn.x + drawn.w / 2.0 - base.x - base.w / 2.0).abs() < 0.001);
+            assert!((drawn.y + drawn.h / 2.0 - base.y - base.h / 2.0).abs() < 0.001);
             assert!(board.bounds().x <= drawn.x);
             assert!(board.bounds().y <= drawn.y);
         }
@@ -1115,7 +1197,7 @@ fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice
         .filter(|e| matches!(e.art, ArtKey::Die(..)))
     {
         assert_eq!(die.scale, 1.0);
-        assert_eq!(scene.hand.rect(die), scene.hand.layout.get(die.at));
+        assert_eq!(scene.hand.rect(die).map(|r| (r.w, r.h)), Some((60.0, 60.0)));
     }
     assert!(scene.frame_bounds().x < 0.0);
     Ok(())
@@ -1124,9 +1206,12 @@ fn global_trainee_scale_matches_reserves_and_placed_tokens_without_changing_dice
 #[test]
 fn fuel_leak_tokens_enlarge_and_markers_shrink_around_their_unchanged_spaces() -> Result<(), String>
 {
-    use crate::ui::skin::TokenKind;
+    use crate::ui::skin::ComponentKind;
     let mut skin = fixture_skin()?;
-    skin.token_scales = vec![(TokenKind::FuelLeak, 1.5), (TokenKind::Fuel, 0.5)];
+    skin.component_sizes = vec![
+        (ComponentKind::FuelLeak, (84.0, 84.0)),
+        (ComponentKind::Fuel, (20.0, 30.0)),
+    ];
     let mut view = engine(&scenario_with(ModuleTag::FuelLeak)?)?.view(CPT);
     view.modules.fuel.as_mut().ok_or("fuel")?.level = 0;
     let scene = build(
@@ -1139,7 +1224,10 @@ fn fuel_leak_tokens_enlarge_and_markers_shrink_around_their_unchanged_spaces() -
         &SkinLayout(&skin),
     );
     let board = scene.module_board(Board::Fuel).ok_or("Fuel")?;
-    for (art, factor) in [(ArtKey::FuelLeakMarker, 1.5), (ArtKey::FuelMarker, 0.5)] {
+    for (art, size) in [
+        (ArtKey::FuelLeakMarker, (84.0, 84.0)),
+        (ArtKey::FuelMarker, (20.0, 30.0)),
+    ] {
         let token = board
             .elements
             .iter()
@@ -1147,7 +1235,7 @@ fn fuel_leak_tokens_enlarge_and_markers_shrink_around_their_unchanged_spaces() -
             .ok_or("token")?;
         let base = board.layout.get(token.at).ok_or("base")?;
         let drawn = board.rect(token).ok_or("drawn")?;
-        assert_eq!((drawn.w, drawn.h), (base.w * factor, base.h * factor));
+        assert_eq!((drawn.w, drawn.h), size);
         assert!((drawn.x + drawn.w / 2.0 - base.x - base.w / 2.0).abs() < 0.001);
         assert!((drawn.y + drawn.h / 2.0 - base.y - base.h / 2.0).abs() < 0.001);
     }
@@ -1504,11 +1592,17 @@ fn module_origins_position_scaled_active_boards_without_moving_their_local_contr
                 board.origin().ok_or("origin")?,
                 (-1000.0, -2000.0, 1.0, 1.0),
             ));
-        skin.plates
-            .iter_mut()
+        let plate = skin
+            .plates
+            .iter()
             .find(|p| p.board == board)
-            .ok_or("module")?
-            .scale = 0.4;
+            .ok_or("module")?;
+        skin.component_sizes
+            .retain(|(kind, _)| *kind != crate::ui::skin::ComponentKind::Board(board));
+        skin.component_sizes.push((
+            crate::ui::skin::ComponentKind::Board(board),
+            (plate.width * 0.4, plate.height * 0.4),
+        ));
         let view = placing(&scenario_with(tag)?)?.view(CPT);
         let scene = build(
             Input {
@@ -1520,7 +1614,7 @@ fn module_origins_position_scaled_active_boards_without_moving_their_local_contr
             &SkinLayout(&skin),
         );
         let origin = scene.module_origin(board).ok_or("position")?;
-        assert_eq!((origin.x, origin.y), (-800.0, -1600.0));
+        assert_eq!((origin.x, origin.y), (-1000.0, -2000.0));
         let module = scene.module_board(board).ok_or("active module")?;
         let plate = skin
             .plates
@@ -1529,7 +1623,9 @@ fn module_origins_position_scaled_active_boards_without_moving_their_local_contr
             .ok_or("plate")?;
         assert_eq!(module.layout.width, plate.width * 0.4);
         for (anchor, rect) in plate.layout().anchors() {
-            assert_eq!(module.layout.get(*anchor), Some(*rect));
+            let actual = module.layout.get(*anchor).ok_or("anchor")?;
+            assert!((actual.x - rect.x * 0.4).abs() < 0.001);
+            assert!((actual.y - rect.y * 0.4).abs() < 0.001);
         }
         let bounds = scene.frame_bounds();
         assert!(bounds.x <= origin.x && bounds.y <= origin.y + scene.preview_height());
