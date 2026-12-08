@@ -2,6 +2,11 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Number of physical Focus tokens available.
+pub const FOCUS_TOKEN_LIMIT: u8 = 3;
+/// Number of physical Retry tokens available, shared by the crew, supply and altitude track.
+pub const RETRY_TOKEN_LIMIT: u8 = 3;
+
 /// Balance values of a game.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -59,10 +64,13 @@ impl Tuning {
             ),
             ((0..=6).contains(&self.max_tilt), "max tilt must be 0 to 6"),
             (
-                self.retry_tokens <= 3,
+                self.retry_tokens <= RETRY_TOKEN_LIMIT,
                 "there can be at most 3 Retry tokens",
             ),
-            (self.focus_capacity <= 6, "Focus capacity must be at most 6"),
+            (
+                self.focus_capacity <= FOCUS_TOKEN_LIMIT,
+                "there can be at most 3 Focus tokens",
+            ),
             (self.fuel > 0, "fuel must start above 0"),
             (self.fuel_penalty >= 0, "the fuel penalty can't be negative"),
             (
@@ -98,8 +106,8 @@ impl Default for Tuning {
             start_high: 8,
             max_tilt: 2,
             traffic_tokens: 12,
-            retry_tokens: 3,
-            focus_capacity: 3,
+            retry_tokens: RETRY_TOKEN_LIMIT,
+            focus_capacity: FOCUS_TOKEN_LIMIT,
             fuel: 20,
             fuel_penalty: 6,
             wind_values: vec![

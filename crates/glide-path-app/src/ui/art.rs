@@ -149,6 +149,8 @@ pub(crate) enum ArtKey {
     Light(bool),
     /// A lamp on the combined board.
     MainLight(bool),
+    /// Opaque mask over a printed ordinary-brake indicator when Ice Brakes replaces it.
+    BrakeCover,
     /// The movable switch beside a control-panel light.
     Switch,
     /// A weather badge on a descent step.
@@ -247,6 +249,8 @@ pub(crate) enum Anchor {
     Slot(SlotId),
     /// A slot's light.
     SlotLight(SlotId),
+    /// Authored mask over ordinary brake indicator `n`, used only with Ice Brakes.
+    BrakeCover(u8),
     /// The switch in its off or on position.
     SlotSwitch(SlotId, bool),
     /// Die number `n` in the hand.
@@ -354,6 +358,7 @@ impl ArtKey {
             Self::Light(true),
             Self::MainLight(false),
             Self::MainLight(true),
+            Self::BrakeCover,
             Self::Switch,
             Self::Weather(Weather::Turbulence),
             Self::Weather(Weather::LowVisibility),

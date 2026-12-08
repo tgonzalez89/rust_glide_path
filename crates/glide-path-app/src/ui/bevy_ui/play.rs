@@ -33,6 +33,10 @@ const SIDE_WIDTH: f32 = 480.0;
 /// Width of a choice button (two per row).
 const CHOICE_WIDTH: f32 = 236.0;
 
+fn side_width(scene: &Scene) -> f32 {
+    SIDE_WIDTH.max(scene.modules.bounds().w)
+}
+
 /// One line describing the game's state, with the round's clock when it runs.
 pub(super) fn status_line(playing: &Playing) -> String {
     if let Some(result) = &playing.result {
@@ -156,7 +160,7 @@ fn spawn_side(
 ) {
     parent
         .spawn(Node {
-            width: px(SIDE_WIDTH),
+            width: px(scene.map_or(SIDE_WIDTH, side_width)),
             flex_shrink: 0.0,
             flex_direction: FlexDirection::Column,
             align_items: AlignItems::Center,
@@ -222,7 +226,7 @@ pub(super) fn scene_design_size(scene: &Scene) -> Vec2 {
         + centre_width
         + right_width
         + auxiliary_width
-        + SIDE_WIDTH
+        + side_width(scene)
         + 100.0;
     let mut height = centre_height
         .max(preview + fuel.map_or(0.0, |b| b.bounds().h))
@@ -458,7 +462,11 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                                 ..default()
                             })
                             .with_children(|tracks| {
-                                spawn_tracks(tracks, scene, paint, track_height);
+                                tracks.spawn(super::artwork::track_layer()).with_children(
+                                    |behind| {
+                                        spawn_tracks(behind, scene, paint, track_height);
+                                    },
+                                );
                                 spawn_track_frame(tracks, scene, paint);
                             });
                         if let Some(trainee) = scene.unplaced_module(Board::Trainee) {

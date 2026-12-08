@@ -13,7 +13,7 @@ use std::process::ExitCode;
 use clap::{Parser, ValueEnum};
 
 /// Version of the external skin contract, independent of the application version.
-pub(crate) const SKIN_VERSION: u32 = 6;
+pub(crate) const SKIN_VERSION: u32 = 10;
 
 /// Command-line options.
 #[derive(Debug, Parser)]

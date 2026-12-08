@@ -564,9 +564,13 @@ pub(super) fn main(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> Boar
                 .look(Look::Disabled)
                 .hint("Ordinary brakes are replaced by Icy Brakes."),
             );
+            let (cover, at) = if board.layout.artwork.is_some() {
+                (ArtKey::BrakeCover, Anchor::BrakeCover(slot.id.index))
+            } else {
+                (ArtKey::MainLight(false), Anchor::SlotLight(slot.id))
+            };
             board.elements.push(
-                Element::new(ArtKey::MainLight(false), "", Anchor::SlotLight(slot.id))
-                    .hint("Ordinary brakes are replaced by Icy Brakes."),
+                Element::new(cover, "", at).hint("Ordinary brakes are replaced by Icy Brakes."),
             );
             board.elements.push(
                 Element::new(ArtKey::Switch, "", Anchor::SlotSwitch(slot.id, false))

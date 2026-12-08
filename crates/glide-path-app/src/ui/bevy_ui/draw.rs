@@ -12,7 +12,7 @@ use glide_path_rules::{AbilityId, ModuleTag, Seat, Tier, Weather};
 
 use super::state::{Hint, UiAction};
 use super::widgets::HoverColors;
-use super::{ACCENT, DIM_TEXT, TEXT_COLOR};
+use super::{ACCENT, DIM_TEXT, TEXT_COLOR, artwork};
 use crate::ui::art::{ArtKey, Board, Zone};
 use crate::ui::layout::{TRACK_DESCENT_X, TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH, TRACK_ROUTE_X};
 use crate::ui::motion::{Changes, Motion};
@@ -44,12 +44,7 @@ fn resolve_id(
         return Ok((art.key, None, None));
     };
     let (kind, id) = skin.ids.get(index).ok_or("invalid artwork identity")?;
-    let mut geometry = skin.image_geometry(*kind, id, image.width(), image.height())?;
-    if let Some(track) = &mut geometry
-        && *kind == crate::ui::asset_paths::IdKind::Altitude
-    {
-        track.bind_profile()?;
-    }
+    let geometry = skin.image_geometry(*kind, id, image.width(), image.height())?;
     let header = if *kind == crate::ui::asset_paths::IdKind::Scenario {
         let width = f32::from(u16::try_from(image.width()).map_err(|_| "header is too wide")?);
         let height = f32::from(u16::try_from(image.height()).map_err(|_| "header is too tall")?);
@@ -75,22 +70,21 @@ fn resolve_id(
     Ok((kind.key(index), geometry, header))
 }
 
-fn remember_raw_track(art: &ArtDef, skin: &Skin, combined: &mut Skin, image: &Image, key: ArtKey) {
+fn remember_raw_track(
+    _art: &ArtDef,
+    _skin: &Skin,
+    combined: &mut Skin,
+    image: &Image,
+    key: ArtKey,
+) {
     if matches!(key, ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_))
         && let (Ok(width), Ok(height)) =
             (u16::try_from(image.width()), u16::try_from(image.height()))
     {
         let width = f32::from(width);
-        let pitch = skin.track_reference(art.key).map_or_else(
-            || {
-                crate::ui::skin::ComponentKind::of(art.key)
-                    .map_or(1.0, |kind| skin.component_size(kind).1)
-            },
-            |(reference_width, reference_pitch)| reference_pitch * width / reference_width,
-        );
         combined
             .raw_track_sizes
-            .push((key, (width, f32::from(height), pitch)));
+            .push((key, (width, f32::from(height))));
     }
 }
 
@@ -102,6 +96,53 @@ fn raw_track_key(art: &ArtDef, skin: &Skin, combined: &mut Skin) -> Option<ArtKe
     let index = combined.ids.len();
     combined.ids.push((*kind, id.clone()));
     Some(kind.key(index))
+}
+
+fn recalibrate_inherited_tracks(
+    skin: &Skin,
+    combined: &mut Skin,
+    images: &mut Vec<(ArtKey, Handle<Image>)>,
+    name: &str,
+    diagnostics: &mut Vec<String>,
+) {
+    use crate::ui::skin::track::Kind;
+    for (key, (width, height)) in combined.raw_track_sizes.clone() {
+        let (kind, index) = match key {
+            ArtKey::ApproachTrack(index) => (Kind::Approach, index),
+            ArtKey::AltitudeTrack(index) => (Kind::Altitude, index),
+            _ => continue,
+        };
+        let Some((id_kind, id)) = combined.ids.get(index).cloned() else {
+            continue;
+        };
+        if skin.id_key(id_kind, &id).is_some() {
+            continue;
+        }
+        if !skin.track_layouts.iter().any(|def| def.kind() == kind) {
+            continue;
+        }
+        match skin.track_definition(kind, &id).and_then(|def| def.image_size(width, height)?.with_profile(&id)) {
+            Ok(geometry) => {
+                let Some(mut art) = combined.art(key).cloned() else {
+                    diagnostics.push(format!("{name}: missing inherited {kind:?} artwork for {id}"));
+                    continue;
+                };
+                let Some((_, handle)) = images.iter().find(|(candidate, _)| *candidate == key).cloned() else {
+                    diagnostics.push(format!("{name}: missing inherited {kind:?} image for {id}"));
+                    continue;
+                };
+                let new_key = id_kind.key(combined.ids.len());
+                combined.ids.push((id_kind, id));
+                art.key = new_key;
+                combined.art.push(art);
+                images.push((new_key, handle));
+                combined.raw_track_sizes.push((new_key, (width, height)));
+                combined.track_images.push((new_key, geometry));
+                combined.track_sources.push((new_key, name.to_owned()));
+            }
+            Err(error) => diagnostics.push(format!("{name}: calibration for inherited {kind:?} {id}: {error}; retaining lower-layer calibration")),
+        }
+    }
 }
 
 impl SkinArt {
@@ -120,104 +161,126 @@ impl SkinArt {
         layers: Vec<(&str, Skin)>,
         assets: &mut Assets<Image>,
     ) -> (Self, Vec<String>) {
+        let mut art = Self {
+            skin: Skin::default(),
+            images: Vec::new(),
+        };
+        let mut diagnostics = Vec::new();
+        for (name, skin) in layers {
+            for (kind, width) in &skin.track_widths {
+                art.skin
+                    .track_widths
+                    .retain(|(candidate, _)| candidate != kind);
+                art.skin.track_widths.push((*kind, *width));
+            }
+            for (kind, size) in &skin.component_sizes {
+                art.skin
+                    .component_sizes
+                    .retain(|(candidate, _)| candidate != kind);
+                art.skin.component_sizes.push((*kind, *size));
+            }
+            recalibrate_inherited_tracks(
+                &skin,
+                &mut art.skin,
+                &mut art.images,
+                name,
+                &mut diagnostics,
+            );
+            for entry in &skin.art {
+                art.add_image(root, name, &skin, entry, assets, &mut diagnostics);
+            }
+        }
+        (art, diagnostics)
+    }
+
+    fn add_image(
+        &mut self,
+        root: &std::path::Path,
+        name: &str,
+        source_skin: &Skin,
+        entry: &ArtDef,
+        assets: &mut Assets<Image>,
+        diagnostics: &mut Vec<String>,
+    ) {
         use bevy::asset::RenderAssetUsages;
         use bevy::image::{CompressedImageFormats, ImageSampler, ImageType};
 
-        let mut combined = Skin::default();
-        let mut images = Vec::new();
-        let mut diagnostics = Vec::new();
-        for (name, skin) in layers {
-            for (kind, size) in &skin.component_sizes {
-                combined
-                    .component_sizes
-                    .retain(|(candidate, _)| candidate != kind);
-                combined.component_sizes.push((*kind, *size));
+        let path = root.join(name).join(&entry.file);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            Err(error) => {
+                diagnostics.push(format!("{name}: cannot read {}: {error}", path.display()));
+                return;
             }
-            for art in &skin.art {
-                let path = root.join(name).join(&art.file);
-                let bytes = match std::fs::read(&path) {
-                    Ok(bytes) => bytes,
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => {
-                        diagnostics
-                            .push(format!("{name}: cannot read {}: {error}", path.display()));
-                        continue;
-                    }
+        };
+        let image = match Image::from_buffer(
+            &bytes,
+            ImageType::Extension("png"),
+            CompressedImageFormats::NONE,
+            true,
+            ImageSampler::Default,
+            RenderAssetUsages::default(),
+        ) {
+            Ok(image) => image,
+            Err(error) => {
+                diagnostics.push(format!("{name}: cannot decode {}: {error}", path.display()));
+                return;
+            }
+        };
+        let mut resolved = entry.clone();
+        let (key, geometry, header) = match resolve_id(entry, source_skin, &mut self.skin, &image) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                diagnostics.push(format!("{name}: {}: {error}", path.display()));
+                let Some(key) = raw_track_key(entry, source_skin, &mut self.skin) else {
+                    return;
                 };
-                let image = match Image::from_buffer(
-                    &bytes,
-                    ImageType::Extension("png"),
-                    CompressedImageFormats::NONE,
-                    true,
-                    ImageSampler::Default,
-                    RenderAssetUsages::default(),
-                ) {
-                    Ok(image) => image,
-                    Err(error) => {
-                        diagnostics
-                            .push(format!("{name}: cannot decode {}: {error}", path.display()));
-                        continue;
-                    }
-                };
-                let mut resolved = art.clone();
-                let (key, geometry, header) = match resolve_id(art, &skin, &mut combined, &image) {
-                    Ok(resolved) => resolved,
-                    Err(error) => {
-                        diagnostics.push(format!("{name}: {}: {error}", path.display()));
-                        let Some(key) = raw_track_key(art, &skin, &mut combined) else {
-                            continue;
-                        };
-                        (key, None, None)
-                    }
-                };
-                resolved.key = key;
-                remember_raw_track(art, &skin, &mut combined, &image, key);
-                combined
-                    .track_images
-                    .retain(|(candidate, _)| *candidate != key);
-                combined.headers.retain(|(candidate, _)| *candidate != key);
-                if let Some(geometry) = geometry {
-                    combined.track_images.push((key, geometry));
+                (key, None, None)
+            }
+        };
+        resolved.key = key;
+        remember_raw_track(entry, source_skin, &mut self.skin, &image, key);
+        self.skin
+            .track_images
+            .retain(|(candidate, _)| *candidate != key);
+        self.skin.headers.retain(|(candidate, _)| *candidate != key);
+        if let Some(geometry) = geometry {
+            self.skin.track_images.push((key, geometry));
+        }
+        if let Some(header) = header {
+            self.skin.headers.push((key, header));
+        }
+        self.skin.art.retain(|art| art.key != resolved.key);
+        self.images
+            .retain(|(image_key, _)| *image_key != resolved.key);
+        let handle = assets.add(image);
+        self.images.push((resolved.key, handle.clone()));
+        if let ArtKey::Plate(board) = resolved.key {
+            self.skin.plates.retain(|plate| plate.board != board);
+            if let Some(plate) = source_skin.plates.iter().find(|plate| plate.board == board) {
+                if crate::ui::skin::is_illustrated_board(board) {
+                    let key = ArtKey::BoardArtwork(self.skin.board_candidates.len());
+                    let mut candidate = resolved.clone();
+                    candidate.key = key;
+                    self.skin
+                        .board_candidates
+                        .push((name.to_owned(), key, plate.clone()));
+                    self.skin.art.push(candidate);
+                    self.images.push((key, handle.clone()));
                 }
-                if let Some(header) = header {
-                    combined.headers.push((key, header));
-                }
-                combined.art.retain(|entry| entry.key != resolved.key);
-                images.retain(|(key, _)| *key != resolved.key);
-                let handle = assets.add(image);
-                images.push((resolved.key, handle.clone()));
-                if let ArtKey::Plate(board) = resolved.key {
-                    combined.plates.retain(|plate| plate.board != board);
-                    if let Some(plate) = skin.plates.iter().find(|plate| plate.board == board) {
-                        if crate::ui::skin::is_illustrated_board(board) {
-                            let key = ArtKey::BoardArtwork(combined.board_candidates.len());
-                            let mut candidate = resolved.clone();
-                            candidate.key = key;
-                            combined
-                                .board_candidates
-                                .push((name.to_owned(), key, plate.clone()));
-                            combined.art.push(candidate);
-                            images.push((key, handle.clone()));
-                        }
-                        combined.plates.push(plate.clone());
-                    }
-                }
-                if matches!(
-                    resolved.key,
-                    ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_)
-                ) {
-                    combined.track_sources.push((resolved.key, name.to_owned()));
-                }
-                combined.art.push(resolved);
+                self.skin.plates.push(plate.clone());
             }
         }
-        (
-            Self {
-                skin: combined,
-                images,
-            },
-            diagnostics,
-        )
+        if matches!(
+            resolved.key,
+            ArtKey::ApproachTrack(_) | ArtKey::AltitudeTrack(_)
+        ) {
+            self.skin
+                .track_sources
+                .push((resolved.key, name.to_owned()));
+        }
+        self.skin.art.push(resolved);
     }
 
     /// The image for `key`, and whether the element's text shows on it.
@@ -330,6 +393,34 @@ impl Style {
             place: Place::TopLeft,
         }
     }
+
+    fn content(self) -> Node {
+        let (justify_content, align_items, padding) = match self.place {
+            Place::Centre => (JustifyContent::Center, AlignItems::Center, px(0)),
+            Place::TopLeft => (JustifyContent::FlexStart, AlignItems::FlexStart, px(4)),
+            Place::TopCentre => (JustifyContent::Center, AlignItems::FlexStart, px(10)),
+            Place::Left => (JustifyContent::FlexStart, AlignItems::Center, px(0)),
+        };
+        Node {
+            justify_content,
+            align_items,
+            padding: UiRect::all(padding),
+            ..default()
+        }
+    }
+
+    fn node(self, rect: crate::ui::layout::Rect, border_width: f32) -> Node {
+        Node {
+            position_type: PositionType::Absolute,
+            left: px(rect.x),
+            top: px(rect.y),
+            width: px(rect.w),
+            height: px(rect.h),
+            border: UiRect::all(px(border_width)),
+            border_radius: BorderRadius::all(px(self.radius)),
+            ..self.content()
+        }
+    }
 }
 
 const fn seat_color(seat: Option<Seat>) -> Color {
@@ -344,21 +435,7 @@ const fn seat_color(seat: Option<Seat>) -> Color {
 fn code_drawn(art: ArtKey) -> Style {
     match art {
         ArtKey::Plate(Board::Hand | Board::TrackFrame) => Style::plate(Color::NONE, 12.0),
-        ArtKey::BoardArtwork(_)
-        | ArtKey::Plate(
-            Board::Main
-            | Board::Panel
-            | Board::Route
-            | Board::RouteOverview
-            | Board::Descent
-            | Board::Instruments
-            | Board::Modules
-            | Board::Fuel
-            | Board::Trainee
-            | Board::Icy
-            | Board::Faults
-            | Board::Wind,
-        ) => Style::plate(PLATE, 12.0),
+        ArtKey::BoardArtwork(_) | ArtKey::Plate(_) => Style::plate(PLATE, 12.0),
         ArtKey::RouteSegment => route_segment_style(),
         ArtKey::ApproachTrack(..) | ArtKey::AltitudeTrack(..) => Style::plate(SKY, 12.0),
         ArtKey::ScenarioHeader | ArtKey::ScenarioArtwork(..) => Style::plate(STATION, 9.0),
@@ -385,6 +462,7 @@ fn code_drawn(art: ArtKey) -> Style {
             Style::piece(if on { LIGHT_ON } else { LIGHT_OFF }, Color::NONE, 1.0, 3.0)
         }
         ArtKey::MainLight(_) => Style::piece(LIGHT_OFF, Color::NONE, 1.0, 3.0),
+        ArtKey::BrakeCover => Style::piece(LIGHT_OFF, Color::NONE, 0.0, 0.0),
         ArtKey::Switch => Style::piece(Color::srgb(0.7, 0.7, 0.7), Color::NONE, 1.0, 6.0),
         ArtKey::Weather(Weather::Turbulence) => Style::piece(WARNING, DARK_TEXT, 10.0, 4.0),
         ArtKey::Weather(Weather::LowVisibility) => {
@@ -529,8 +607,7 @@ fn spawn_board_inner(
             for (order, element) in board.elements.iter().enumerate() {
                 if let Some(rect) = board.rect(element) {
                     let motion = paint.changes.of(id, order);
-                    let pivot = board.pivot(element);
-                    spawn_element(area, element, rect, order, paint.art, motion, pivot);
+                    spawn_element(area, element, rect, order, paint.art, motion);
                 }
             }
             // Pieces that left shrink away where they were.
@@ -540,15 +617,7 @@ fn spawn_board_inner(
                     hint: String::new(),
                     ..element.clone()
                 };
-                spawn_element(
-                    area,
-                    &ghost,
-                    *rect,
-                    0,
-                    paint.art,
-                    Some(Motion::Vanish),
-                    board.pivot(element),
-                );
+                spawn_element(area, &ghost, *rect, 0, paint.art, Some(Motion::Vanish));
             }
             if paint.anchors {
                 for (_, rect) in board.layout.anchors() {
@@ -577,11 +646,7 @@ fn spawn_element(
     order: usize,
     art: &SkinArt,
     motion: Option<Motion>,
-    pivot: Option<(f32, f32)>,
 ) {
-    let pivot = pivot.map_or(Vec2::ZERO, |(x, y)| {
-        Vec2::new(x - rect.w / 2.0, y - rect.h / 2.0)
-    });
     let style = code_drawn(element.art);
     let image = art.image(element.art);
     let (fill, border, width) = match element.look {
@@ -598,66 +663,27 @@ fn spawn_element(
             0.0,
         ),
     };
-    let (justify, align, padding) = match style.place {
-        Place::Centre => (JustifyContent::Center, AlignItems::Center, px(0)),
-        Place::TopLeft => (JustifyContent::FlexStart, AlignItems::FlexStart, px(4)),
-        Place::TopCentre => (JustifyContent::Center, AlignItems::FlexStart, px(10)),
-        Place::Left => (JustifyContent::FlexStart, AlignItems::Center, px(0)),
-    };
-    let mut node = parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: px(rect.x),
-            top: px(rect.y),
-            width: px(rect.w),
-            height: px(rect.h),
-            border: UiRect::all(px(width)),
-            border_radius: BorderRadius::all(px(style.radius)),
-            justify_content: justify,
-            align_items: align,
-            padding: UiRect::all(padding),
-            ..default()
-        },
-        BackgroundColor(fill),
-        BorderColor::all(border),
-        super::animate::resting(element.turn, pivot),
-    ));
-    let shows_text = match &image {
-        Some((handle, label)) => {
-            let tint = if element.look == Look::Disabled {
-                Color::WHITE.with_alpha(0.35)
-            } else {
-                Color::WHITE
-            };
-            node.insert((
-                image_node(element.art, handle.clone(), tint),
-                BackgroundColor(Color::NONE),
-            ));
-            *label
+    let mut node = if let Some((handle, _)) = &image {
+        let (node, mut image, transform) =
+            artwork::bundle(element.art, handle.clone(), rect, element.turn);
+        if element.look == Look::Disabled {
+            image.color = Color::WHITE.with_alpha(0.35);
         }
-        None => true,
-    };
-    let text = if shows_text && !matches!(element.art, ArtKey::Ability(_)) {
-        code_text(element)
+        parent.spawn((node, image, transform, BackgroundColor(Color::NONE)))
     } else {
-        String::new()
+        parent.spawn((
+            style.node(rect, width),
+            BackgroundColor(fill),
+            BorderColor::all(border),
+            UiTransform::from_rotation(Rot2::degrees(element.turn)),
+        ))
     };
-    if !text.is_empty() {
-        node.with_child((
-            Text::new(text),
-            TextFont::from_font_size(style.font),
-            TextColor(if element.look == Look::Disabled {
-                style.text.with_alpha(0.35)
-            } else {
-                style.text
-            }),
-            TextLayout::justify(match style.place {
-                Place::Centre | Place::TopCentre => Justify::Center,
-                Place::TopLeft | Place::Left => Justify::Left,
-            }),
-            // The text never hides what is under it from the pointer.
-            Pickable::IGNORE,
-        ));
+    if image.is_some() && width > 0.0 {
+        node.insert(Outline::new(px(width), px(0), border));
+    }
+    let shows_text = image.as_ref().is_none_or(|(_, label)| *label);
+    if shows_text && !matches!(element.art, ArtKey::Ability(_)) {
+        draw_label(&mut node, element, style, image.is_some());
     }
     if image.is_none() {
         code_details(&mut node, element.art);
@@ -675,31 +701,47 @@ fn spawn_element(
     };
     make_clickable(&mut node, element, hover, order);
     if let Some(motion) = motion {
-        let animate = Animate::new(motion, element.turn).with_pivot(pivot);
+        let animate = Animate::new(motion, element.turn);
         node.insert((animate.start(), animate));
     }
 }
 
-fn image_node(key: ArtKey, handle: Handle<Image>, tint: Color) -> ImageNode {
-    let image = ImageNode::new(handle).with_color(tint);
-    if matches!(
-        key,
-        ArtKey::ApproachTrack(..)
-            | ArtKey::AltitudeTrack(..)
-            | ArtKey::ScenarioArtwork(..)
-            | ArtKey::BoardArtwork(..)
-            | ArtKey::Plate(
-                Board::Main
-                    | Board::Fuel
-                    | Board::Trainee
-                    | Board::Icy
-                    | Board::Faults
-                    | Board::Wind
-            )
-    ) {
-        image.with_mode(NodeImageMode::Stretch)
+fn draw_label(node: &mut EntityCommands, element: &Element, style: Style, illustrated: bool) {
+    let text = code_text(element);
+    if text.is_empty() {
+        return;
+    }
+    let label = (
+        Text::new(text),
+        TextFont::from_font_size(style.font),
+        TextColor(if element.look == Look::Disabled {
+            style.text.with_alpha(0.35)
+        } else {
+            style.text
+        }),
+        TextLayout::justify(match style.place {
+            Place::Centre | Place::TopCentre => Justify::Center,
+            Place::TopLeft | Place::Left => Justify::Left,
+        }),
+        // The text never hides what is under it from the pointer.
+        Pickable::IGNORE,
+    );
+    if illustrated {
+        node.with_children(|parent| {
+            parent
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: percent(100),
+                        height: percent(100),
+                        ..style.content()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_child(label);
+        });
     } else {
-        image
+        node.with_child(label);
     }
 }
 
@@ -844,8 +886,141 @@ fn make_clickable(node: &mut EntityCommands, element: &Element, hover: HoverColo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::art::Anchor;
     use crate::ui::asset_paths::IdKind;
-    use crate::ui::layout::Layout;
+    use crate::ui::layout::{Layout, Rect};
+
+    fn illustrated_world(key: ArtKey, rect: Rect, look: Look, label: bool) -> World {
+        let mut skin = Skin::default();
+        skin.art.push(ArtDef {
+            key,
+            file: "artwork.png".to_owned(),
+            label,
+        });
+        let art = SkinArt {
+            skin,
+            images: vec![(key, Handle::default())],
+        };
+        let element = Element {
+            art: key,
+            label: "Artwork label".to_owned(),
+            look,
+            at: Anchor::Axis,
+            click: Some(Click::Pick(7)),
+            turn: 30.0,
+            scale: 1.0,
+            size: None,
+            hint: "Artwork hint".to_owned(),
+        };
+        let mut world = World::new();
+        let root = world.spawn(Node::default()).id();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        Commands::new(&mut queue, &world)
+            .entity(root)
+            .with_children(|parent| {
+                spawn_element(parent, &element, rect, 0, &art, None);
+            });
+        queue.apply(&mut world);
+        world
+    }
+
+    #[test]
+    fn illustrated_geometry_matches_shared_previews_in_every_interaction_state()
+    -> Result<(), String> {
+        for (key, rect) in [
+            (ArtKey::Focus, Rect::new(12.0, 34.0, 38.0, 38.0)),
+            (
+                ArtKey::Die(Seat::Captain, 4),
+                Rect::new(2.0, 3.0, 53.0, 53.0),
+            ),
+            (
+                ArtKey::Plate(Board::Main),
+                Rect::new(0.0, 0.0, 607.0, 850.0),
+            ),
+            (ArtKey::ApproachTrack(0), Rect::new(5.0, 8.0, 173.0, 960.0)),
+            (ArtKey::Axis, Rect::new(30.0, 40.0, 254.0, 180.0)),
+            (ArtKey::WindPlane, Rect::new(50.0, 60.0, 170.0, 140.0)),
+            (
+                ArtKey::Plate(Board::Wind),
+                Rect::new(5.0, 8.0, 278.0, 276.0),
+            ),
+        ] {
+            for look in [Look::Idle, Look::Playable, Look::Selected, Look::Disabled] {
+                let mut world = illustrated_world(key, rect, look, false);
+                let mut query = world.query::<(Entity, &Node, &ImageNode, &UiTransform)>();
+                let (entity, node, image, transform) =
+                    query.single(&world).map_err(|error| error.to_string())?;
+                let (preview_node, preview_image, preview_transform) =
+                    artwork::bundle(key, Handle::default(), rect, 30.0);
+                assert_eq!(node, &preview_node);
+                assert_eq!(transform, &preview_transform);
+                assert_eq!(transform.translation, Val2::px(0.0, 0.0));
+                assert_eq!(transform.rotation, Rot2::degrees(30.0));
+                assert_eq!(node.padding, UiRect::ZERO);
+                assert_eq!(node.border, UiRect::ZERO);
+                assert_eq!(node.border_radius, BorderRadius::ZERO);
+                assert_eq!(image.image_mode, preview_image.image_mode);
+                assert_eq!(image.visual_box, VisualBox::BorderBox);
+                assert_eq!(
+                    image.color,
+                    Color::WHITE.with_alpha(if look == Look::Disabled { 0.35 } else { 1.0 })
+                );
+                let outline = world.get::<Outline>(entity);
+                let color = match look {
+                    Look::Playable => Some(ACCENT),
+                    Look::Selected => Some(SELECTED),
+                    _ => None,
+                };
+                assert_eq!(outline.map(|outline| outline.color), color);
+                if let Some(outline) = outline {
+                    assert_eq!(outline.width, px(3));
+                    assert_eq!(outline.offset, px(0));
+                }
+                assert!(world.get::<Button>(entity).is_some());
+                assert!(matches!(
+                    world.get::<UiAction>(entity),
+                    Some(UiAction::Pick(7))
+                ));
+                assert_eq!(
+                    world.get::<Hint>(entity).ok_or("missing hint")?.text,
+                    "Artwork hint"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn illustrated_labels_keep_their_padding_separate_from_artwork() -> Result<(), String> {
+        let mut world = illustrated_world(
+            ArtKey::Plate(Board::Main),
+            Rect::new(0.0, 0.0, 607.0, 850.0),
+            Look::Idle,
+            true,
+        );
+        let mut images = world.query_filtered::<&Node, With<ImageNode>>();
+        assert_eq!(
+            images
+                .single(&world)
+                .map_err(|error| error.to_string())?
+                .padding,
+            UiRect::ZERO
+        );
+        let mut labels = world.query::<(&Text, &ChildOf)>();
+        let (text, parent) = labels.single(&world).map_err(|error| error.to_string())?;
+        assert_eq!(text.0, "Artwork label");
+        let layout = world.get::<Node>(parent.parent()).ok_or("label layout")?;
+        assert_eq!(layout.position_type, PositionType::Absolute);
+        assert_eq!(layout.padding, UiRect::all(px(4)));
+        assert_eq!(layout.justify_content, JustifyContent::FlexStart);
+        assert!(
+            !world
+                .get::<Pickable>(parent.parent())
+                .ok_or("picking")?
+                .should_block_lower
+        );
+        Ok(())
+    }
 
     #[test]
     fn uncalibrated_track_remains_available_to_editor_but_not_gameplay()
@@ -864,7 +1039,7 @@ mod tests {
         std::fs::create_dir_all(root.join("default"))?;
         std::fs::write(root.join("default").join("route.png"), png)?;
         let mut skin =
-            Skin::parse(&crate::ui::skin::TINY_TRACK_SKIN.replace("pitch: 0.5", "pitch: 0.3"))?;
+            Skin::parse(&crate::ui::skin::TINY_TRACK_SKIN.replace("height: 0.5", "height: 0.6"))?;
         skin.add_id(IdKind::Approach, "raw".into(), "route.png".into());
         let (art, diagnostics) = SkinArt::from_layers(
             &root,
@@ -882,11 +1057,7 @@ mod tests {
                 .approach_art("raw")
                 .is_none()
         );
-        let rect = skin.preview_rect(
-            &art.skin,
-            key,
-            crate::ui::layout::Rect::new(0.0, 0.0, 0.0, 0.0),
-        );
+        let rect = skin.preview_rect(&art.skin, key, Rect::new(0.0, 0.0, 0.0, 0.0));
         assert!(rect.w > 0.0 && rect.h > 0.0);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -896,9 +1067,9 @@ mod tests {
     fn component_sizes_override_per_kind_without_images() -> Result<(), String> {
         use crate::ui::skin::ComponentKind;
         let default = Skin::parse(
-            "Skin(version: 6, component_sizes: [(Trainee, (15, 20)), (FuelLeak, (20, 25))])",
+            "Skin(version: 10, component_sizes: [(Trainee, (15, 20)), (FuelLeak, (20, 25))])",
         )?;
-        let custom = Skin::parse("Skin(version: 6, component_sizes: [(Trainee, (10, 10))])")?;
+        let custom = Skin::parse("Skin(version: 10, component_sizes: [(Trainee, (10, 10))])")?;
         let (art, diagnostics) = SkinArt::from_layers(
             std::path::Path::new(""),
             vec![("default", default), ("custom", custom)],
@@ -945,10 +1116,7 @@ mod tests {
 
     #[test]
     fn missing_die_art_shows_its_value() -> Result<(), String> {
-        use crate::ui::art::Anchor;
-        use crate::ui::layout::Rect;
-
-        let mut skin = Skin::parse("Skin(version: 6)")?;
+        let mut skin = Skin::parse("Skin(version: 10)")?;
         skin.art.push(ArtDef {
             key: ArtKey::Die(Seat::Captain, 4),
             file: "missing.png".to_owned(),
@@ -972,21 +1140,20 @@ mod tests {
                 hint: String::new(),
             };
             commands.spawn(Node::default()).with_children(|parent| {
-                spawn_element(
-                    parent,
-                    &die,
-                    Rect::new(0.0, 0.0, 40.0, 40.0),
-                    0,
-                    &art,
-                    None,
-                    None,
-                );
+                spawn_element(parent, &die, Rect::new(0.0, 0.0, 40.0, 40.0), 0, &art, None);
             });
         });
         app.update();
         let world = app.world_mut();
         let mut text = world.query::<&Text>();
         assert!(text.iter(world).any(|text| text.0 == "4"));
+        let mut nodes = world.query::<&Node>();
+        let die = nodes
+            .iter(world)
+            .find(|node| node.width == px(40))
+            .ok_or("missing fallback die")?;
+        assert_eq!(die.border_radius, BorderRadius::all(px(8)));
+        assert_eq!(die.align_items, AlignItems::Center);
         Ok(())
     }
 
@@ -1015,6 +1182,7 @@ mod tests {
         let root = std::env::var_os("GLIDE_PATH_TEST_ASSETS")
             .ok_or("GLIDE_PATH_TEST_ASSETS must name the assets root")?;
         let root = std::path::Path::new(&root);
+        crate::ui::skin::editor::Document::open(&root.join("default").join("skin.ron"))?.text()?;
         let (_, diagnostics) = Skin::read(root, "default")?.ok_or("missing default skin")?;
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
         let skin = Skin::load(root)?;
@@ -1071,15 +1239,11 @@ mod tests {
                 let route = layout.route_for(&scenario.route, &scenario.id);
                 let descent = layout.descent(&scenario.descent);
                 for index in 0..scenario.route.segments.len() {
-                    assert!(route.get(crate::ui::art::Anchor::Segment(index)).is_some());
+                    assert!(route.get(Anchor::Segment(index)).is_some());
                 }
                 for index in 0..scenario.descent.steps.len() {
-                    assert!(descent.get(crate::ui::art::Anchor::Step(index)).is_some());
-                    assert!(
-                        descent
-                            .get(crate::ui::art::Anchor::StepRetry(index))
-                            .is_some()
-                    );
+                    assert!(descent.get(Anchor::Step(index)).is_some());
+                    assert!(descent.get(Anchor::StepRetry(index)).is_some());
                 }
                 assert!(
                     loaded
@@ -1128,7 +1292,7 @@ mod tests {
         ];
         std::fs::write(directory.join("pieces/tokens/retry.png"), png)?;
         std::fs::write(directory.join("pieces/tokens/traffic.png"), b"not a PNG")?;
-        std::fs::write(directory.join("skin.ron"), "Skin(version: 6)")?;
+        std::fs::write(directory.join("skin.ron"), "Skin(version: 10)")?;
         let skin = Skin::load(&root)?;
         let art = SkinArt::new(skin, &root, &mut Assets::<Image>::default());
         assert!(art.skin.art(ArtKey::Retry).is_some());
@@ -1200,8 +1364,8 @@ mod tests {
         images: &mut Assets<Image>,
     ) -> Result<(), Box<dyn std::error::Error>> {
         let three_rows = crate::ui::skin::TINY_TRACK_SKIN
-            .replace("pitch: 0.5", "pitch: 0.33333334")
-            .replace("(0, 0, 1, 0.5)", "(0, 0, 1, 0.33333334)");
+            .replace("height: 0.5", "height: 0.33333334")
+            .replace("(-0.5, 0, 1, 0.5)", "(-0.5, 0, 1, 0.33333334)");
         let mut custom = Skin::parse(&three_rows)?;
         custom.add_id(IdKind::Approach, "same".into(), "route.png".into());
         let (art, errors) = SkinArt::from_layers(
@@ -1262,7 +1426,7 @@ mod tests {
             Some(&[255, 255, 255, 255][..])
         );
 
-        let mut invalid = Skin::parse("Skin(version: 6)")?;
+        let mut invalid = Skin::parse("Skin(version: 10)")?;
         invalid.add_id(IdKind::Approach, "same".into(), "route.png".into());
         let (art, errors) = SkinArt::from_layers(
             root,
@@ -1285,9 +1449,21 @@ mod tests {
 
     #[test]
     fn approach_art_stretches_to_the_track_space_geometry() {
-        let track = image_node(ArtKey::ApproachTrack(1), Handle::default(), Color::WHITE);
-        assert_eq!(track.image_mode, NodeImageMode::Stretch);
-        let header = image_node(ArtKey::ScenarioArtwork(1), Handle::default(), Color::WHITE);
-        assert_eq!(header.image_mode, NodeImageMode::Stretch);
+        for key in [
+            ArtKey::ApproachTrack(1),
+            ArtKey::AltitudeTrack(1),
+            ArtKey::ScenarioArtwork(1),
+            ArtKey::BoardArtwork(1),
+            ArtKey::Plate(Board::Main),
+            ArtKey::Plate(Board::Wind),
+        ] {
+            let (_, image, _) = artwork::bundle(
+                key,
+                Handle::default(),
+                Rect::new(0.0, 0.0, 200.0, 300.0),
+                0.0,
+            );
+            assert_eq!(image.image_mode, NodeImageMode::Stretch);
+        }
     }
 }

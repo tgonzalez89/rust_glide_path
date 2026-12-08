@@ -1,6 +1,6 @@
-//! Reference geometry for straight vertical illustrated tracks.
+//! Pixel-based row measurements for uniformly spaced vertical track artwork.
 
-use glide_path_rules::{AltitudeStep, Descent, Route};
+use glide_path_rules::{Descent, Route, Seat, Weather};
 use serde::{Deserialize, Serialize};
 
 use crate::ui::art::{Anchor, Board};
@@ -10,7 +10,7 @@ use crate::ui::layout::{BoardLayout, Rect};
 type BoxDef = (f32, f32, f32, f32);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Approach,
     Altitude,
 }
@@ -25,36 +25,62 @@ impl Kind {
     }
 }
 
+/// The bottommost row's vertical ruler, measured in source-image pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RowMeasure {
+    pub(crate) x: f32,
+    /// Distance from the image bottom to the ruler's lower endpoint.
+    pub(crate) bottom: f32,
+    pub(crate) height: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct TrackDef {
-    pub(super) kind: Kind,
-    #[serde(default)]
-    pub(super) id: Option<String>,
-    width: f32,
-    top: f32,
-    pitch: f32,
-    bottom: f32,
-    space: BoxDef,
-    #[serde(default)]
-    traffic: Option<BoxDef>,
-    #[serde(default)]
-    token_size: Option<f32>,
-    #[serde(default)]
-    retry: Option<(f32, f32)>,
-    #[serde(default)]
-    printed_steps: Option<Vec<AltitudeStep>>,
+pub(crate) struct TrackDef {
+    pub(crate) row: RowMeasure,
+    pub(crate) content: Content,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) enum Content {
+    Approach {
+        traffic: BoxDef,
+    },
+    Altitude {
+        retry: (f32, f32),
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        profiles: Vec<PrintedProfile>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrintedProfile {
+    pub(crate) id: String,
+    pub(crate) steps: Vec<PrintedStep>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PrintedStep {
+    pub(crate) altitude: u16,
+    pub(crate) first: Seat,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) weather: Vec<Weather>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TrackImage {
     def: TrackDef,
+    size: Option<(f32, f32)>,
     rows: Option<usize>,
-    printed_steps: Option<Vec<AltitudeStep>>,
+    printed_steps: Vec<PrintedStep>,
 }
 
-fn bounds((x, y, w, h): BoxDef, _width: f32, _height: f32) -> bool {
-    [x, y, w, h].iter().all(|v| v.is_finite()) && w > 0.0 && h > 0.0
+fn bounds((x, y, w, h): BoxDef) -> bool {
+    [x, y, w, h, x + w, y + h].iter().all(|v| v.is_finite()) && w >= 0.01 && h >= 0.01
 }
 
 fn count(value: usize) -> f32 {
@@ -68,69 +94,83 @@ fn count(value: usize) -> f32 {
 }
 
 impl TrackDef {
-    pub(super) fn family_size(&self) -> (f32, f32) {
-        (self.width, self.pitch)
+    #[cfg(feature = "bevy")]
+    pub(crate) fn standard(kind: Kind) -> Result<Self, String> {
+        super::Skin::parse_raw(include_str!("../../../tests/fixtures/board-geometry.ron"))?
+            .track_layouts
+            .into_iter()
+            .find(|def| def.kind() == kind)
+            .ok_or_else(|| format!("Missing standard {kind:?} calibration"))
     }
 
-    pub(super) fn check(&self) -> Result<(), String> {
-        if !self.width.is_finite()
-            || !(0.01..=100_000.0).contains(&self.width)
-            || !self.pitch.is_finite()
-            || !(0.01..=100_000.0).contains(&self.pitch)
-            || !self.top.is_finite()
-            || self.top < 0.0
-            || !self.bottom.is_finite()
-            || self.bottom < 0.0
-            || !bounds(self.space, self.width, self.pitch)
-            || self.space.2 < 0.01
-            || self.space.3 < 0.01
-        {
-            return Err("invalid track dimensions, pitch, or space rectangle".into());
+    pub(crate) const fn kind(&self) -> Kind {
+        match self.content {
+            Content::Approach { .. } => Kind::Approach,
+            Content::Altitude { .. } => Kind::Altitude,
         }
-        match self.kind {
-            Kind::Approach => {
-                if !self
-                    .traffic
-                    .is_some_and(|r| bounds(r, self.width, self.pitch))
-                    || !self.token_size.is_some_and(|v| v.is_finite() && v > 0.0)
-                {
-                    return Err(
-                        "approach track requires a valid traffic region and token size".into(),
-                    );
-                }
+    }
+
+    pub(crate) fn check(&self) -> Result<(), String> {
+        if !self.row.x.is_finite()
+            || self.row.x < 0.0
+            || !self.row.bottom.is_finite()
+            || self.row.bottom < 0.0
+            || !self.row.height.is_finite()
+            || !(0.01..=100_000.0).contains(&self.row.height)
+        {
+            return Err("invalid row ruler position or height".into());
+        }
+        match &self.content {
+            Content::Approach { traffic } if !bounds(*traffic) => {
+                return Err("approach track requires a valid traffic region".into());
             }
-            Kind::Altitude => {
-                if !self
-                    .retry
-                    .is_some_and(|(x, y)| x.is_finite() && y.is_finite())
-                {
+            Content::Altitude {
+                retry: (x, y),
+                profiles,
+            } => {
+                if !x.is_finite() || !y.is_finite() {
                     return Err("altitude track requires a valid retry point".into());
                 }
+                for (i, profile) in profiles.iter().enumerate() {
+                    crate::ui::asset_paths::id_filename(&profile.id)?;
+                    if !(2..=512).contains(&profile.steps.len())
+                        || profiles.iter().skip(i + 1).any(|p| p.id == profile.id)
+                    {
+                        return Err(
+                            "printed profiles require unique IDs and between 2 and 512 steps"
+                                .into(),
+                        );
+                    }
+                }
             }
+            Content::Approach { .. } => {}
         }
         Ok(())
     }
 
-    pub(super) fn image(&self, width: u32, height: u32) -> Result<TrackImage, String> {
-        self.check()?;
+    pub(super) fn image(&self, width: u32, height: u32, id: &str) -> Result<TrackImage, String> {
         let width = f32::from(u16::try_from(width).map_err(|_| "image width is too large")?);
         let height = f32::from(u16::try_from(height).map_err(|_| "image height is too large")?);
-        if width <= 0.0 || height <= 0.0 {
+        self.image_size(width, height)?.with_profile(id)
+    }
+
+    pub(crate) fn image_size(&self, width: f32, height: f32) -> Result<TrackImage, String> {
+        self.check()?;
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return Err("empty track image".into());
         }
-        let actual = height * self.width / width;
-        let tolerance = (self.width / width * 1.5).max(0.01).min(self.pitch * 0.25);
+        if self.row.x > width {
+            return Err("row ruler is outside the track image width".into());
+        }
         let rows = (2..=512)
-            .min_by(|a, b| {
-                let error = |n| (self.top + count(n) * self.pitch + self.bottom - actual).abs();
-                error(*a).total_cmp(&error(*b))
-            })
-            .filter(|n| (self.top + count(*n) * self.pitch + self.bottom - actual).abs() <= tolerance)
-            .ok_or_else(|| format!("image height does not match the configured pitch and margins (reference height {actual:.2})"))?;
+            .rev()
+            .find(|n| self.row.bottom + count(*n) * self.row.height <= height + 0.01)
+            .ok_or("track image does not contain two measured rows")?;
         Ok(TrackImage {
             def: self.clone(),
+            size: Some((width, height)),
             rows: Some(rows),
-            printed_steps: None,
+            printed_steps: Vec::new(),
         })
     }
 
@@ -138,38 +178,85 @@ impl TrackDef {
     pub(super) fn fixture_image(&self) -> TrackImage {
         TrackImage {
             def: self.clone(),
+            size: None,
             rows: None,
-            printed_steps: self.printed_steps.clone(),
+            printed_steps: Vec::new(),
         }
     }
 }
 
 impl TrackImage {
+    pub(crate) fn with_profile(mut self, id: &str) -> Result<Self, String> {
+        if let Content::Altitude { profiles, .. } = &self.def.content
+            && let Some(profile) = profiles.iter().find(|profile| profile.id == id)
+        {
+            if self.rows.is_some_and(|rows| rows != profile.steps.len()) {
+                return Err("altitude image row count does not match its printed profile".into());
+            }
+            self.printed_steps.clone_from(&profile.steps);
+        }
+        Ok(self)
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) const fn definition(&self) -> &TrackDef {
+        &self.def
+    }
+
     pub(crate) fn family_size(&self) -> (f32, f32) {
-        self.def.family_size()
+        (self.size.map_or(173.0, |size| size.0), self.def.row.height)
     }
 
     #[cfg(feature = "bevy")]
     pub(crate) fn image_height(&self) -> Option<f32> {
-        Some(self.def.top + count(self.rows?) * self.def.pitch + self.def.bottom)
+        self.size.map(|size| size.1)
     }
 
-    pub(crate) fn bind_profile(&mut self) -> Result<(), String> {
-        if let Some(steps) = &self.def.printed_steps {
-            if !self.supports(steps.len()) {
-                return Err("altitude image row count does not match its printed profile".into());
-            }
-            self.printed_steps = Some(steps.clone());
-        }
-        Ok(())
+    #[cfg(feature = "bevy")]
+    pub(crate) fn space_count(&self) -> Option<usize> {
+        self.rows
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn row_top(&self, index: usize) -> Option<f32> {
+        let rows = self.rows?;
+        (index < rows).then(|| self.row_y(index, rows))
+    }
+
+    #[cfg(feature = "bevy")]
+    pub(crate) fn preview_space(&self, index: usize) -> Option<Rect> {
+        let rows = self.rows?;
+        (index < rows).then(|| self.space(index, rows))
+    }
+
+    fn image_size(&self, rows: usize) -> (f32, f32) {
+        self.size.unwrap_or((
+            173.0,
+            self.def.row.bottom + count(rows) * self.def.row.height,
+        ))
+    }
+
+    fn row_y(&self, index: usize, rows: usize) -> f32 {
+        self.image_size(rows).1 - self.def.row.bottom - count(index + 1) * self.def.row.height
+    }
+
+    fn space(&self, index: usize, rows: usize) -> Rect {
+        let width = self.image_size(rows).0;
+        Rect::new(
+            self.def.row.x - width / 2.0,
+            self.row_y(index, rows),
+            width,
+            self.def.row.height,
+        )
     }
 
     pub(crate) fn supports_profile(&self, descent: &Descent) -> bool {
         self.supports(descent.steps.len())
-            && self.printed_steps.as_ref().is_none_or(|printed| {
-                printed.iter().zip(&descent.steps).all(|(a, b)| {
-                    a.altitude == b.altitude && a.first == b.first && a.weather == b.weather
-                })
+            && (self.printed_steps.is_empty() || {
+                self.printed_steps.len() == descent.steps.len()
+                    && self.printed_steps.iter().zip(&descent.steps).all(|(a, b)| {
+                        a.altitude == b.altitude && a.first == b.first && a.weather == b.weather
+                    })
             })
     }
 
@@ -178,71 +265,59 @@ impl TrackImage {
     }
 
     pub(crate) fn route(&self, route: &Route, header_ratio: f32) -> Option<BoardLayout> {
-        if self.def.kind != Kind::Approach || !self.supports(route.segments.len()) {
+        if self.def.kind() != Kind::Approach || !self.supports(route.segments.len()) {
             return None;
         }
         let n = route.segments.len();
-        let d = &self.def;
-        let header = d.width * header_ratio;
-        let height = d.top + count(n) * d.pitch + d.bottom;
-        let mut layout = BoardLayout::plate(Board::Route, d.width, header + height, &[]);
-        let heading = Rect::new(0.0, 0.0, d.width, header);
+        let (width, height) = self.image_size(n);
+        let header = width * header_ratio;
+        let mut layout = BoardLayout::plate(Board::Route, width, header + height, &[]);
+        let heading = Rect::new(0.0, 0.0, width, header);
         layout.put(Anchor::ScenarioHeader, heading);
         layout.put(Anchor::ScenarioArtwork, heading);
         layout.put(
             Anchor::ApproachArtwork,
-            Rect::new(0.0, header, d.width, height),
+            Rect::new(0.0, header, width, height),
         );
-        let (sx, sy, sw, sh) = d.space;
-        let (tx, ty, tw, th) = d.traffic?;
-        let maximum = d.token_size?;
-        for (index, segment) in route.segments.iter().enumerate() {
-            let y = header + d.top + count(n - 1 - index) * d.pitch;
-            layout.put(Anchor::Segment(index), Rect::new(sx, y + sy, sw, sh));
-            layout.put(Anchor::SegmentTraffic(index), Rect::new(tx, y + ty, tw, th));
-            let tokens = usize::from(segment.traffic);
-            let columns = tokens.clamp(1, 4);
-            let rows = tokens.div_ceil(columns).max(1);
-            let size = maximum;
-            let top = ty + (th - count(rows) * size) / 2.0;
-            for k in 0..tokens {
-                let row = k / columns;
-                let in_row = (tokens - row * columns).min(columns);
-                let left = tx + (tw - count(in_row) * size) / 2.0;
-                layout.put(
-                    Anchor::SegmentTrafficPiece(index, k),
-                    Rect::new(
-                        left + count(k % columns) * size,
-                        y + top + count(row) * size,
-                        size,
-                        size,
-                    ),
-                );
-            }
+        let Content::Approach {
+            traffic: (tx, ty, tw, th),
+        } = self.def.content
+        else {
+            return None;
+        };
+        for index in 0..n {
+            let y = header + self.row_y(index, n);
+            let mut space = self.space(index, n);
+            space.y += header;
+            layout.put(Anchor::Segment(index), space);
+            layout.put(
+                Anchor::SegmentTraffic(index),
+                Rect::new(self.def.row.x + tx, y + ty, tw, th),
+            );
         }
         Some(layout)
     }
 
     pub(crate) fn descent(&self, descent: &Descent) -> Option<BoardLayout> {
-        if self.def.kind != Kind::Altitude || !self.supports(descent.steps.len()) {
+        if self.def.kind() != Kind::Altitude || !self.supports_profile(descent) {
             return None;
         }
         let n = descent.steps.len();
-        let d = &self.def;
-        let height = d.top + count(n) * d.pitch + d.bottom;
-        let mut layout = BoardLayout::plate(Board::Descent, d.width, height, &[]);
-        layout.put(
-            Anchor::AltitudeArtwork,
-            Rect::new(0.0, 0.0, d.width, height),
-        );
-        let (sx, sy, sw, sh) = d.space;
-        let (rx, ry) = d.retry?;
+        let (width, height) = self.image_size(n);
+        let mut layout = BoardLayout::plate(Board::Descent, width, height, &[]);
+        layout.put(Anchor::AltitudeArtwork, Rect::new(0.0, 0.0, width, height));
+        let Content::Altitude {
+            retry: (rx, ry), ..
+        } = self.def.content
+        else {
+            return None;
+        };
         for index in 0..n {
-            let y = d.top + count(n - 1 - index) * d.pitch;
-            layout.put(Anchor::Step(index), Rect::new(sx, y + sy, sw, sh));
+            let y = self.row_y(index, n);
+            layout.put(Anchor::Step(index), self.space(index, n));
             layout.put(
                 Anchor::StepRetry(index),
-                Rect::new(rx - 0.5, y + ry - 0.5, 1.0, 1.0),
+                Rect::new(self.def.row.x + rx - 0.5, y + ry - 0.5, 1.0, 1.0),
             );
         }
         Some(layout)

@@ -24,7 +24,6 @@ pub(super) struct Animate {
     motion: Motion,
     /// The element's resting angle.
     turn: f32,
-    pivot: Vec2,
     elapsed: f32,
 }
 
@@ -33,19 +32,13 @@ impl Animate {
         Self {
             motion,
             turn,
-            pivot: Vec2::ZERO,
             elapsed: 0.0,
         }
     }
 
-    pub(super) const fn with_pivot(mut self, pivot: Vec2) -> Self {
-        self.pivot = pivot;
-        self
-    }
-
     /// Where it is at the start, so the first frame is already in motion.
     pub(super) fn start(&self) -> UiTransform {
-        pose(self.motion, self.turn, self.pivot, 0.0)
+        pose(self.motion, self.turn, 0.0)
     }
 }
 
@@ -72,7 +65,7 @@ fn ease_out_back(p: f32) -> f32 {
 }
 
 /// The transform of `motion` at progress `p` (0 to 1) for an element resting at `turn`.
-fn pose(motion: Motion, turn: f32, pivot: Vec2, p: f32) -> UiTransform {
+fn pose(motion: Motion, turn: f32, p: f32) -> UiTransform {
     let e = ease_out(p);
     let mut pose = UiTransform::from_rotation(Rot2::degrees(turn));
     let mut movement = Vec2::ZERO;
@@ -86,19 +79,8 @@ fn pose(motion: Motion, turn: f32, pivot: Vec2, p: f32) -> UiTransform {
         }
         Motion::Vanish => pose.scale = Vec2::splat(1.0 - e),
     }
-    let offset = movement + pivot - pose.rotation * (pivot * pose.scale);
-    pose.translation = Val2::px(offset.x, offset.y);
+    pose.translation = Val2::px(movement.x, movement.y);
     pose
-}
-
-pub(super) fn resting(turn: f32, pivot: Vec2) -> UiTransform {
-    let rotation = Rot2::degrees(turn);
-    let offset = pivot - rotation * pivot;
-    UiTransform {
-        rotation,
-        translation: Val2::px(offset.x, offset.y),
-        ..default()
-    }
 }
 
 /// Move every animating element on; a finished one rests (or, vanishing, goes).
@@ -114,7 +96,7 @@ pub(super) fn animate(
     for (entity, mut animate, mut transform) in &mut moving {
         animate.elapsed += time.delta_secs();
         let p = (animate.elapsed / duration(animate.motion)).min(1.0);
-        *transform = pose(animate.motion, animate.turn, animate.pivot, p);
+        *transform = pose(animate.motion, animate.turn, p);
         if p >= 1.0 {
             if animate.motion == Motion::Vanish {
                 commands.entity(entity).despawn();
@@ -152,24 +134,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rotations_and_animations_keep_the_configured_pivot_fixed() -> Result<(), &'static str> {
-        let pivot = Vec2::new(-20.0, 10.0);
-        for transform in [
-            resting(90.0, pivot),
-            pose(Motion::Turn { from: 0.0 }, 90.0, pivot, 0.5),
-            pose(Motion::Appear, 90.0, pivot, 0.5),
+    fn rotations_and_scale_animations_keep_the_piece_centre_fixed() {
+        for motion in [
+            Motion::Turn { from: 0.0 },
+            Motion::Appear,
+            Motion::Roll,
+            Motion::Vanish,
         ] {
-            let Val2 {
-                x: Val::Px(x),
-                y: Val::Px(y),
-            } = transform.translation
-            else {
-                return Err("expected pixel translation");
-            };
-            let transformed = Vec2::new(x, y) + transform.rotation * (pivot * transform.scale);
-            assert!((transformed - pivot).length() < 0.001);
+            for progress in [0.0, 0.25, 0.5, 1.0] {
+                let transform = pose(motion, 90.0, progress);
+                assert_eq!(transform.translation, Val2::px(0.0, 0.0));
+            }
         }
-        Ok(())
+        let transform = pose(
+            Motion::Move {
+                dx: 20.0,
+                dy: -40.0,
+            },
+            90.0,
+            0.5,
+        );
+        assert_eq!(transform.translation, Val2::px(2.5, -5.0));
     }
 
     #[test]

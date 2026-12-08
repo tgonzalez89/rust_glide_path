@@ -3,7 +3,7 @@
 use crate::flight::{RouteEvent, Segment};
 use crate::modules::{Modules, Trainee};
 use crate::panel::Panel;
-use crate::tuning::Tuning;
+use crate::tuning::{RETRY_TOKEN_LIMIT, Tuning};
 use crate::types::{Seat, SeatRule, StationKind};
 
 use super::{Catalogue, DataError, ModuleTag, RouteDef, Scenario, ScenarioDef, SegmentDef};
@@ -42,7 +42,9 @@ impl Scenario {
             return Err("the descent profile needs at least two steps".to_owned());
         }
         let track_tokens = self.descent.steps.iter().filter(|step| step.retry).count();
-        if track_tokens > 3 || track_tokens > usize::from(self.tuning.retry_tokens) {
+        if track_tokens > usize::from(RETRY_TOKEN_LIMIT)
+            || track_tokens > usize::from(self.tuning.retry_tokens)
+        {
             return Err(
                 "the altitude track has more Retry tokens than available (maximum 3)".to_owned(),
             );
@@ -206,7 +208,9 @@ impl Catalogue {
             if profile.steps.len() < 2 {
                 return Err(invalid(&profile.id, "a profile needs at least two steps"));
             }
-            if profile.steps.iter().filter(|step| step.retry).count() > 3 {
+            if profile.steps.iter().filter(|step| step.retry).count()
+                > usize::from(RETRY_TOKEN_LIMIT)
+            {
                 return Err(invalid(
                     &profile.id,
                     "an altitude track can have at most 3 Retry tokens",

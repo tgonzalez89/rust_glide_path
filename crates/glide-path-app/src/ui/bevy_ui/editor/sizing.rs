@@ -6,12 +6,13 @@ use bevy::prelude::*;
 
 use super::{
     ACCENT, Action, Chrome, Drag, Drawing, ERROR_COLOR, Editor, FOOT, Field, InspectorBody, LEFT,
-    PAGE, PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, button, checkbox, cycle,
-    field_value, placed, property_field, row, text, wrap_rotation,
+    PAGE, PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, artwork, button, checkbox,
+    cycle, field_value, placed, property_field, row, text, wrap_rotation,
 };
 use crate::ui::art::{ArtKey, Board};
 use crate::ui::layout::Rect;
-use crate::ui::skin::{ComponentKind, Skin, WorkspaceItem};
+use crate::ui::skin::editor::WorkspaceItem;
+use crate::ui::skin::{ComponentKind, Skin};
 
 #[derive(Debug, Clone)]
 pub(super) struct Asset {
@@ -24,6 +25,7 @@ pub(super) fn catalogue(skin: &Skin) -> Vec<Asset> {
     let mut assets: Vec<_> = skin
         .art
         .iter()
+        .rev()
         .filter_map(|asset| {
             ComponentKind::of(asset.key).map(|kind| Asset {
                 file: asset.file.clone(),
@@ -51,15 +53,10 @@ fn item_rect(editor: &Editor, item: &WorkspaceItem) -> Option<Rect> {
 }
 
 pub(super) fn properties(editor: &Editor) -> Option<Properties> {
-    let item = editor
-        .document
-        .skin
-        .workspace
-        .get(editor.workspace_selected?)?;
+    let item = editor.document.workspace.get(editor.workspace_selected?)?;
     Some(Properties {
         bounds: item_rect(editor, item)?,
         angle: Some(item.angle),
-        pivot: None,
         step: None,
     })
 }
@@ -68,10 +65,9 @@ pub(super) fn bounds(editor: &Editor) -> Rect {
     let (w, h) = editor.document.skin.board_size(Board::Main);
     editor
         .document
-        .skin
         .workspace
         .iter()
-        .filter_map(|item| item_rect(editor, item).map(|rect| rect.turned(item.angle, None)))
+        .filter_map(|item| item_rect(editor, item).map(|rect| rect.turned(item.angle)))
         .fold(Rect::new(0.0, 0.0, w, h), Rect::union)
 }
 
@@ -178,17 +174,14 @@ fn controls(panel: &mut ChildSpawnerCommands, editor: &Editor) {
     panel.spawn(text("Shared size in main-board units", 16.0));
     let editable = !fixed_reference(editor.component);
     property_field(panel, editor, Field::SizeWidth, "Width", editable);
-    property_field(
-        panel,
-        editor,
-        Field::SizeHeight,
-        if track(editor.component) {
-            "Row pitch"
-        } else {
-            "Height"
-        },
-        editable,
-    );
+    if track(editor.component) {
+        panel.spawn(text(
+            "Aspect ratio is preserved. Measure rows in Track Calibration.",
+            13.0,
+        ));
+    } else {
+        property_field(panel, editor, Field::SizeHeight, "Height", editable);
+    }
     if editable {
         if !track(editor.component) {
             panel.spawn(checkbox(
@@ -198,12 +191,13 @@ fn controls(panel: &mut ChildSpawnerCommands, editor: &Editor) {
             ));
         }
         panel.spawn(button(Action::SizeApply, "Apply shared size"));
+        panel.spawn(button(Action::SizeReset, "Use inherited / default size"));
     } else {
         panel.spawn(text("Main board: locked reference ruler.", 13.0));
     }
     if let Some(item) = editor
         .workspace_selected
-        .and_then(|index| editor.document.skin.workspace.get(index))
+        .and_then(|index| editor.document.workspace.get(index))
     {
         panel.spawn(text(format!("Comparison: {}", item.file), 13.0));
         for (field, label) in [
@@ -248,7 +242,12 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
                 let (w, h) = editor.document.skin.board_size(Board::Main);
                 let node = placed(editor.pan.x, editor.pan.y, w * editor.zoom, h * editor.zoom);
                 if let Some((image, _)) = art.image(ArtKey::Plate(Board::Main)) {
-                    drawing.spawn((node, ImageNode::new(image)));
+                    drawing.spawn(artwork::bundle(
+                        ArtKey::Plate(Board::Main),
+                        image,
+                        screen_bounds(editor, Rect::new(0.0, 0.0, w, h)),
+                        0.0,
+                    ));
                 } else {
                     drawing.spawn((
                         node,
@@ -256,15 +255,16 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
                         children![text("Main board reference", 18.0)],
                     ));
                 }
-                for item in &editor.document.skin.workspace {
+                for item in &editor.document.workspace {
                     if let Some(asset) = asset_for(editor, item)
                         && let Some(bounds) = item_rect(editor, item)
                         && let Some((image, _)) = art.image(asset.art)
                     {
-                        drawing.spawn((
-                            screen_rect(editor, bounds),
-                            ImageNode::new(image),
-                            super::super::animate::resting(item.angle, Vec2::ZERO),
+                        drawing.spawn(artwork::bundle(
+                            asset.art,
+                            image,
+                            screen_bounds(editor, bounds),
+                            item.angle,
                         ));
                     } else {
                         let position =
@@ -299,8 +299,13 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
 }
 
 fn screen_rect(editor: &Editor, rect: Rect) -> Node {
+    let rect = screen_bounds(editor, rect);
+    placed(rect.x, rect.y, rect.w, rect.h)
+}
+
+fn screen_bounds(editor: &Editor, rect: Rect) -> Rect {
     let position = editor.pan + Vec2::new(rect.x, rect.y) * editor.zoom;
-    placed(
+    Rect::new(
         position.x,
         position.y,
         rect.w * editor.zoom,
@@ -311,7 +316,6 @@ fn screen_rect(editor: &Editor, rect: Rect) -> Node {
 pub(super) fn pick(editor: &mut Editor, point: Vec2) {
     let picked = editor
         .document
-        .skin
         .workspace
         .iter()
         .enumerate()
@@ -324,7 +328,7 @@ pub(super) fn pick(editor: &mut Editor, point: Vec2) {
         });
     editor.workspace_selected = picked;
     if let Some(index) = picked
-        && let Some(item) = editor.document.skin.workspace.get(index)
+        && let Some(item) = editor.document.workspace.get(index)
         && let Some(asset) = asset_for(editor, item)
     {
         editor.component = asset.kind;
@@ -354,25 +358,32 @@ pub(super) fn set_properties(editor: &mut Editor, p: Properties) -> Result<(), S
     let kind = editor.component;
     let size = editor.document.skin.component_size(kind);
     let dimensions = if track(kind) {
-        (
-            size.0 * p.bounds.w / before.bounds.w,
-            size.1 * p.bounds.h / before.bounds.h,
-        )
+        let width = if p.bounds.w.total_cmp(&before.bounds.w).is_ne() {
+            size.0 * p.bounds.w / before.bounds.w
+        } else {
+            size.0 * p.bounds.h / before.bounds.h
+        };
+        (width, width)
     } else {
         (p.bounds.w, p.bounds.h)
     };
     let dimensions = constrained_size(editor, dimensions, size);
     let resized = p.bounds.w.total_cmp(&before.bounds.w).is_ne()
         || p.bounds.h.total_cmp(&before.bounds.h).is_ne();
-    editor.document.edit(|skin| {
+    editor.document.edit_workspace(|skin, workspace| {
         if dimensions != size {
-            if let Some((_, current)) = skin.component_sizes.iter_mut().find(|(k, _)| *k == kind) {
+            if let Some(track) = kind.track() {
+                skin.track_widths.retain(|(kind, _)| *kind != track);
+                skin.track_widths.push((track, dimensions.0));
+            } else if let Some((_, current)) =
+                skin.component_sizes.iter_mut().find(|(k, _)| *k == kind)
+            {
                 *current = dimensions;
             } else {
                 skin.component_sizes.push((kind, dimensions));
             }
         }
-        if let Some(item) = skin.workspace.get_mut(index) {
+        if let Some(item) = workspace.get_mut(index) {
             if !resized {
                 item.center = (p.bounds.x + p.bounds.w / 2.0, p.bounds.y + p.bounds.h / 2.0);
             }
@@ -397,6 +408,11 @@ fn constrained_size(editor: &Editor, size: (f32, f32), before: (f32, f32)) -> (f
 pub(super) fn apply(editor: &mut Editor, values: &[(Field, String)]) {
     let result = (|| {
         let width = field_value(editor, values, Field::SizeWidth)?;
+        if track(editor.component) {
+            return editor
+                .document
+                .component_size(editor.component, width, width);
+        }
         let height = field_value(editor, values, Field::SizeHeight)?;
         let before = editor.document.skin.component_size(editor.component);
         let (w, h) = constrained_size(editor, (width, height), before);
@@ -411,10 +427,7 @@ pub(super) fn apply(editor: &mut Editor, values: &[(Field, String)]) {
 pub(super) fn activate(editor: &mut Editor, action: Action) {
     let result = match action {
         Action::Family(direction) => {
-            let families: Vec<_> = ComponentKind::ALL
-                .into_iter()
-                .filter(|kind| editor.assets.iter().any(|asset| asset.kind == *kind))
-                .collect();
+            let families = ComponentKind::ALL;
             if let Some(index) = families.iter().position(|kind| *kind == editor.component) {
                 if let Some(kind) = families.get(cycle(index, families.len(), direction)) {
                     editor.component = *kind;
@@ -434,6 +447,13 @@ pub(super) fn activate(editor: &mut Editor, action: Action) {
             editor.aspect_locked = !editor.aspect_locked;
             Ok(())
         }
+        Action::SizeReset if !fixed_reference(editor.component) => editor.document.edit(|skin| {
+            if let Some(track) = editor.component.track() {
+                skin.track_widths.retain(|(kind, _)| *kind != track);
+            }
+            skin.component_sizes
+                .retain(|(kind, _)| *kind != editor.component);
+        }),
         _ => return,
     };
     if let Err(error) = result {
@@ -443,7 +463,7 @@ pub(super) fn activate(editor: &mut Editor, action: Action) {
 
 pub(super) fn sync_selection(editor: &mut Editor) {
     if let Some(index) = editor.workspace_selected {
-        if let Some(item) = editor.document.skin.workspace.get(index) {
+        if let Some(item) = editor.document.workspace.get(index) {
             if let Some(asset) = asset_for(editor, item) {
                 editor.component = asset.kind;
             }
@@ -466,8 +486,10 @@ fn add(editor: &mut Editor, index: usize) -> Result<(), String> {
         center: (editor.snap(point.x), editor.snap(point.y)),
         angle: 0.0,
     };
-    let index = editor.document.skin.workspace.len();
-    editor.document.edit(|skin| skin.workspace.push(item))?;
+    let index = editor.document.workspace.len();
+    editor
+        .document
+        .edit_workspace(|_, workspace| workspace.push(item))?;
     editor.workspace_selected = Some(index);
     Ok(())
 }
@@ -476,11 +498,11 @@ fn remove(editor: &mut Editor) -> Result<(), String> {
     let index = editor
         .workspace_selected
         .ok_or("Select a comparison to remove")?;
-    if index >= editor.document.skin.workspace.len() {
+    if index >= editor.document.workspace.len() {
         return Err("Comparison no longer exists".into());
     }
-    editor.document.edit(|skin| {
-        skin.workspace.remove(index);
+    editor.document.edit_workspace(|_, workspace| {
+        workspace.remove(index);
     })?;
     editor.workspace_selected = None;
     Ok(())
@@ -492,7 +514,6 @@ fn reorder(editor: &mut Editor, direction: i32) -> Result<(), String> {
         .ok_or("Select a comparison to reorder")?;
     let last = editor
         .document
-        .skin
         .workspace
         .len()
         .checked_sub(1)
@@ -506,9 +527,9 @@ fn reorder(editor: &mut Editor, direction: i32) -> Result<(), String> {
         1 => (index + 1).min(last),
         _ => last,
     };
-    editor.document.edit(|skin| {
-        let item = skin.workspace.remove(index);
-        skin.workspace.insert(destination, item);
+    editor.document.edit_workspace(|_, workspace| {
+        let item = workspace.remove(index);
+        workspace.insert(destination, item);
     })?;
     editor.workspace_selected = Some(destination);
     Ok(())
@@ -518,6 +539,114 @@ fn reorder(editor: &mut Editor, direction: i32) -> Result<(), String> {
 mod tests {
     use super::*;
     use crate::ui::skin::editor::Document;
+
+    #[test]
+    fn asset_palette_keeps_the_highest_priority_track_image() -> Result<(), String> {
+        let mut skin = Skin::parse(crate::ui::skin::TINY_TRACK_SKIN)?;
+        skin.add_id(
+            crate::ui::asset_paths::IdKind::Approach,
+            "same".into(),
+            "track.png".into(),
+        );
+        skin.add_id(
+            crate::ui::asset_paths::IdKind::Approach,
+            "same".into(),
+            "track.png".into(),
+        );
+        let assets = catalogue(&skin);
+        assert_eq!(assets.len(), 1);
+        assert_eq!(
+            assets.first().ok_or("asset")?.art,
+            skin.id_key(crate::ui::asset_paths::IdKind::Approach, "same")
+                .ok_or("highest track")?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn track_sizing_has_only_width_and_preserves_png_aspect_ratio() -> Result<(), String> {
+        let mut editor = editor()?;
+        let mut source = editor.asset_context.clone();
+        let id_kind = crate::ui::asset_paths::IdKind::Approach;
+        source.add_id(id_kind, "test".into(), "test.png".into());
+        let key = source.id_key(id_kind, "test").ok_or("track key")?;
+        let image = source
+            .image_geometry(id_kind, "test", 173, 303)?
+            .ok_or("geometry")?;
+        source
+            .track_images
+            .retain(|(candidate, _)| *candidate != key);
+        source.track_images.push((key, image));
+        editor.assets = catalogue(&source);
+        editor.asset_context = source;
+        let index = editor
+            .assets
+            .iter()
+            .position(|asset| asset.art == key)
+            .ok_or("track asset")?;
+        editor.component = ComponentKind::ApproachTrack;
+        add(&mut editor, index)?;
+        apply(&mut editor, &[(Field::SizeWidth, "346".into())]);
+        let before = properties(&editor).ok_or("comparison")?;
+        assert_eq!((before.bounds.w, before.bounds.h), (346.0, 606.0));
+        let mut changed = before;
+        changed.bounds.h *= 2.0;
+        set_properties(&mut editor, changed)?;
+        let resized = properties(&editor).ok_or("comparison")?;
+        assert_eq!((resized.bounds.w, resized.bounds.h), (692.0, 1212.0));
+        editor.document.undo();
+        assert_eq!(properties(&editor), Some(before));
+        let mut world = World::new();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        chrome(&mut Commands::new(&mut queue, &world), &editor);
+        queue.apply(&mut world);
+        let fields: Vec<_> = world.query::<&Field>().iter(&world).copied().collect();
+        assert!(fields.contains(&Field::SizeWidth));
+        assert!(!fields.contains(&Field::SizeHeight));
+        assert!(
+            editor
+                .document
+                .skin
+                .component_sizes
+                .iter()
+                .all(|(kind, _)| kind.track().is_none())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn missing_artwork_families_remain_editable_and_size_overrides_can_be_removed()
+    -> Result<(), String> {
+        let mut editor = editor()?;
+        editor.component = ComponentKind::Retry;
+        activate(&mut editor, Action::Family(1));
+        assert_eq!(editor.component, ComponentKind::Traffic);
+        let inherited = editor.document.skin.component_size(ComponentKind::Traffic);
+        editor
+            .document
+            .component_size(ComponentKind::Traffic, 99.0, 77.0)?;
+        editor
+            .asset_context
+            .component_sizes
+            .push((ComponentKind::Traffic, (99.0, 77.0)));
+        activate(&mut editor, Action::SizeReset);
+        assert_eq!(
+            editor.document.skin.component_size(ComponentKind::Traffic),
+            inherited
+        );
+        let rect = editor.document.skin.preview_rect(
+            &editor.asset_context,
+            ArtKey::Penguin,
+            Rect::new(0.0, 0.0, 1.0, 1.0),
+        );
+        assert_eq!((rect.w, rect.h), inherited);
+        editor.document.undo();
+        assert_eq!(
+            editor.document.skin.component_size(ComponentKind::Traffic),
+            (99.0, 77.0)
+        );
+        Ok(())
+    }
 
     fn editor() -> Result<Editor, String> {
         let document = Document::open(Path::new(concat!(
@@ -550,7 +679,7 @@ mod tests {
     -> Result<(), String> {
         let mut editor = editor()?;
         add(&mut editor, 0)?;
-        let point = editor.document.skin.workspace.first().ok_or("item")?.center;
+        let point = editor.document.workspace.first().ok_or("item")?.center;
         let local = editor.pan + Vec2::new(point.0, point.1) * editor.zoom;
         let blank = editor.pan - Vec2::splat(1000.0) * editor.zoom;
         super::super::start_drag(&mut editor, blank);
@@ -566,7 +695,7 @@ mod tests {
         editor.document.finish_gesture();
         editor.drag = None;
         remove(&mut editor)?;
-        assert_eq!(editor.document.skin.workspace, []);
+        assert_eq!(editor.document.workspace, []);
         editor.document.undo();
         super::super::start_drag(&mut editor, local);
         assert_eq!(editor.workspace_selected, Some(0));
@@ -647,7 +776,7 @@ mod tests {
         add(&mut editor, 1)?;
         let plates = editor.document.skin.plates.clone();
         let sizes = editor.document.skin.component_sizes.clone();
-        let point = editor.document.skin.workspace.first().ok_or("item")?.center;
+        let point = editor.document.workspace.first().ok_or("item")?.center;
         pick(&mut editor, Vec2::new(point.0, point.1));
         assert_eq!(editor.workspace_selected, Some(1));
         editor.document.finish_gesture();
@@ -655,7 +784,7 @@ mod tests {
         reorder(&mut editor, -2)?;
         assert_eq!(editor.workspace_selected, Some(0));
         assert_eq!(
-            editor.document.skin.workspace.first().ok_or("item")?.file,
+            editor.document.workspace.first().ok_or("item")?.file,
             "pieces/tokens/trainee_2.png"
         );
         pick(&mut editor, Vec2::new(point.0, point.1));
@@ -663,10 +792,11 @@ mod tests {
         assert_eq!(editor.document.skin.plates, plates);
         assert_eq!(editor.document.skin.component_sizes, sizes);
         let roundtrip = Skin::parse(&editor.document.text()?)?;
-        assert_eq!(roundtrip.workspace, editor.document.skin.workspace);
+        assert_eq!(roundtrip.plates, plates);
+        assert!(!editor.document.text()?.contains("workspace"));
         editor.document.undo();
         assert_eq!(
-            editor.document.skin.workspace.first().ok_or("item")?.file,
+            editor.document.workspace.first().ok_or("item")?.file,
             "pieces/tokens/trainee_1.png"
         );
         Ok(())
@@ -679,7 +809,7 @@ mod tests {
         editor.aspect_locked = false;
         add(&mut editor, 0)?;
         add(&mut editor, 1)?;
-        let positions = editor.document.skin.workspace.clone();
+        let positions = editor.document.workspace.clone();
         let plates = editor.document.skin.plates.clone();
         let mut p = properties(&editor).ok_or("properties")?;
         p.bounds.w = 85.0;
@@ -689,9 +819,9 @@ mod tests {
             editor.document.skin.component_size(ComponentKind::Trainee),
             (85.0, 86.0)
         );
-        assert_eq!(editor.document.skin.workspace, positions);
+        assert_eq!(editor.document.workspace, positions);
         assert_eq!(editor.document.skin.plates, plates);
-        for item in &editor.document.skin.workspace {
+        for item in &editor.document.workspace {
             let rect = item_rect(&editor, item).ok_or("rect")?;
             assert_eq!((rect.w, rect.h), (85.0, 86.0));
         }
@@ -707,7 +837,7 @@ mod tests {
             .document
             .component_size(ComponentKind::Trainee, 85.3, 87.7)?;
         add(&mut editor, 0)?;
-        let before = editor.document.skin.workspace.clone();
+        let before = editor.document.workspace.clone();
         let sizes = editor.document.skin.component_sizes.clone();
         let mut p = properties(&editor).ok_or("properties")?;
         p.bounds.x = -1000.0;
@@ -719,7 +849,7 @@ mod tests {
         let fitted = bounds(&editor);
         assert!(fitted.x <= drawn.x && fitted.y <= drawn.y);
         editor.document.undo();
-        assert_eq!(editor.document.skin.workspace, before);
+        assert_eq!(editor.document.workspace, before);
         Ok(())
     }
 }

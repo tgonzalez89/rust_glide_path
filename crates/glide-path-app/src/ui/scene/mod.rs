@@ -159,15 +159,6 @@ impl BoardScene {
         })
     }
 
-    pub(crate) fn pivot(&self, element: &Element) -> Option<(f32, f32)> {
-        let (x, y) = self.layout.pivot(element.at)?;
-        let Some((w, h)) = element.size else {
-            return Some((x, y));
-        };
-        let base = self.layout.get(element.at)?;
-        Some((x * w / base.w, y * h / base.h))
-    }
-
     /// Drawing bounds include out-of-board anchors and rotated pieces, without moving the board origin.
     pub(crate) fn bounds(&self) -> Rect {
         let whole = Rect::new(0.0, 0.0, self.layout.width, self.layout.height);
@@ -179,10 +170,7 @@ impl BoardScene {
             .fold(whole, |bounds, (_, rect)| bounds.union(*rect));
         self.elements
             .iter()
-            .filter_map(|element| {
-                self.rect(element)
-                    .map(|rect| rect.turned(element.turn, self.pivot(element)))
-            })
+            .filter_map(|element| self.rect(element).map(|rect| rect.turned(element.turn)))
             .fold(bounds, Rect::union)
     }
 }
@@ -234,7 +222,12 @@ impl Scene {
                     element.turn = turn;
                 }
                 if let Some(base) = board.layout.get(element.at) {
-                    let rect = layout.component_rect(element.art, base);
+                    let art = match (element.art, element.at) {
+                        // Printed spaces use a transparent overlay, but remain die-sized targets.
+                        (ArtKey::RouteSpace, Anchor::Slot(_)) => ArtKey::Slot(None),
+                        _ => element.art,
+                    };
+                    let rect = layout.component_rect(art, base);
                     if rect != base {
                         element.size = Some((rect.w, rect.h));
                     }
@@ -325,7 +318,7 @@ impl Scene {
             layout
                 .get(first)
                 .zip(self.track_window(board))
-                .map(|(cell, window)| cell.y - window.y)
+                .map(|(cell, window)| -super::layout::track_offset(window, cell).1)
         })
         .fold(0.0, f32::max)
     }
@@ -345,13 +338,13 @@ impl Scene {
                 .iter()
                 .filter_map(|(anchor, rect)| match (board, anchor) {
                     (Board::Route, Anchor::Segment(_)) | (Board::Descent, Anchor::Step(_)) => {
-                        Some(rect.y)
+                        Some(*rect)
                     }
                     _ => None,
                 })
-                .min_by(f32::total_cmp)?;
+                .min_by(|a, b| a.y.total_cmp(&b.y))?;
             let window = self.track_window(board)?;
-            Some(layout.height - top_cell + window.y - frame.height)
+            Some(layout.height + super::layout::track_offset(window, top_cell).1 - frame.height)
         })
         .fold(0.0, f32::max)
     }
@@ -364,7 +357,8 @@ impl Scene {
         };
         let window = self.track_window(board)?;
         let cell = layout.get(current)?;
-        Some((window.x - cell.x, self.preview_height() + window.y - cell.y))
+        let (x, y) = super::layout::track_offset(window, cell);
+        Some((x, self.preview_height() + y))
     }
 
     pub(crate) fn track_window(&self, board: Board) -> Option<Rect> {

@@ -295,8 +295,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
         let preferences = root.join("config").join("preferences.ron");
-        skin(&root, "default", "Skin(version: 6)")?;
-        skin(&root, "custom", "Skin(version: 6)")?;
+        skin(&root, "default", "Skin(version: 10)")?;
+        skin(&root, "custom", "Skin(version: 10)")?;
         let (mut skins, messages) = Skins::at(Some(root.clone()), Ok(preferences.clone()));
         assert_eq!(messages, Vec::<String>::new());
         assert_eq!(skins.names(), ["custom", "default"]);
@@ -331,12 +331,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
         let preferences = root.join("preferences.ron");
-        skin(
-            &root,
-            "default",
-            "Skin(version: 6, plates: [(board: Hand, width: 10, height: 10, anchors: [])])",
-        )?;
-        skin(&root, "custom", "Skin(version: 6)")?;
+        skin(&root, "default", "Skin(version: 10)")?;
+        skin(&root, "custom", "Skin(version: 10)")?;
         for file in [
             "pieces/dice/cpt_4.png",
             "pieces/tokens/traffic.png",
@@ -394,15 +390,15 @@ mod tests {
         skin(
             &root,
             "default",
-            "Skin(version: 6, plates: [(board: Hand, width: 10, height: 10, anchors: [])])",
+            "Skin(version: 10, plates: [(board: Wind, width: 10, height: 10, anchors: [(WindPlane, Point((5, 5)))])])",
         )?;
         skin(
             &root,
             "custom",
-            "Skin(version: 6, plates: [(board: Hand, width: 10, height: 10, anchors: [(HandDie(0), Point((NaN, 5)))])])",
+            "Skin(version: 10, plates: [(board: Wind, width: 10, height: 10, anchors: [(WindPlane, Point((NaN, 5)))])])",
         )?;
-        image(&root, "default", "boards/hand.png", PNG)?;
-        image(&root, "custom", "boards/hand.png", PNG)?;
+        image(&root, "default", "boards/wind.png", PNG)?;
+        image(&root, "custom", "boards/wind.png", PNG)?;
         image(&root, "custom", "pieces/tokens/retry.png", PNG)?;
         let (mut skins, messages) = Skins::at(Some(root.clone()), Ok(root.join("preferences.ron")));
         assert_eq!(messages, Vec::<String>::new());
@@ -410,13 +406,13 @@ mod tests {
         let (art, messages) = skins.load_art(&mut Assets::<Image>::default());
         assert_eq!(
             art.skin
-                .art(ArtKey::Plate(Board::Hand))
+                .art(ArtKey::Plate(Board::Wind))
                 .map(|a| a.file.as_str()),
-            Some("boards/hand.png")
+            Some("boards/wind.png")
         );
         assert_eq!(
             art.skin
-                .plate(Board::Hand)
+                .plate(Board::Wind)
                 .ok_or("missing default geometry")?
                 .width,
             10.0
@@ -433,6 +429,56 @@ mod tests {
     }
 
     #[test]
+    fn calibration_overrides_apply_to_inherited_tracks_and_invalid_ones_report_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = scratch()?;
+        skin(&root, "default", crate::ui::skin::TINY_TRACK_SKIN)?;
+        image(&root, "default", "tracks/approach/a.png", PNG)?;
+        let custom = crate::ui::skin::TINY_TRACK_SKIN.replace(
+            "traffic: (-0.5, 0, 1, 0.5)",
+            "traffic: (0.25, 0.1, 0.5, 0.3)",
+        );
+        skin(&root, "custom", &custom)?;
+        let (mut skins, messages) = Skins::at(Some(root.clone()), Ok(root.join("preferences.ron")));
+        assert!(messages.is_empty(), "{messages:?}");
+        skins.select(Some("custom".into()))?;
+        let (art, messages) = skins.load_art(&mut Assets::<Image>::default());
+        assert!(messages.is_empty(), "{messages:?}");
+        let key = art
+            .skin
+            .id_key(IdKind::Approach, "a")
+            .ok_or("inherited track")?;
+        let definition = art.skin.track_image(key).ok_or("geometry")?.definition();
+        assert!(matches!(definition.content,
+            crate::ui::skin::track::Content::Approach { traffic: (x, _, _, _) } if (x - 0.25).abs() < 0.001));
+        skin(
+            &root,
+            "custom",
+            &custom.replace("height: 0.5", "height: 0.6"),
+        )?;
+        let (art, messages) = skins.load_art(&mut Assets::<Image>::default());
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("retaining lower-layer calibration")),
+            "{messages:?}"
+        );
+        let key = art
+            .skin
+            .id_key(IdKind::Approach, "a")
+            .ok_or("fallback track")?;
+        assert_eq!(
+            art.skin
+                .track_image(key)
+                .ok_or("fallback geometry")?
+                .family_size(),
+            (1.0, 0.5)
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn illustrated_board_geometry_falls_back_as_a_unit() -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
         let geometry = include_str!("../../../tests/fixtures/board-geometry.ron");
@@ -441,16 +487,14 @@ mod tests {
         image(&root, "custom", "boards/main.png", PNG_2X)?;
         image(&root, "custom", "pieces/tokens/focus.png", PNG)?;
         for (manifest, expected) in [
-            ("Skin(version: 6)".to_owned(), "requires board geometry"),
+            ("Skin(version: 10)".to_owned(), "requires board geometry"),
             (
-                geometry
-                    .replace("(Axis, Point((304, 247))),", "")
-                    .replace("pivots: [(Axis, (0.5, 0.5))],", ""),
+                geometry.replace("(Axis, Point((304, 247))),", ""),
                 "missing Axis",
             ),
             (
-                geometry.replace("(Axis, (0.5, 0.5))", "(IcyOrigin, (0.5, 0.5))"),
-                "pivot is invalid",
+                geometry.replace("board: Main,", "board: Main, axis_step: Some(0),"),
+                "axis_step",
             ),
         ] {
             skin(&root, "custom", &manifest)?;
@@ -512,8 +556,8 @@ mod tests {
             &root,
             "custom",
             &geometry.replace(
-                "Skin(version: 6, plates:",
-                "Skin(version: 6, component_sizes: [(Board(Icy), (804, 466))], plates:",
+                "Skin(version: 10, plates:",
+                "Skin(version: 10, component_sizes: [(Board(Icy), (804, 466))], plates:",
             ),
         )?;
         image(&root, "default", "boards/main.png", PNG)?;
@@ -756,7 +800,7 @@ mod tests {
     fn preference_errors_are_reported_without_discarding_session_selection()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
-        skin(&root, "default", "Skin(version: 6)")?;
+        skin(&root, "default", "Skin(version: 10)")?;
         let preferences = root.join("preferences.ron");
         std::fs::write(&preferences, "not valid RON")?;
         let (mut skins, messages) = Skins::at(Some(root.clone()), Ok(preferences.clone()));
@@ -782,8 +826,8 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let root = scratch()?;
         let preferences = root.join("preferences.ron");
-        skin(&root, "default", "Skin(version: 6)")?;
-        skin(&root, "custom", "Skin(version: 6)")?;
+        skin(&root, "default", "Skin(version: 10)")?;
+        skin(&root, "custom", "Skin(version: 10)")?;
         image(&root, "custom", "pieces/tokens/retry.png", PNG)?;
         let (skins, _) = Skins::at(Some(root.clone()), Ok(preferences.clone()));
         let mut images = Assets::<Image>::default();

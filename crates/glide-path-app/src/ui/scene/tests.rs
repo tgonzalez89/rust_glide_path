@@ -144,17 +144,14 @@ fn reference_geometry_preserves_original_board_positions() -> Result<(), String>
         }
         for (old, new) in pairs {
             for (anchor, expected) in old.anchors() {
-                if matches!(anchor, Anchor::FocusToken(_) | Anchor::RetryToken(_)) {
+                if matches!(
+                    anchor,
+                    Anchor::FocusToken(_) | Anchor::RetryToken(_) | Anchor::SlotLight(_)
+                ) {
                     continue;
                 }
                 let actual = new.get(*anchor).ok_or_else(|| format!("{id} {anchor:?}"))?;
-                let area = matches!(
-                    anchor,
-                    Anchor::Board
-                        | Anchor::ApproachWindow
-                        | Anchor::DescentWindow
-                        | Anchor::SlotLight(_)
-                );
+                let area = matches!(anchor, Anchor::Board);
                 let origin = matches!(anchor, Anchor::IcyOrigin | Anchor::ModuleOrigin(_));
                 let pairs = if area {
                     vec![
@@ -199,8 +196,7 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
         .replace(
             "(Slot((station: Attitude, index: 0)), Point((142, 156)))",
             "(Slot((station: Attitude, index: 0)), Point((255, 175)))",
-        )
-        .replace("(Axis, (0.5, 0.5))", "(Axis, (0.4, 0.6))");
+        );
     let mut skin = Skin::parse(&text)?;
     let fixture = fixture_skin()?;
     skin.art = fixture.art;
@@ -214,7 +210,6 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
         main.get(Anchor::Slot(slot)),
         Some(crate::ui::layout::Rect::new(254.5, 174.5, 1.0, 1.0))
     );
-    assert_eq!(main.pivot(Anchor::Axis), Some((0.4, 0.6)));
     assert_eq!(
         layout.module_board(Board::Fuel, &view).ok_or("fuel")?.width,
         118.0
@@ -248,7 +243,7 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
     );
     let mut changed = view.clone();
     changed.low = 12;
-    changed.focus_tokens = 7;
+    changed.focus_tokens = 3;
     assert_ne!(
         layout.main(&changed).and_then(|b| b.get(Anchor::LowMarker)),
         main.get(Anchor::LowMarker)
@@ -256,8 +251,14 @@ fn custom_geometry_controls_live_pieces_and_board_scaling() -> Result<(), String
     assert!(
         layout
             .main(&changed)
-            .and_then(|b| b.get(Anchor::FocusToken(6)))
+            .and_then(|b| b.get(Anchor::FocusToken(2)))
             .is_some()
+    );
+    assert!(
+        layout
+            .main(&changed)
+            .and_then(|b| b.get(Anchor::FocusToken(3)))
+            .is_none()
     );
     Ok(())
 }
@@ -271,8 +272,8 @@ fn configured_marker_angles_and_supply_positions_follow_live_state() -> Result<(
             1,
         )
         .replacen(
-            "size: 36, columns: 6, fill: 0.9",
-            "size: 36, columns: 6, fill: 0.9, positions: [(55, 745), (95, 795)]",
+            "(Focus, [(42.2, 742.2), (78.2, 742.2), (114.2, 742.2)])",
+            "(Focus, [(55, 745), (95, 795), (135, 795)])",
             1,
         );
     let mut skin = Skin::parse(&text)?;
@@ -578,7 +579,7 @@ fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(),
         .ok_or("track")?;
     assert!((header.y + header.h - track.y).abs() < 0.01);
     let rows = u16::try_from(view.route.segments.len()).map_err(|e| e.to_string())?;
-    let source_height = 96.0 * f32::from(rows) + 15.0;
+    let source_height = 96.0 * f32::from(rows) + 10.0;
     for (index, _) in view.route.segments.iter().enumerate() {
         let row = view.route.segments.len() - 1 - index;
         let tile = before
@@ -587,7 +588,7 @@ fn illustrated_track_and_header_slide_together_with_live_traffic() -> Result<(),
             .get(Anchor::Segment(index))
             .ok_or("tile")?;
         let row = u16::try_from(row).map_err(|e| e.to_string())?;
-        let image_row = track.y + (5.0 + 96.0 * f32::from(row)) * track.h / source_height;
+        let image_row = track.y + 96.0 * f32::from(row) * track.h / source_height;
         assert!((image_row - tile.y).abs() < 0.01);
     }
     Ok(())
@@ -598,14 +599,14 @@ fn custom_openings_align_both_track_kinds_through_every_position() -> Result<(),
     use crate::ui::asset_paths::IdKind;
     let text = include_str!("../../../tests/fixtures/board-geometry.ron")
         .replace(
-            "(ApproachWindow, (112.5, 5, 155, 90))",
-            "(ApproachWindow, (20, 20, 180, 110))",
+            "(ApproachWindow, Point((190, 50)))",
+            "(ApproachWindow, Point((110, 75)))",
         )
         .replace(
-            "(DescentWindow, (341.5, 5, 155, 90))",
-            "(DescentWindow, (320, 30, 200, 80))",
+            "(DescentWindow, Point((419, 50)))",
+            "(DescentWindow, Point((420, 70)))",
         )
-        .replace("pitch: 96, bottom: 10", "pitch: 120, bottom: 10");
+        .replace("bottom: 10, height: 96", "bottom: 10, height: 120");
     let fixture = fixture_skin()?;
     let mut skin = Skin::parse(&text)?;
     skin.art = fixture
@@ -626,15 +627,6 @@ fn custom_openings_align_both_track_kinds_through_every_position() -> Result<(),
         view.descent.id.clone(),
         "altitude.png".into(),
     );
-    let altitude_key = skin
-        .id_key(IdKind::Altitude, &view.descent.id)
-        .ok_or("altitude")?;
-    skin.track_images
-        .iter_mut()
-        .find(|(key, _)| *key == altitude_key)
-        .ok_or("geometry")?
-        .1
-        .bind_profile()?;
     for main in [false, true] {
         for illustrated in [false, true] {
             let mut variant = skin.clone();
@@ -698,8 +690,12 @@ fn check_track_alignment(
             let window = scene.track_window(board).ok_or("window")?;
             let cell = cells.get(anchor).ok_or("cell")?;
             let (left, top) = scene.track_position(board).ok_or("position")?;
-            assert!((left + cell.x - window.x).abs() < 0.01);
-            assert!((top + cell.y - scene.preview_height() - window.y).abs() < 0.01);
+            assert!((left + cell.x + cell.w / 2.0 - window.x - window.w / 2.0).abs() < 0.01);
+            assert!(
+                (top + cell.y + cell.h / 2.0 - scene.preview_height() - window.y - window.h / 2.0)
+                    .abs()
+                    < 0.01
+            );
         }
         let header = scene
             .route
@@ -742,12 +738,6 @@ fn illustrated_altitude_tracks_follow_live_retry_without_inspecting_printing() -
     let key = skin
         .id_key(IdKind::Altitude, &view.descent.id)
         .ok_or("altitude")?;
-    skin.track_images
-        .iter_mut()
-        .find(|(candidate, _)| *candidate == key)
-        .ok_or("geometry")?
-        .1
-        .bind_profile()?;
     let build_scene = |view: &CockpitView| {
         build(
             Input {
@@ -907,7 +897,7 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
     assert_eq!(initial.panel.elements.len(), 1);
     for slot in &view.panel.slots {
         let spot = element(main, Anchor::Slot(slot.id))?;
-        assert!(matches!(spot.art, ArtKey::MainSlot(_)));
+        assert_eq!(spot.art, ArtKey::RouteSpace);
         assert!(
             main.rect(spot)
                 .ok_or("slot rect")?
@@ -915,7 +905,7 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
         );
     }
     let flap = SlotId::new(StationKind::Flaps, 2);
-    assert_eq!(element(main, Anchor::Slot(flap))?.label, "3/4");
+    assert_eq!(element(main, Anchor::Slot(flap))?.label, "");
     let gear = SlotId::new(StationKind::Gear, 0);
     let before = main.layout.get(Anchor::LowMarker).ok_or("low marker")?;
     let off = main
@@ -936,9 +926,10 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
     view.retry = 1;
     let changed = main_scene(&view, &[])?;
     let main = changed.main.as_ref().ok_or("no main board")?;
+    assert!(element(main, Anchor::SlotLight(gear)).is_err());
     assert_eq!(
-        element(main, Anchor::SlotLight(gear))?.art,
-        ArtKey::MainLight(true)
+        element(main, Anchor::SlotSwitch(gear, true))?.art,
+        ArtKey::Switch
     );
     let on = main
         .layout
@@ -983,6 +974,135 @@ fn main_board_tracks_live_state_and_places_core_controls() -> Result<(), String>
 }
 
 #[test]
+fn illustrated_spaces_keep_die_sized_hit_targets_after_selecting_a_die() -> Result<(), String> {
+    use crate::ui::skin::ComponentKind;
+    let mut skin = fixture_skin()?;
+    skin.component_sizes
+        .push((ComponentKind::Die, (53.0, 57.0)));
+    for id in [
+        "S00".to_owned(),
+        scenario_with(ModuleTag::Fuel)?,
+        scenario_with(ModuleTag::IcyRunway)?,
+    ] {
+        let view = placing(&id)?.view(CPT);
+        let steps = [Step::Die(*view.hand.first().ok_or("die")?)];
+        let choices = view.options(&steps);
+        let scene = build(
+            Input {
+                view: &view,
+                choices: &choices,
+                steps: &steps,
+                marked: &[],
+            },
+            &SkinLayout(&skin),
+        );
+        let mut playable = 0;
+        for board in scene.boards() {
+            for element in &board.elements {
+                if matches!(element.at, Anchor::Slot(_)) && element.art == ArtKey::RouteSpace {
+                    let rect = board.rect(element).ok_or("slot rectangle")?;
+                    assert_eq!((rect.w, rect.h), (53.0, 57.0), "{id}: {:?}", element.at);
+                    if element.click.is_some() {
+                        assert_eq!(element.look, Look::Playable);
+                        playable += 1;
+                    }
+                }
+            }
+        }
+        assert!(playable > 0, "{id}: no playable spaces");
+    }
+    Ok(())
+}
+
+#[test]
+fn generated_cards_and_dice_reflow_around_their_authored_sizes() -> Result<(), String> {
+    use crate::ui::skin::ComponentKind;
+    for size in [(306.0, 201.0), (600.0, 260.0), (100.0, 150.0)] {
+        let mut skin = fixture_skin()?;
+        skin.component_sizes = vec![
+            (ComponentKind::AbilityCard, size),
+            (ComponentKind::Die, (70.0, 65.0)),
+        ];
+        let mut view = placing("S00")?.view(CPT);
+        view.abilities.in_play = AbilityId::ALL.to_vec();
+        let scene = build(
+            Input {
+                view: &view,
+                choices: &[],
+                steps: &[],
+                marked: &[],
+            },
+            &SkinLayout(&skin),
+        );
+        let cards = view
+            .abilities
+            .in_play
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let card = scene
+                    .modules
+                    .elements
+                    .iter()
+                    .find(|e| e.art == ArtKey::Ability(*id))
+                    .ok_or("card")?;
+                let rect = scene.modules.rect(card).ok_or("card rectangle")?;
+                assert_eq!((rect.w, rect.h), size);
+                assert!(
+                    rect.inside(
+                        &scene
+                            .modules
+                            .layout
+                            .get(Anchor::Board)
+                            .ok_or("modules bounds")?
+                    )
+                );
+                for at in [Anchor::CardTitle(index), Anchor::CardDescription(index)] {
+                    let text = element(&scene.modules, at)?;
+                    assert!(
+                        scene
+                            .modules
+                            .rect(text)
+                            .ok_or("text rectangle")?
+                            .inside(&rect),
+                        "{size:?}: {at:?} outside {rect:?}"
+                    );
+                }
+                Ok(rect)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        for (index, rect) in cards.iter().enumerate() {
+            for next in cards.iter().skip(index + 1) {
+                assert!(
+                    rect.x + rect.w <= next.x
+                        || next.x + next.w <= rect.x
+                        || rect.y + rect.h <= next.y
+                        || next.y + next.h <= rect.y,
+                    "cards overlap: {rect:?}, {next:?}"
+                );
+            }
+        }
+        let dice = scene
+            .hand
+            .elements
+            .iter()
+            .filter(|e| matches!(e.at, Anchor::HandDie(_)))
+            .map(|e| scene.hand.rect(e).ok_or("die rectangle"))
+            .collect::<Result<Vec<_>, _>>()?;
+        for pair in dice.windows(2) {
+            let [left, right] = pair else {
+                return Err("dice pair".into());
+            };
+            assert!(
+                left.x + left.w < right.x,
+                "dice overlap: {left:?}, {right:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn illustrated_board_keeps_printed_slots_and_lights_visible() -> Result<(), String> {
     let view = placing("S00")?.view(CPT);
     let skin = fixture_skin()?;
@@ -1021,15 +1141,61 @@ fn illustrated_board_keeps_printed_slots_and_lights_visible() -> Result<(), Stri
 }
 
 #[test]
-fn main_board_fits_large_token_supplies() -> Result<(), String> {
+fn ice_brakes_uses_printed_indicator_covers_but_preserves_procedural_lights() -> Result<(), String>
+{
+    let view = placing(&scenario_with(ModuleTag::IcyRunway)?)?.view(CPT);
+    let scene = main_scene(&view, &[])?;
+    let main = scene.main.as_ref().ok_or("illustrated main")?;
+    assert!(
+        !main
+            .elements
+            .iter()
+            .any(|e| matches!(e.art, ArtKey::MainLight(_)))
+    );
+    for index in 0..3 {
+        let cover = element(main, Anchor::BrakeCover(index))?;
+        assert_eq!(cover.art, ArtKey::BrakeCover);
+        assert!(main.rect(cover).is_some());
+        assert!(
+            main.layout
+                .get(Anchor::SlotLight(SlotId::new(StationKind::Brakes, index)))
+                .is_none()
+        );
+    }
+    let mut panel = view.panel.clone();
+    panel
+        .slots
+        .retain(|slot| crate::ui::layout::main_station(slot.id.station));
+    let procedural = super::boards::main(
+        Input {
+            view: &view,
+            choices: &[],
+            steps: &[],
+            marked: &[],
+        },
+        CodeLayout::main_board(&view),
+        &panel,
+    );
+    assert_eq!(
+        count(&procedural, |e| matches!(e.art, ArtKey::MainLight(_))),
+        10
+    );
+    for piece in &procedural.elements {
+        assert!(procedural.rect(piece).is_some(), "{piece:?}");
+    }
+    Ok(())
+}
+
+#[test]
+fn main_board_places_the_full_physical_token_supplies() -> Result<(), String> {
     let mut view = placing("S00")?.view(CPT);
-    view.focus_tokens = 7;
-    view.retry = 8;
+    view.focus_tokens = 3;
+    view.retry = 3;
     let many = main_scene(&view, &[])?;
     let main = many.main.as_ref().ok_or("no main board")?;
     for (count, anchor) in [
-        (7, Anchor::FocusToken as fn(usize) -> Anchor),
-        (8, Anchor::RetryToken as fn(usize) -> Anchor),
+        (3, Anchor::FocusToken as fn(usize) -> Anchor),
+        (3, Anchor::RetryToken as fn(usize) -> Anchor),
     ] {
         let rects = (0..count)
             .map(|n| main.layout.get(anchor(n)).ok_or("token rect"))

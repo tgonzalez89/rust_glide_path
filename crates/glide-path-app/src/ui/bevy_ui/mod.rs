@@ -5,6 +5,7 @@
 //! line (with the clock) is refreshed every frame.
 
 mod animate;
+mod artwork;
 mod draw;
 pub(super) mod editor;
 mod play;

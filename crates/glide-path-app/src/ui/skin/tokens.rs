@@ -6,17 +6,14 @@ use crate::ui::art::{ArtKey, Board};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
 pub(crate) enum ComponentKind {
     Board(Board),
-    PlayerDie,
-    TrafficDie,
+    Die,
     Trainee,
     FuelLeak,
     Focus,
     Retry,
     Traffic,
-    Penguin,
     Fault,
     Blocker,
-    #[serde(alias = "BlueDrag", alias = "OrangeDrag", alias = "Brake")]
     PlaneMarker,
     Fuel,
     Switch,
@@ -29,22 +26,28 @@ pub(crate) enum ComponentKind {
 }
 
 impl ComponentKind {
+    pub(crate) const fn track(self) -> Option<super::track::Kind> {
+        match self {
+            Self::ApproachTrack => Some(super::track::Kind::Approach),
+            Self::AltitudeTrack => Some(super::track::Kind::Altitude),
+            _ => None,
+        }
+    }
+
     #[cfg(feature = "bevy")]
-    pub(crate) const ALL: [Self; 25] = [
+    pub(crate) const ALL: [Self; 23] = [
         Self::Board(Board::Main),
         Self::Board(Board::Fuel),
         Self::Board(Board::Trainee),
         Self::Board(Board::Icy),
         Self::Board(Board::Faults),
         Self::Board(Board::Wind),
-        Self::PlayerDie,
-        Self::TrafficDie,
+        Self::Die,
         Self::Trainee,
         Self::FuelLeak,
         Self::Focus,
         Self::Retry,
         Self::Traffic,
-        Self::Penguin,
         Self::Fault,
         Self::Blocker,
         Self::PlaneMarker,
@@ -73,14 +76,12 @@ impl ComponentKind {
             {
                 Self::Board(board)
             }
-            ArtKey::Die(..) => Self::PlayerDie,
-            ArtKey::TrafficFace(_) | ArtKey::TrafficDie => Self::TrafficDie,
+            ArtKey::Die(..) | ArtKey::TrafficFace(_) | ArtKey::TrafficDie => Self::Die,
             ArtKey::TraineeToken(_) => Self::Trainee,
             ArtKey::FuelLeakMarker => Self::FuelLeak,
             ArtKey::Focus => Self::Focus,
             ArtKey::Retry => Self::Retry,
-            ArtKey::Traffic => Self::Traffic,
-            ArtKey::Penguin => Self::Penguin,
+            ArtKey::Traffic | ArtKey::Penguin => Self::Traffic,
             ArtKey::Fault(_) => Self::Fault,
             ArtKey::Blocker => Self::Blocker,
             ArtKey::DragMarker(_) | ArtKey::BrakeMarker => Self::PlaneMarker,
@@ -106,14 +107,12 @@ impl ComponentKind {
             Self::Board(Board::Faults) => "Fault board",
             Self::Board(Board::Wind) => "Wind board",
             Self::Board(_) => "Board",
-            Self::PlayerDie => "Player dice",
-            Self::TrafficDie => "Traffic dice",
+            Self::Die => "Dice (player / traffic)",
             Self::Trainee => "Trainee tokens",
             Self::FuelLeak => "Fuel leak marker",
             Self::Focus => "Focus tokens",
             Self::Retry => "Retry tokens",
-            Self::Traffic => "Traffic tokens",
-            Self::Penguin => "Penguin tokens",
+            Self::Traffic => "Traffic tokens (airplane / penguin)",
             Self::Fault => "Alarm tokens",
             Self::Blocker => "Blocker tokens",
             Self::PlaneMarker => "Plane markers (blue / orange / red)",
@@ -129,31 +128,18 @@ impl ComponentKind {
     }
 }
 
-type Sizes = Vec<(ComponentKind, (f32, f32))>;
-
-pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Sizes, D::Error> {
-    let values = Vec::<(ComponentKind, (f32, f32))>::deserialize(deserializer)?;
-    let mut sizes = Vec::new();
-    for (kind, size) in values {
-        if kind == ComponentKind::PlaneMarker
-            && let Some((_, previous)) = sizes.iter().find(|(candidate, _)| *candidate == kind)
-        {
-            if *previous != size {
-                return Err(serde::de::Error::custom(
-                    "blue/orange/red markers now share one PlaneMarker size; replace conflicting marker entries with one shared size",
-                ));
-            }
-        } else {
-            sizes.push((kind, size));
-        }
-    }
-    Ok(sizes)
-}
-
 pub(super) fn check(sizes: &[(ComponentKind, (f32, f32))]) -> Result<(), String> {
     for (index, (kind, (width, height))) in sizes.iter().enumerate() {
+        if kind.track().is_some() {
+            return Err("track sizes use track_widths; vertical scaling is not supported".into());
+        }
+        if let ComponentKind::Board(board) = kind
+            && !super::geometry::illustrated(*board)
+        {
+            return Err(format!(
+                "{board:?} is generated and has no physical board size"
+            ));
+        }
         if !width.is_finite() || !height.is_finite() || *width <= 0.0 || *height <= 0.0 {
             return Err(format!("{kind:?} size must be finite and positive"));
         }
@@ -171,10 +157,45 @@ mod tests {
     use glide_path_rules::Seat;
 
     #[test]
-    fn existing_marker_sizes_consolidate_and_all_colours_resize_together() -> Result<(), String> {
+    fn dice_and_traffic_variants_follow_their_shared_family_sizes() -> Result<(), String> {
         let mut skin = Skin::parse(
-            "Skin(version: 6, component_sizes: [(BlueDrag, (19, 30)), (OrangeDrag, (19, 30)), (Brake, (19, 30))])",
+            "Skin(version: 10, component_sizes: [(Die, (53, 53)), (Traffic, (40, 40))])",
         )?;
+        for (dice_size, traffic_size) in
+            [((53.0, 53.0), (40.0, 40.0)), ((61.0, 57.0), (36.0, 42.0))]
+        {
+            for (kind, size) in &mut skin.component_sizes {
+                *size = if *kind == ComponentKind::Die {
+                    dice_size
+                } else {
+                    traffic_size
+                };
+            }
+            let base = Rect::new(100.0, 200.0, 1.0, 1.0);
+            for face in 1..=6 {
+                for art in [
+                    ArtKey::Die(Seat::Captain, face),
+                    ArtKey::Die(Seat::FirstOfficer, face),
+                    ArtKey::TrafficFace(face),
+                ] {
+                    let rect = skin.component_rect(art, base);
+                    assert_eq!((rect.w, rect.h), dice_size, "{art:?}");
+                }
+            }
+            let rect = skin.component_rect(ArtKey::TrafficDie, base);
+            assert_eq!((rect.w, rect.h), dice_size);
+            for art in [ArtKey::Traffic, ArtKey::Penguin] {
+                let rect = skin.component_rect(art, base);
+                assert_eq!((rect.w, rect.h), traffic_size, "{art:?}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn all_marker_colours_resize_together_and_legacy_aliases_are_rejected() -> Result<(), String> {
+        let mut skin =
+            Skin::parse("Skin(version: 10, component_sizes: [(PlaneMarker, (19, 30))])")?;
         assert_eq!(skin.component_sizes.len(), 1);
         for size in [(19.0, 30.0), (25.0, 40.0)] {
             skin.component_sizes.first_mut().ok_or("markers")?.1 = size;
@@ -189,9 +210,9 @@ mod tests {
         }
         assert!(
             Skin::parse(
-                "Skin(version: 6, component_sizes: [(BlueDrag, (19, 30)), (Brake, (20, 30))])"
+                "Skin(version: 10, component_sizes: [(BlueDrag, (19, 30)), (Brake, (20, 30))])"
             )
-            .is_err_and(|error| error.contains("one shared size"))
+            .is_err_and(|error| error.contains("BlueDrag"))
         );
         Ok(())
     }

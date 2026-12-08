@@ -565,12 +565,40 @@ fn each_broken_definition_is_rejected() {
 
 #[test]
 fn unused_profile_cannot_have_more_than_three_retry_tokens() {
-    let mut invalid = profile("P", 4);
-    for step in &mut invalid.steps {
-        step.retry = true;
+    for count in [3, 4] {
+        let mut candidate = profile("P", count);
+        for step in &mut candidate.steps {
+            step.retry = true;
+        }
+        let result = Catalogue::new(Vec::new(), vec![candidate], Vec::new());
+        if count == 3 {
+            assert!(result.is_ok());
+        } else {
+            assert!(
+                matches!(result, Err(DataError::Invalid { .. }))
+                    && result
+                        .err()
+                        .is_some_and(|error| error.to_string().contains("3 Retry tokens"))
+            );
+        }
     }
-    let result = Catalogue::new(Vec::new(), vec![invalid], Vec::new());
-    assert!(matches!(result, Err(DataError::Invalid { .. })));
+}
+
+#[test]
+fn physical_token_limits_reject_oversized_scenarios() -> Result<(), DataError> {
+    let scenario = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))?
+        .scenario("S00")?;
+    for (focus, retry, valid) in [(3, 3, true), (4, 3, false), (6, 3, false), (3, 4, false)] {
+        let mut candidate = scenario.clone();
+        candidate.tuning.focus_capacity = focus;
+        candidate.tuning.retry_tokens = retry;
+        assert_eq!(
+            candidate.validate().is_ok(),
+            valid,
+            "{focus} Focus, {retry} Retry"
+        );
+    }
+    Ok(())
 }
 
 #[test]

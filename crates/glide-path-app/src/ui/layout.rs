@@ -20,6 +20,56 @@ pub(crate) fn wind_step() -> f32 {
     360.0 / units(glide_path_rules::Tuning::default().wind_values.len())
 }
 
+/// Align the current track space's centre with the board opening's centre.
+pub(crate) fn track_offset(window: Rect, space: Rect) -> (f32, f32) {
+    (
+        window.x + (window.w - space.w) / 2.0 - space.x,
+        window.y + (window.h - space.h) / 2.0 - space.y,
+    )
+}
+
+/// Fixed cell centres within a capacity bucket; physical pieces are never shrunk.
+pub(crate) fn traffic_grid(region: Rect, tokens: u8, size: (f32, f32)) -> Vec<Rect> {
+    let capacity = usize::from(tokens).div_ceil(4) * 4;
+    if capacity == 0 {
+        return Vec::new();
+    }
+    let (columns, rows) = (1..=capacity)
+        .filter(|columns| capacity.is_multiple_of(*columns))
+        .map(|columns| (columns, capacity / columns))
+        .max_by(|(ac, ar), (bc, br)| {
+            let fit = |columns, rows| {
+                (region.w / units(columns) / size.0).min(region.h / units(rows) / size.1)
+            };
+            fit(*ac, *ar).total_cmp(&fit(*bc, *br))
+        })
+        .unwrap_or((1, capacity));
+    let (cw, ch) = (region.w / units(columns), region.h / units(rows));
+    (0..usize::from(tokens))
+        .map(|index| {
+            Rect::new(
+                region.x + (units(index % columns) + 0.5) * cw - size.0 / 2.0,
+                region.y + (units(index / columns) + 0.5) * ch - size.1 / 2.0,
+                size.0,
+                size.1,
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn place_traffic(layout: &mut BoardLayout, route: &Route, size: (f32, f32)) {
+    for (index, segment) in route.segments.iter().enumerate() {
+        if let Some(region) = layout.get(Anchor::SegmentTraffic(index)) {
+            for (token, bounds) in traffic_grid(region, segment.traffic, size)
+                .into_iter()
+                .enumerate()
+            {
+                layout.replace(Anchor::SegmentTrafficPiece(index, token), bounds);
+            }
+        }
+    }
+}
+
 /// A rectangle in board pixels, from the board's top-left corner.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Rect {
@@ -74,8 +124,8 @@ impl Rect {
         )
     }
 
-    pub(crate) fn turned(self, degrees: f32, pivot: Option<(f32, f32)>) -> Self {
-        let (px, py) = pivot.unwrap_or((self.w / 2.0, self.h / 2.0));
+    pub(crate) fn turned(self, degrees: f32) -> Self {
+        let (px, py) = (self.w / 2.0, self.h / 2.0);
         let (sin, cos) = degrees.to_radians().sin_cos();
         let points = [(0.0, 0.0), (self.w, 0.0), (0.0, self.h), (self.w, self.h)].map(|(x, y)| {
             (
@@ -100,7 +150,6 @@ pub(crate) struct BoardLayout {
     pub(crate) height: f32,
     pub(crate) axis_step: f32,
     anchors: Vec<(Anchor, Rect)>,
-    pivots: Vec<(Anchor, (f32, f32))>,
     turns: Vec<(Anchor, f32)>,
 }
 
@@ -113,7 +162,6 @@ impl BoardLayout {
             height,
             axis_step: DEFAULT_AXIS_STEP,
             anchors: vec![(Anchor::Board, Rect::new(0.0, 0.0, width, height))],
-            pivots: Vec::new(),
             turns: Vec::new(),
         }
     }
@@ -139,10 +187,6 @@ impl BoardLayout {
             rect.w *= sx;
             rect.h *= sy;
         }
-        for (_, (x, y)) in &mut self.pivots {
-            *x *= sx;
-            *y *= sy;
-        }
     }
 
     pub(crate) fn shift_content_down(&mut self, dy: f32) {
@@ -156,10 +200,6 @@ impl BoardLayout {
         }
     }
 
-    pub(crate) fn set_pivot(&mut self, anchor: Anchor, pivot: (f32, f32)) {
-        self.pivots.push((anchor, pivot));
-    }
-
     pub(crate) fn set_turn(&mut self, anchor: Anchor, degrees: f32) {
         self.turns.push((anchor, degrees));
     }
@@ -169,14 +209,6 @@ impl BoardLayout {
             .iter()
             .find(|(a, _)| *a == anchor)
             .map_or(0.0, |(_, turn)| *turn)
-    }
-
-    /// Pivot relative to the anchor's top-left, in display pixels.
-    pub(crate) fn pivot(&self, anchor: Anchor) -> Option<(f32, f32)> {
-        self.pivots
-            .iter()
-            .find(|(a, _)| *a == anchor)
-            .map(|(_, p)| *p)
     }
 
     /// Where `anchor` is, if this board has it.
@@ -199,16 +231,6 @@ impl BoardLayout {
             layout.put(*anchor, *rect);
         }
         layout
-    }
-
-    /// The anchors `needed` has and `self` lacks.
-    pub(crate) fn missing(&self, needed: &Self) -> Vec<Anchor> {
-        needed
-            .anchors
-            .iter()
-            .map(|(anchor, _)| *anchor)
-            .filter(|anchor| self.get(*anchor).is_none())
-            .collect()
     }
 }
 
@@ -361,6 +383,29 @@ fn grid(count: usize, per_row: usize, height: f32, top: f32) -> (Vec<Rect>, f32)
         .collect();
     let rows = count.div_ceil(per_row);
     (rects, units(rows).mul_add(height + GAP, -GAP).max(0.0))
+}
+
+fn card_grid(count: usize, (width, height): (f32, f32), top: f32) -> (Vec<Rect>, f32) {
+    let columns = (1..=count)
+        .take_while(|n| units(*n).mul_add(width + GAP, -GAP) <= MODULES_W - 2.0 * PAD)
+        .last()
+        .unwrap_or(1);
+    let rects = (0..count)
+        .map(|n| {
+            Rect::new(
+                units(n % columns).mul_add(width + GAP, PAD),
+                units(n / columns).mul_add(height + GAP, top),
+                width,
+                height,
+            )
+        })
+        .collect();
+    (
+        rects,
+        units(count.div_ceil(columns))
+            .mul_add(height + GAP, -GAP)
+            .max(0.0),
+    )
 }
 
 /// Anchors computed from the data, for the code-drawn boards.
@@ -702,21 +747,6 @@ impl Layout for CodeLayout {
                 Anchor::SegmentTraffic(index),
                 Rect::new(x + 4.0, y + 18.0, 48.0, 44.0),
             );
-            let count = usize::from(segment.traffic);
-            let columns = count.clamp(1, 4);
-            let rows = count.div_ceil(columns).max(1);
-            let size = (44.0 / units(rows)).min(12.0);
-            for k in 0..count {
-                layout.put(
-                    Anchor::SegmentTrafficPiece(index, k),
-                    Rect::new(
-                        units(k % columns).mul_add(size, x + 4.0),
-                        units(k / columns).mul_add(size, y + 18.0),
-                        size,
-                        size,
-                    ),
-                );
-            }
             layout.put(
                 Anchor::SegmentDice(index),
                 Rect::new(x + 62.0, y + 6.0, 56.0, 18.0),
@@ -733,6 +763,7 @@ impl Layout for CodeLayout {
                 );
             }
         }
+        place_traffic(&mut layout, route, (12.0, 12.0));
         layout
     }
 
@@ -749,21 +780,10 @@ impl Layout for CodeLayout {
             let x = PAD;
             let y = units(n - 1 - index).mul_add(HEIGHT + GAP, PAD);
             layout.put(Anchor::Segment(index), Rect::new(x, y, WIDTH, HEIGHT));
-            let count = usize::from(segment.traffic);
-            let columns = count.clamp(1, 6);
-            let rows = count.div_ceil(columns).max(1);
-            let size = (28.0 / units(rows)).min(12.0);
-            for k in 0..count {
-                layout.put(
-                    Anchor::SegmentTrafficPiece(index, k),
-                    Rect::new(
-                        units(k % columns).mul_add(size, x + 36.0),
-                        units(k / columns).mul_add(size, y + 4.0),
-                        size,
-                        size,
-                    ),
-                );
-            }
+            layout.put(
+                Anchor::SegmentTraffic(index),
+                Rect::new(x + 36.0, y + 4.0, 72.0, 28.0),
+            );
             layout.put(
                 Anchor::SegmentDice(index),
                 Rect::new(x + 112.0, y + 8.0, 40.0, 20.0),
@@ -780,6 +800,7 @@ impl Layout for CodeLayout {
                 );
             }
         }
+        place_traffic(&mut layout, route, (12.0, 12.0));
         layout
     }
 
@@ -927,6 +948,15 @@ impl Layout for CodeLayout {
     }
 
     fn modules(&self, rows: &[Row]) -> BoardLayout {
+        Self::modules_with_card_size(rows, None)
+    }
+}
+
+impl CodeLayout {
+    pub(crate) fn modules_with_card_size(
+        rows: &[Row],
+        card_size: Option<(f32, f32)>,
+    ) -> BoardLayout {
         let mut anchors = Vec::new();
         let mut top = PAD;
         let (mut badges, mut cards) = (0, 0);
@@ -959,7 +989,10 @@ impl Layout for CodeLayout {
                     used
                 }
                 Row::Cards(count) => {
-                    let (rects, used) = grid(count, CARDS_PER_ROW, CARD_H, top);
+                    let (rects, used) = card_size.map_or_else(
+                        || grid(count, CARDS_PER_ROW, CARD_H, top),
+                        |size| card_grid(count, size, top),
+                    );
                     for rect in rects {
                         anchors.push((Anchor::Card(cards), rect));
                         anchors.push((
@@ -1001,7 +1034,11 @@ impl Layout for CodeLayout {
         } else {
             top - GAP + PAD
         };
-        let mut layout = BoardLayout::new(Board::Modules, MODULES_W, height);
+        let width = anchors
+            .iter()
+            .map(|(_, rect)| rect.x + rect.w + PAD)
+            .fold(MODULES_W, f32::max);
+        let mut layout = BoardLayout::new(Board::Modules, width, height);
         for (anchor, rect) in anchors {
             layout.put(anchor, rect);
         }
@@ -1011,6 +1048,60 @@ impl Layout for CodeLayout {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn traffic_cells_are_stable_row_major_and_bucketed_for_the_full_rules_range() {
+        let region = Rect::new(0.0, 0.0, 100.0, 100.0);
+        assert_eq!(traffic_grid(region, 0, (20.0, 20.0)), Vec::new());
+        let first = traffic_grid(region, 4, (20.0, 20.0));
+        assert_eq!(
+            first.iter().map(|r| (r.x, r.y)).collect::<Vec<_>>(),
+            [(15.0, 15.0), (65.0, 15.0), (15.0, 65.0), (65.0, 65.0)]
+        );
+        let mut previous = Vec::new();
+        for count in 1_u8..=u8::MAX {
+            let cells = traffic_grid(region, count, (20.0, 20.0));
+            assert_eq!(cells.len(), usize::from(count));
+            assert_eq!(
+                cells.iter().map(|r| (r.w, r.h)).collect::<Vec<_>>(),
+                vec![(20.0, 20.0); cells.len()]
+            );
+            if count % 4 != 1 {
+                assert_eq!(cells.get(..previous.len()), Some(previous.as_slice()));
+            } else if let Some(old) = previous.first() {
+                assert_ne!(cells.first(), Some(old));
+            }
+            assert!(cells.windows(2).all(|pair| {
+                pair.first()
+                    .zip(pair.get(1))
+                    .is_some_and(|(a, b)| b.y > a.y || ((b.y - a.y).abs() < 0.0001 && b.x > a.x))
+            }));
+            previous = cells;
+        }
+    }
+
+    #[test]
+    fn traffic_grid_uses_token_aspect_and_preserves_oversized_physical_dimensions() {
+        let region = Rect::new(0.0, 0.0, 120.0, 120.0);
+        let wide = traffic_grid(region, 4, (40.0, 10.0));
+        let tall = traffic_grid(region, 4, (10.0, 40.0));
+        assert!(wide.windows(2).all(|p| {
+            p.first()
+                .zip(p.get(1))
+                .is_some_and(|(a, b)| (a.x - b.x).abs() < 0.0001 && b.y > a.y)
+        }));
+        assert!(tall.windows(2).all(|p| {
+            p.first()
+                .zip(p.get(1))
+                .is_some_and(|(a, b)| (a.y - b.y).abs() < 0.0001 && b.x > a.x)
+        }));
+        let huge = traffic_grid(region, 4, (200.0, 200.0));
+        assert_eq!(
+            huge.iter().map(|r| (r.w, r.h)).collect::<Vec<_>>(),
+            vec![(200.0, 200.0); huge.len()]
+        );
+        assert!(huge.iter().any(|r| !r.inside(&region)));
+    }
+
     use glide_path_rules::{Catalogue, Scenario};
 
     use super::*;

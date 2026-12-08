@@ -1,6 +1,8 @@
 //! Standalone editing mode using the game's decoded artwork and reference coordinates.
 
+mod calibration;
 mod sizing;
+mod tracks;
 
 use std::path::Path;
 
@@ -18,8 +20,9 @@ use rand::seq::SliceRandom;
 
 use super::draw::SkinArt;
 use super::widgets::text_box;
-use super::{ACCENT, BACKGROUND, BUTTON, ERROR_COLOR, PANEL, TEXT_COLOR};
+use super::{ACCENT, BACKGROUND, BUTTON, ERROR_COLOR, PANEL, TEXT_COLOR, artwork};
 use crate::ui::art::{Anchor, ArtKey, Board};
+use crate::ui::layout::Rect;
 use crate::ui::skin::editor::{Document, Properties, Target, targets, wrap_rotation};
 use crate::ui::skin::{ComponentKind, Skin};
 
@@ -59,10 +62,14 @@ enum Action {
     Order(i32),
     Aspect,
     SizeApply,
+    SizeReset,
+    Calibrate,
+    Calibration(calibration::Command),
     PreviewTurn(i32),
     PreviewReset,
+    TrackAsset(i32),
+    TrackStep(i32),
     FineTuning,
-    CustomPivot,
     Apply,
     Undo,
     Redo,
@@ -78,15 +85,18 @@ enum Field {
     Width,
     Height,
     Angle,
-    PivotX,
-    PivotY,
     Step,
     SizeWidth,
     SizeHeight,
+    Calibration(calibration::Dimension),
 }
 
 #[derive(Debug, Clone, Copy)]
 enum Drag {
+    RowTop {
+        start: Vec2,
+        properties: Properties,
+    },
     Move {
         start: Vec2,
         properties: Properties,
@@ -102,9 +112,6 @@ enum Drag {
     Rotate {
         last: f32,
         turn: f32,
-        properties: Properties,
-    },
-    Pivot {
         properties: Properties,
     },
 }
@@ -130,12 +137,15 @@ struct Editor {
     faults_face_up: bool,
     fault_order: [FaultId; FaultId::ALL.len()],
     sizing_screen: bool,
+    calibration_screen: bool,
+    calibration: calibration::State,
     component: ComponentKind,
     assets: Vec<sizing::Asset>,
     asset_context: Skin,
     workspace_selected: Option<usize>,
     aspect_locked: bool,
     preview_turn: f32,
+    track_previews: tracks::Previews,
     fine_tuning: bool,
     inspector_scroll: f32,
     errors: Vec<(Field, String)>,
@@ -161,12 +171,15 @@ impl Editor {
             faults_face_up: false,
             fault_order: FaultId::ALL,
             sizing_screen: false,
+            calibration_screen: false,
+            calibration: calibration::State::default(),
             component: ComponentKind::Trainee,
             assets: Vec::new(),
             asset_context: Skin::default(),
             workspace_selected: None,
             aspect_locked: true,
             preview_turn: 0.0,
+            track_previews: tracks::Previews::default(),
             fine_tuning: false,
             inspector_scroll: 0.0,
             errors: Vec::new(),
@@ -176,7 +189,7 @@ impl Editor {
     }
 
     fn target(&self) -> Option<Target> {
-        if self.sizing_screen {
+        if self.sizing_screen || self.calibration_screen {
             return None;
         }
         targets(self.document.skin.plates.get(self.board)?)
@@ -185,6 +198,9 @@ impl Editor {
     }
 
     fn properties(&self) -> Option<Properties> {
+        if self.calibration_screen {
+            return calibration::properties(self);
+        }
         if self.sizing_screen {
             return sizing::properties(self);
         }
@@ -236,7 +252,7 @@ impl Editor {
     fn indicator(&self) -> bool {
         self.target()
             .zip(self.document.skin.plates.get(self.board))
-            .is_some_and(|(target, plate)| target.supports_pivot(plate))
+            .is_some_and(|(target, plate)| target.is_indicator(plate))
     }
 
     fn selection_changed(&mut self) {
@@ -245,7 +261,24 @@ impl Editor {
         self.errors.clear();
     }
 
+    fn cycle_board(&mut self, direction: i32) {
+        self.board = cycle(self.board, self.document.skin.plates.len(), direction);
+        self.selected = 0;
+        self.page = 0;
+        self.selection_changed();
+        self.fit();
+    }
+
+    fn select_target(&mut self, index: usize) {
+        self.selected = index;
+        self.selection_changed();
+        if matches!(self.target(), Some(Target::Origin(_))) {
+            self.fit();
+        }
+    }
+
     fn toggle_sizes(&mut self) {
+        self.calibration_screen = false;
         self.sizing_screen = !self.sizing_screen;
         self.page = if self.sizing_screen {
             0
@@ -257,6 +290,7 @@ impl Editor {
     }
 
     fn open_component(&mut self, kind: ComponentKind) {
+        self.calibration_screen = false;
         self.component = kind;
         self.sizing_screen = true;
         self.workspace_selected = None;
@@ -293,6 +327,12 @@ impl Editor {
     }
 
     fn value(&self, field: Field) -> Option<f32> {
+        if let Field::Calibration(dimension) = field {
+            return calibration::value(self, dimension);
+        }
+        if self.calibration_screen {
+            return calibration::local_value(self, field);
+        }
         if matches!(field, Field::SizeWidth | Field::SizeHeight) {
             let (width, height) = self.document.skin.component_size(self.component_kind()?);
             return Some(if field == Field::SizeWidth {
@@ -309,27 +349,33 @@ impl Editor {
             Field::Width => p.bounds.w,
             Field::Height => p.bounds.h,
             Field::Angle => p.angle?,
-            Field::PivotX => p.pivot.map_or(p.bounds.w / 2.0, |v| v.0),
-            Field::PivotY => p.pivot.map_or(p.bounds.h / 2.0, |v| v.1),
             Field::Step => p.step?,
-            Field::SizeWidth | Field::SizeHeight => return None,
+            Field::SizeWidth | Field::SizeHeight | Field::Calibration(_) => return None,
         })
     }
 
     fn centered(&self) -> bool {
         self.sizing_screen
+            || (self.calibration_screen && !calibration::is_area(self))
             || self
                 .target()
                 .is_some_and(|target| !matches!(target, Target::Origin(_)) && !self.area())
     }
 
     fn area(&self) -> bool {
+        if self.calibration_screen {
+            return calibration::is_area(self);
+        }
         self.target()
             .zip(self.document.skin.plates.get(self.board))
             .is_some_and(|(target, plate)| target.is_area(plate))
     }
 
     fn fit(&mut self) {
+        if self.calibration_screen {
+            self.fit_bounds(calibration::bounds(self));
+            return;
+        }
         if self.sizing_screen {
             let bounds = sizing::bounds(self);
             self.fit_bounds(bounds);
@@ -344,29 +390,22 @@ impl Editor {
                     Some((index, p))
                 })
                 .fold(
-                    crate::ui::layout::Rect::new(0.0, 0.0, plate.width, plate.height),
+                    Rect::new(0.0, 0.0, plate.width, plate.height),
                     |bounds, (index, p)| {
                         let turn = if index == self.selected {
                             self.sample_turn(p)
                         } else {
                             p.angle.unwrap_or(0.0)
                         };
-                        let bounds = bounds.union(p.bounds).union(p.bounds.turned(turn, p.pivot));
-                        p.pivot.map_or(bounds, |(x, y)| {
-                            bounds.union(crate::ui::layout::Rect::new(
-                                p.bounds.x + x,
-                                p.bounds.y + y,
-                                1.0,
-                                1.0,
-                            ))
-                        })
+                        bounds.union(p.bounds).union(p.bounds.turned(turn))
                     },
                 );
+            let bounds = tracks::bounds(self).map_or(bounds, |track| bounds.union(track));
             self.fit_bounds(bounds);
         }
     }
 
-    fn fit_bounds(&mut self, bounds: crate::ui::layout::Rect) {
+    fn fit_bounds(&mut self, bounds: Rect) {
         self.zoom = ((self.viewport.x - 32.0) / bounds.w)
             .min((self.viewport.y - 32.0) / bounds.h)
             .max(0.01);
@@ -376,6 +415,14 @@ impl Editor {
     }
 
     fn change(&mut self, properties: Properties) {
+        if self.calibration_screen {
+            self.message = match calibration::change(self, properties) {
+                Ok(()) => "Edited track calibration.".to_owned(),
+                Err(error) => format!("Not applied: {error}"),
+            };
+            self.canvas_dirty = true;
+            return;
+        }
         if self.sizing_screen {
             sizing::change(self, properties);
             return;
@@ -394,8 +441,19 @@ impl Editor {
 
     fn save(&mut self) {
         match self.document.save() {
-            Ok(backup) => {
-                self.message = format!("Saved. Original backed up to {}", backup.display());
+            Ok(backups) => {
+                self.message = if backups.is_empty() {
+                    "Saved.".to_owned()
+                } else {
+                    format!(
+                        "Saved. Originals backed up to {}",
+                        backups
+                            .iter()
+                            .map(|path| path.display().to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    )
+                };
                 self.closing = false;
             }
             Err(error) => self.message = format!("Save failed: {error}"),
@@ -669,9 +727,17 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 },
             ));
             bar.spawn(button(Action::Fit, "Fit board"));
+            bar.spawn(button(
+                Action::Calibrate,
+                if editor.calibration_screen {
+                    "Back to boards"
+                } else {
+                    "Track Calibration"
+                },
+            ));
             if editor.sizing_screen {
                 bar.spawn(button(Action::Remove, "Remove comparison"));
-            } else {
+            } else if !editor.calibration_screen {
                 bar.spawn(button(
                     Action::Samples,
                     if editor.samples {
@@ -690,7 +756,7 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 "Fine tuning (fractions)",
                 editor.fine_tuning,
             ));
-            if !editor.sizing_screen {
+            if !editor.sizing_screen && !editor.calibration_screen {
                 bar.spawn(checkbox(
                     Action::AllElements,
                     "Show all elements",
@@ -701,6 +767,10 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 bar.spawn(button(Action::Discard, "Discard & close"));
             }
         });
+    if editor.calibration_screen {
+        calibration::chrome(commands, editor);
+        return;
+    }
     if editor.sizing_screen {
         sizing::chrome(commands, editor);
         return;
@@ -785,7 +855,7 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 (Field::Width, "Width"),
                 (Field::Height, "Height"),
             ] {
-                if matches!(field, Field::X | Field::Y) || editor.area() {
+                if (matches!(field, Field::X | Field::Y) || editor.area()) && target != Target::BoardRotation {
                     property_field(inspector, editor, field, label, true);
                 }
             }
@@ -793,7 +863,7 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 if editor.document.skin.plates.iter().any(|p| p.board == board) {
                     inspector.spawn(text(format!("Plain {board:?} board preview.\nSize: {} x {} (set in Component Sizes).\nOrigin is the board's top-left in Main coordinates.", p.bounds.w, p.bounds.h), 12.0));
                 } else {
-                    inspector.spawn((text(format!("No {board:?} plate geometry in this skin; preview size is unavailable."), 12.0), TextColor(ERROR_COLOR)));
+                    inspector.spawn(text(format!("No {board:?} plate geometry in this skin; preview size is unavailable."), 12.0)).insert(TextColor(ERROR_COLOR));
                 }
             }
             if p.angle.is_some() {
@@ -802,22 +872,11 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
             if p.step.is_some() {
                 property_field(inspector, editor, Field::Step, "Step deg", true);
             }
-            if target.supports_pivot(plate) {
-                inspector.spawn(checkbox(Action::CustomPivot, "Custom pivot (advanced)", p.pivot.is_some()));
-                inspector.spawn(text(
-                    format!("Center: ({}, {}).\nPivot is LOCAL to this space, not board X/Y.", p.bounds.w / 2.0, p.bounds.h / 2.0),
-                    12.0,
-                ));
-                if p.pivot.is_some() {
-                    property_field(inspector, editor, Field::PivotX, "Pivot X", true);
-                    property_field(inspector, editor, Field::PivotY, "Pivot Y", true);
-                    inspector.spawn(text("Drag the red pivot point to move it.", 12.0));
-                }
-            }
             inspector.spawn(button(Action::Apply, "Apply properties"));
+            tracks::controls(inspector, editor);
             component_controls(inspector, editor);
             inspector.spawn((ValidationMessage, text("", 12.0))).insert(TextColor(ERROR_COLOR));
-            if target.supports_pivot(plate) {
+            if target.is_indicator(plate) {
                 inspector.spawn(text(format!("Preview deg: {}", editor.preview_turn), 14.0));
                 inspector.spawn(row()).with_children(|r| {
                     r.spawn(button(Action::PreviewTurn(-1), "Rotate -"));
@@ -911,6 +970,9 @@ fn draw_sample(
     target: Target,
     p: Properties,
 ) {
+    if target == Target::BoardRotation {
+        return;
+    }
     if matches!(target, Target::Origin(board) if !editor.document.skin.plates.iter().any(|p| p.board == board))
     {
         return;
@@ -919,19 +981,19 @@ fn draw_sample(
     let zoom = editor.zoom;
     let position = editor.pan + Vec2::new(b.x, b.y) * zoom;
     let node = placed(position.x, position.y, b.w * zoom, b.h * zoom);
-    if let Some((image, _)) = editor.sample_art(target).and_then(|key| art.image(key)) {
-        let pivot = p.pivot.map_or(Vec2::ZERO, |(x, y)| {
-            Vec2::new(x - b.w / 2.0, y - b.h / 2.0) * zoom
-        });
+    if let Some(key) = editor.sample_art(target)
+        && let Some((image, _)) = art.image(key)
+    {
         let turn = if editor.target() == Some(target) {
             editor.sample_turn(p)
         } else {
             p.angle.unwrap_or(0.0)
         };
-        drawing.spawn((
-            node,
-            ImageNode::new(image),
-            super::animate::resting(turn, pivot),
+        drawing.spawn(artwork::bundle(
+            key,
+            image,
+            Rect::new(position.x, position.y, b.w * zoom, b.h * zoom),
+            turn,
         ));
     } else if matches!(target, Target::Origin(_)) {
         drawing.spawn((
@@ -956,6 +1018,10 @@ fn draw_samples(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &SkinA
 }
 
 fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &SkinArt) {
+    if editor.calibration_screen {
+        calibration::draw(commands, parent, editor, art);
+        return;
+    }
     if editor.sizing_screen {
         sizing::draw(commands, parent, editor, art);
         return;
@@ -975,21 +1041,10 @@ fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &S
                 },
             ))
             .with_children(|drawing| {
-                let image_node = placed(
-                    editor.pan.x,
-                    editor.pan.y,
-                    plate.width * zoom,
-                    plate.height * zoom,
-                );
-                if let Some((image, _)) = art.image(ArtKey::Plate(plate.board)) {
-                    drawing.spawn((image_node, ImageNode::new(image)));
-                } else {
-                    drawing.spawn((
-                        image_node,
-                        BackgroundColor(PANEL),
-                        children![text("Board image missing", 18.0)],
-                    ));
-                }
+                drawing
+                    .spawn(artwork::track_layer())
+                    .with_children(|behind| tracks::draw(behind, editor, art));
+                draw_board_image(drawing, editor, art);
                 draw_samples(drawing, editor, art);
                 for (index, target) in targets(plate).iter().enumerate() {
                     let Some(p) = editor.target_properties(*target) else {
@@ -998,6 +1053,11 @@ fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &S
                     let b = p.bounds;
                     let position = editor.pan + Vec2::new(b.x, b.y) * zoom;
                     let selected = index == editor.selected;
+                    if target.is_track_alignment(plate) {
+                        let center = position + Vec2::new(b.w, b.h) * zoom / 2.0;
+                        draw_alignment(drawing, center, selected);
+                        continue;
+                    }
                     let origin = matches!(target, Target::Origin(_));
                     let (w, h) = if origin && !selected && !editor.show_all {
                         (8.0, 8.0)
@@ -1034,28 +1094,60 @@ fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &S
                                 BackgroundColor(Color::srgb(1.0, 0.85, 0.15)),
                             ));
                         }
-                        if p.angle.is_some() || target.supports_pivot(plate) {
+                        if p.angle.is_some() || target.is_indicator(plate) {
                             drawing.spawn((
                                 placed(position.x - 22.0, position.y - 22.0, 18.0, 18.0),
                                 BackgroundColor(ACCENT),
                                 children![text("R", 12.0)],
                             ));
                         }
-                        if let Some((x, y)) = p.pivot {
-                            drawing.spawn((
-                                placed(
-                                    position.x + x * zoom - 3.0,
-                                    position.y + y * zoom - 3.0,
-                                    6.0,
-                                    6.0,
-                                ),
-                                BackgroundColor(ERROR_COLOR),
-                            ));
-                        }
                     }
                 }
             });
     });
+}
+
+fn draw_alignment(drawing: &mut ChildSpawnerCommands, center: Vec2, selected: bool) {
+    let color = if selected {
+        Color::srgb(1.0, 0.85, 0.15)
+    } else {
+        ACCENT.with_alpha(0.65)
+    };
+    for (width, height) in [(16.0, 2.0), (2.0, 16.0)] {
+        drawing.spawn((
+            placed(
+                center.x - width / 2.0,
+                center.y - height / 2.0,
+                width,
+                height,
+            ),
+            BackgroundColor(color),
+        ));
+    }
+}
+
+fn draw_board_image(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &SkinArt) {
+    let Some(plate) = editor.document.skin.plates.get(editor.board) else {
+        return;
+    };
+    let size = Vec2::new(plate.width, plate.height) * editor.zoom;
+    let bounds = Rect::new(editor.pan.x, editor.pan.y, size.x, size.y);
+    let key = ArtKey::Plate(plate.board);
+    if let Some((image, _)) = art.image(key) {
+        let rotating = editor.target() == Some(Target::BoardRotation);
+        drawing.spawn(artwork::bundle(
+            key,
+            image,
+            bounds,
+            if rotating { editor.preview_turn } else { 0.0 },
+        ));
+    } else {
+        drawing.spawn((
+            placed(bounds.x, bounds.y, bounds.w, bounds.h),
+            BackgroundColor(PANEL),
+            children![text("Board image missing", 18.0)],
+        ));
+    }
 }
 
 fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Result<f32, String> {
@@ -1089,30 +1181,26 @@ fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Res
 
 fn edited_properties(editor: &Editor, values: &[(Field, String)]) -> Result<Properties, String> {
     let mut p = editor.properties().ok_or("No selected space")?;
-    p.bounds.x = field_value(editor, values, Field::X)?
-        - if editor.centered() {
-            p.bounds.w / 2.0
-        } else {
-            0.0
-        };
-    p.bounds.y = field_value(editor, values, Field::Y)?
-        - if editor.centered() {
-            p.bounds.h / 2.0
-        } else {
-            0.0
-        };
+    if editor.target() != Some(Target::BoardRotation) {
+        p.bounds.x = field_value(editor, values, Field::X)?
+            - if editor.centered() {
+                p.bounds.w / 2.0
+            } else {
+                0.0
+            };
+        p.bounds.y = field_value(editor, values, Field::Y)?
+            - if editor.centered() {
+                p.bounds.h / 2.0
+            } else {
+                0.0
+            };
+    }
     if editor.area() {
         p.bounds.w = field_value(editor, values, Field::Width)?;
         p.bounds.h = field_value(editor, values, Field::Height)?;
     }
     if p.angle.is_some() {
         p.angle = Some(field_value(editor, values, Field::Angle)?);
-    }
-    if p.pivot.is_some() {
-        p.pivot = Some((
-            field_value(editor, values, Field::PivotX)?,
-            field_value(editor, values, Field::PivotY)?,
-        ));
     }
     if p.step.is_some() {
         p.step = Some(field_value(editor, values, Field::Step)?);
@@ -1137,6 +1225,12 @@ fn input_errors(editor: &Editor, values: &[(Field, String)]) -> Vec<(Field, Stri
         errors.extend(
             [Field::X, Field::Y, Field::Width, Field::Height].map(|field| (field, error.clone())),
         );
+    }
+    if errors.is_empty()
+        && editor.calibration_screen
+        && let Err(error) = calibration::edited(editor, values)
+    {
+        errors.push((Field::Calibration(calibration::Dimension::Height), error));
     }
     errors
 }
@@ -1173,7 +1267,8 @@ fn validate_fields(
 fn activate(
     event: On<Activate>,
     actions: Query<&Action>,
-    mut fields: Query<(&Field, &mut EditableText)>,
+    mut fields: Query<(&Field, &mut EditableText), Without<calibration::ProfileInput>>,
+    profiles: Query<&EditableText, With<calibration::ProfileInput>>,
     mut editor: ResMut<Editor>,
     mut focus: ResMut<InputFocus>,
     mut exit: MessageWriter<AppExit>,
@@ -1188,20 +1283,8 @@ fn activate(
         .map(|(field, text)| (*field, text.value().to_string()))
         .collect();
     match *action {
-        Action::Board(direction) => {
-            editor.board = cycle(editor.board, editor.document.skin.plates.len(), direction);
-            editor.selected = 0;
-            editor.page = 0;
-            editor.selection_changed();
-            editor.fit();
-        }
-        Action::Select(index) => {
-            editor.selected = index;
-            editor.selection_changed();
-            if matches!(editor.target(), Some(Target::Origin(_))) {
-                editor.fit();
-            }
-        }
+        Action::Board(direction) => editor.cycle_board(direction),
+        Action::Select(index) => editor.select_target(index),
         Action::Page(direction) => {
             if editor.sizing_screen {
                 editor.page = cycle(
@@ -1218,6 +1301,22 @@ fn activate(
         Action::AllElements => editor.show_all = !editor.show_all,
         Action::FlipFaults => editor.flip_faults(),
         Action::Sizes => editor.toggle_sizes(),
+        Action::Calibrate => {
+            if editor.calibration_screen {
+                editor.calibration_screen = false;
+                editor.selection_changed();
+                editor.fit();
+            } else {
+                let window = tracks::selected_window(&editor);
+                calibration::open(&mut editor, window);
+            }
+        }
+        Action::Calibration(command) => {
+            let profile = profiles.iter().next().map(|text| text.value().to_string());
+            if let Err(error) = calibration::activate(&mut editor, command, profile.as_deref()) {
+                editor.message = format!("Not applied: {error}");
+            }
+        }
         Action::Component(kind) => editor.open_component(kind),
         Action::SizeApply => {
             sizing::apply(&mut editor, &values);
@@ -1226,22 +1325,11 @@ fn activate(
         | Action::Asset(_)
         | Action::Remove
         | Action::Order(_)
-        | Action::Aspect => {
+        | Action::Aspect
+        | Action::SizeReset => {
             sizing::activate(&mut editor, *action);
         }
         Action::FineTuning => editor.fine_tuning = !editor.fine_tuning,
-        Action::CustomPivot => {
-            if let Some(mut p) = editor.properties()
-                && editor.indicator()
-            {
-                p.pivot = if p.pivot.is_some() {
-                    None
-                } else {
-                    Some((p.bounds.w / 2.0, p.bounds.h / 2.0))
-                };
-                editor.change(p);
-            }
-        }
         Action::PreviewTurn(direction) => {
             editor.preview_turn = wrap_rotation(
                 editor.preview_turn
@@ -1253,6 +1341,7 @@ fn activate(
             );
         }
         Action::PreviewReset => editor.preview_turn = 0.0,
+        Action::TrackAsset(_) | Action::TrackStep(_) => tracks::activate(&mut editor, *action),
         Action::Undo => editor.document.undo(),
         Action::Redo => editor.document.redo(),
         Action::Save => editor.save(),
@@ -1275,6 +1364,13 @@ fn activate(
 }
 
 fn apply_properties(editor: &mut Editor, values: &[(Field, String)]) {
+    if editor.calibration_screen {
+        editor.message = match calibration::apply(editor, values) {
+            Ok(()) => "Applied track calibration.".to_owned(),
+            Err(error) => format!("Not applied: {error}; restored last valid calibration."),
+        };
+        return;
+    }
     let result = edited_properties(editor, values).and_then(|p| {
         if editor.sizing_screen {
             return sizing::set_properties(editor, p);
@@ -1307,18 +1403,23 @@ fn apply_on_enter(
     keys: Res<ButtonInput<KeyCode>>,
     focus: Res<InputFocus>,
     fields: Query<&Field>,
+    profiles: Query<(), With<calibration::ProfileInput>>,
     actions: Query<(Entity, &Action)>,
     mut commands: Commands,
 ) {
     if !(keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter)) {
         return;
     }
-    let Some(field) = focus.get().and_then(|entity| fields.get(entity).ok()) else {
-        return;
-    };
-    let apply = match field {
-        Field::SizeWidth | Field::SizeHeight => Action::SizeApply,
-        _ => Action::Apply,
+    let apply = match focus.get() {
+        Some(entity) if profiles.contains(entity) => {
+            Action::Calibration(calibration::Command::Profile)
+        }
+        Some(entity) => match fields.get(entity) {
+            Ok(Field::SizeWidth | Field::SizeHeight) => Action::SizeApply,
+            Ok(_) => Action::Apply,
+            Err(_) => return,
+        },
+        None => return,
     };
     if let Some((entity, _)) = actions.iter().find(|(_, action)| **action == apply) {
         commands.trigger(Activate { entity });
@@ -1335,6 +1436,10 @@ fn apply_on_enter(
     clippy::too_many_arguments,
     reason = "Editor input needs mouse, keyboard, focus and close requests"
 )]
+#[expect(
+    clippy::type_complexity,
+    reason = "Bevy filter identifies numeric and profile text inputs"
+)]
 fn input(
     windows: Query<&Window, With<PrimaryWindow>>,
     buttons: Res<ButtonInput<MouseButton>>,
@@ -1343,7 +1448,7 @@ fn input(
     mut wheel: MessageReader<MouseWheel>,
     mut closes: MessageReader<WindowCloseRequested>,
     mut focus: ResMut<InputFocus>,
-    fields: Query<&Field>,
+    fields: Query<(), Or<(With<Field>, With<calibration::ProfileInput>)>>,
     mut editor: ResMut<Editor>,
     mut exit: MessageWriter<AppExit>,
     mut inspector: Query<(&ComputedNode, &mut UiTransform), With<InspectorBody>>,
@@ -1410,6 +1515,10 @@ fn input(
 
 fn start_drag(editor: &mut Editor, local: Vec2) {
     let point = (local - editor.pan) / editor.zoom;
+    if editor.calibration_screen {
+        calibration::pick(editor, point);
+        return;
+    }
     if let Some(p) = editor.properties() {
         if matches!(editor.target(), Some(Target::Origin(_)))
             && ((point.x >= p.bounds.x
@@ -1428,14 +1537,6 @@ fn start_drag(editor: &mut Editor, local: Vec2) {
                 properties: p,
             });
             return;
-        }
-        if let Some((x, y)) = p.pivot {
-            let pivot = Vec2::new(p.bounds.x + x, p.bounds.y + y);
-            if (point - pivot).length() * editor.zoom <= 9.0 {
-                editor.document.begin_gesture();
-                editor.drag = Some(Drag::Pivot { properties: p });
-                return;
-            }
         }
         if p.angle.is_some() || editor.indicator() {
             let handle = Vec2::new(p.bounds.x, p.bounds.y) - Vec2::splat(13.0 / editor.zoom);
@@ -1467,8 +1568,12 @@ fn start_drag(editor: &mut Editor, local: Vec2) {
         sizing::pick(editor, point);
         return;
     }
+    pick_board(editor, point);
+}
+
+fn pick_board(editor: &mut Editor, point: Vec2) {
     if let Some(plate) = editor.document.skin.plates.get(editor.board) {
-        // Prefer small spaces over overlapping dials and supply areas.
+        // Prefer small spaces over overlapping dials.
         let picked = targets(plate)
             .iter()
             .enumerate()
@@ -1481,7 +1586,14 @@ fn start_drag(editor: &mut Editor, local: Vec2) {
                     p.bounds.w = 8.0 / editor.zoom;
                     p.bounds.h = 8.0 / editor.zoom;
                 }
-                let b = p.bounds;
+                let mut b = p.bounds;
+                if target.is_track_alignment(plate) {
+                    let size = 16.0 / editor.zoom;
+                    b.x += (b.w - size) / 2.0;
+                    b.y += (b.h - size) / 2.0;
+                    b.w = size;
+                    b.h = size;
+                }
                 (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h)
                     .then_some((index, p))
             })
@@ -1533,23 +1645,29 @@ fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
         }
         return;
     }
-    if let Drag::Pivot { mut properties } = drag {
-        properties.pivot = Some((
-            editor.snap(point.x - properties.bounds.x),
-            editor.snap(point.y - properties.bounds.y),
-        ));
-        editor.change(properties);
-        return;
-    }
     if let Drag::Pan { start, pan } = drag {
         editor.pan = pan + local - start;
         editor.canvas_dirty = true;
         return;
     }
+    if let Drag::RowTop {
+        start,
+        mut properties,
+    } = drag
+    {
+        let delta = (local - editor.pan) / editor.zoom - start;
+        let bottom = properties.bounds.y + properties.bounds.h;
+        properties.bounds.y = editor
+            .snap(properties.bounds.y + delta.y)
+            .min(bottom - 0.01);
+        properties.bounds.h = bottom - properties.bounds.y;
+        editor.change(properties);
+        return;
+    }
     let (start, mut p, resize) = match drag {
         Drag::Move { start, properties } => (start, properties, false),
         Drag::Resize { start, properties } => (start, properties, true),
-        Drag::Pan { .. } | Drag::Rotate { .. } | Drag::Pivot { .. } => return,
+        Drag::Pan { .. } | Drag::Rotate { .. } | Drag::RowTop { .. } => return,
     };
     let delta = (local - editor.pan) / editor.zoom - start;
     if delta.length_squared() < 0.0001 {
@@ -1570,11 +1688,15 @@ fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
 }
 
 fn rotation_center(p: Properties) -> Vec2 {
-    let (x, y) = p.pivot.unwrap_or((p.bounds.w / 2.0, p.bounds.h / 2.0));
-    Vec2::new(p.bounds.x + x, p.bounds.y + y)
+    Vec2::new(p.bounds.x + p.bounds.w / 2.0, p.bounds.y + p.bounds.h / 2.0)
 }
 
 fn keyboard(keys: &ButtonInput<KeyCode>, repeats: &[KeyCode], editor: &mut Editor) {
+    if editor.sizing_screen && keys.just_pressed(KeyCode::Delete) {
+        sizing::activate(editor, Action::Remove);
+        editor.refresh();
+        return;
+    }
     let ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
     if ctrl {
         if keys.just_pressed(KeyCode::KeyS) {
@@ -1689,6 +1811,12 @@ mod tests {
     use super::*;
     use crate::ui::art::Anchor;
 
+    pub(super) const TINY_PNG: &[u8] = &[
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6,
+        0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255, 255, 255,
+        127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+
     #[test]
     fn editor_artwork_and_sizes_inherit_without_copying_metadata_into_the_document()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1705,18 +1833,14 @@ mod tests {
         std::fs::create_dir_all(&custom)?;
         std::fs::write(
             default.join("skin.ron"),
-            "Skin(version: 6, component_sizes: [(Focus, (31, 32))])",
+            "Skin(version: 10, component_sizes: [(Focus, (31, 32))])",
         )?;
-        let source =
-            "Skin(version: 6, plates: [(board: Hand, width: 10, height: 10, anchors: [])])";
+        let source = "Skin(version: 10, plates: [(board: Wind, width: 10, height: 10, anchors: [(WindPlane, Point((5, 5)))])])";
         std::fs::write(custom.join("skin.ron"), source)?;
-        let png: &[u8] = &[
-            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-            8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 248, 255,
-            255, 255, 127, 0, 9, 251, 3, 253, 42, 134, 227, 138, 0, 0, 0, 0, 73, 69, 78, 68, 174,
-            66, 96, 130,
-        ];
-        std::fs::write(default.join("pieces").join("tokens").join("focus.png"), png)?;
+        std::fs::write(
+            default.join("pieces").join("tokens").join("focus.png"),
+            TINY_PNG,
+        )?;
         let document = Document::open(&custom.join("skin.ron"))?;
         let (skin, _) = Skin::read(&root, "custom")?.ok_or("custom")?;
         let (layers, diagnostics) = artwork_layers(&root, "custom", skin);
@@ -1743,7 +1867,8 @@ mod tests {
             "/tests/fixtures/board-geometry.ron"
         )))?;
         let mut editor = Editor::new(document, String::new());
-        select(&mut editor, Target::SupplyArea(0))?;
+        let cover = brake_cover(&editor.document)?;
+        select(&mut editor, cover)?;
         editor.fine_tuning = true;
         editor.zoom = 2.0;
         editor.pan = Vec2::new(35.0, 70.0);
@@ -1808,6 +1933,52 @@ mod tests {
             .position(|t| *t == target)
             .ok_or("missing target")?;
         editor.selection_changed();
+        Ok(())
+    }
+
+    fn brake_cover(document: &Document) -> Result<Target, String> {
+        document
+            .skin
+            .plates
+            .first()
+            .ok_or("main")?
+            .anchors
+            .iter()
+            .position(|(anchor, _)| *anchor == Anchor::BrakeCover(0))
+            .map(Target::Anchor)
+            .ok_or_else(|| "missing brake cover".into())
+    }
+
+    #[test]
+    fn track_alignments_are_movable_points_without_size_or_rotation() -> Result<(), String> {
+        let mut editor = test_editor()?;
+        editor.fine_tuning = true;
+        editor.pan = Vec2::new(35.0, 70.0);
+        for (index, zoom) in [(0, 0.5), (1, 2.0)] {
+            editor.zoom = zoom;
+            let target = Target::Anchor(index);
+            select(&mut editor, target)?;
+            let before = editor.properties().ok_or("alignment point")?;
+            assert!(!editor.area());
+            assert_eq!(before.angle, None);
+            assert_eq!((before.bounds.w, before.bounds.h), (1.0, 1.0));
+            let center = Vec2::new(before.bounds.x + 0.5, before.bounds.y + 0.5);
+            let pointer = editor.pan + center * zoom + Vec2::new(5.0, 0.0);
+            start_drag(&mut editor, pointer);
+            let drag = editor.drag.ok_or("point hit area")?;
+            assert!(matches!(drag, Drag::Move { .. }));
+            drag_to(&mut editor, drag, pointer + Vec2::new(4.0, -6.0) * zoom);
+            editor.document.finish_gesture();
+            editor.drag = None;
+            let after = editor.properties().ok_or("moved point")?;
+            assert_eq!((after.bounds.w, after.bounds.h), (1.0, 1.0));
+            assert_eq!(after.bounds.x, before.bounds.x + 4.0);
+            assert_eq!(after.bounds.y, before.bounds.y - 6.0);
+            let exported = editor.document.text()?;
+            assert!(!exported.contains("Window, Area"));
+            editor.document.undo();
+            assert_eq!(editor.properties(), Some(before));
+        }
         Ok(())
     }
 
@@ -2179,8 +2350,7 @@ mod tests {
     }
 
     #[test]
-    fn indicators_use_local_draggable_pivots_and_configurable_preview_rotation()
-    -> Result<(), String> {
+    fn indicators_rotate_around_their_centres_without_editing_the_document() -> Result<(), String> {
         let mut editor = test_editor()?;
         let axis = editor
             .document
@@ -2193,24 +2363,31 @@ mod tests {
             .position(|(a, _)| *a == Anchor::Axis)
             .ok_or("missing axis")?;
         select(&mut editor, Target::Anchor(axis))?;
-        let mut p = editor.properties().ok_or("missing axis")?;
-        p.pivot = Some((10.0, 20.0));
-        editor.change(p);
+        let p = editor.properties().ok_or("missing axis")?;
+        let before = editor.document.text()?;
+        assert_eq!(
+            rotation_center(p),
+            Vec2::new(p.bounds.x + p.bounds.w / 2.0, p.bounds.y + p.bounds.h / 2.0)
+        );
         editor.zoom = 1.0;
         editor.pan = Vec2::ZERO;
-        start_drag(&mut editor, rotation_center(p));
-        let drag = editor.drag.ok_or("missing pivot drag")?;
-        assert!(matches!(drag, Drag::Pivot { .. }));
+        let handle = Vec2::new(p.bounds.x - 13.0, p.bounds.y - 13.0);
+        start_drag(&mut editor, handle);
+        let drag = editor.drag.ok_or("rotation drag")?;
+        let Drag::Rotate { last, .. } = drag else {
+            return Err("indicator rotation handle did not start rotation".into());
+        };
+        let angle = last + 45.0_f32.to_radians();
         drag_to(
             &mut editor,
             drag,
-            Vec2::new(p.bounds.x - 4.4, p.bounds.y + p.bounds.h + 10.2),
+            rotation_center(p) + Vec2::new(angle.cos(), angle.sin()) * 100.0,
         );
-        assert_eq!(
-            editor.properties().ok_or("missing pivot")?.pivot,
-            Some((-4.0, p.bounds.h + 10.0))
-        );
+        assert_eq!(editor.preview_turn, 45.0);
+        assert_eq!(editor.document.text()?, before);
         editor.document.finish_gesture();
+        editor.drag = None;
+        editor.preview_turn = 0.0;
         let mut keys = ButtonInput::default();
         keys.press(KeyCode::KeyE);
         keyboard(&keys, &[], &mut editor);
@@ -2227,7 +2404,6 @@ mod tests {
         for action in [
             Action::PreviewTurn(-1),
             Action::PreviewTurn(1),
-            Action::CustomPivot,
             Action::PreviewReset,
         ] {
             let entity = app.world_mut().spawn(action).id();
@@ -2238,17 +2414,9 @@ mod tests {
                 Action::PreviewTurn(_) | Action::PreviewReset => {
                     assert_eq!(editor.preview_turn, 0.0);
                 }
-                Action::CustomPivot => {
-                    let p = editor.properties().ok_or("missing axis")?;
-                    assert_eq!(p.pivot, None);
-                    assert_eq!(editor.sample_turn(p), 0.0);
-                    assert_eq!(
-                        rotation_center(p),
-                        Vec2::new(p.bounds.x + p.bounds.w / 2.0, p.bounds.y + p.bounds.h / 2.0)
-                    );
-                }
                 _ => return Err("unexpected action in preview test".into()),
             }
+            assert_eq!(editor.document.text()?, before);
         }
         Ok(())
     }
@@ -2260,6 +2428,8 @@ mod tests {
             "/tests/fixtures/board-geometry.ron"
         )))?;
         let mut editor = Editor::new(document, String::new());
+        let cover = brake_cover(&editor.document)?;
+        select(&mut editor, cover)?;
         editor.fine_tuning = true;
         let before = editor.properties().ok_or("missing selection")?;
         let mut app = App::new();
@@ -2425,7 +2595,8 @@ mod tests {
                     (KeyCode::ArrowUp, 0.0, -1.0),
                 ] {
                     let mut editor = test_editor()?;
-                    select(&mut editor, Target::SupplyArea(0))?;
+                    let cover = brake_cover(&editor.document)?;
+                    select(&mut editor, cover)?;
                     let before = editor.properties().ok_or("space")?;
                     let mut keys = ButtonInput::default();
                     keys.press(key);
@@ -2523,15 +2694,7 @@ mod tests {
             .add_systems(Update, apply_on_enter)
             .add_observer(activate);
         let mut inputs = Vec::new();
-        for field in [
-            Field::X,
-            Field::Y,
-            Field::Width,
-            Field::Height,
-            Field::PivotX,
-            Field::PivotY,
-            Field::Step,
-        ] {
+        for field in [Field::X, Field::Y, Field::Width, Field::Height, Field::Step] {
             let value = app
                 .world()
                 .resource::<Editor>()

@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn shared_size_is_retained_when_tokens_vanish() -> Result<(), String> {
         use crate::ui::skin::{Skin, SkinLayout};
-        let skin = Skin::parse("Skin(version: 6, component_sizes: [(Traffic, (40, 30))])")?;
+        let skin = Skin::parse("Skin(version: 10, component_sizes: [(Traffic, (40, 30))])")?;
         let layout = SkinLayout(&skin);
         let make = |view: &CockpitView| {
             scene::build(

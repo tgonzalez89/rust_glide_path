@@ -140,6 +140,10 @@ slots is legal but has no effect. All 4 deployed → `high = 12`.
 **Focus.** Gain 1 Focus token if there are fewer than 3 on the panel; otherwise no effect
 (placing is still legal — it is a valid way to "discard" a die).
 
+There are physically only three Focus tokens and three Retry tokens. Scenario tuning may
+reduce either supply, but cannot raise these limits. Profile validation rejects more than
+three Retry-marked altitude steps, including profiles not used by any scenario.
+
 ### 3.3 Focus tokens (die modification)
 
 When placing a die, the player may spend any number of Focus tokens; each changes the die's value

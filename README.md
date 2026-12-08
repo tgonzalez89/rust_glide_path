@@ -34,7 +34,7 @@ the default directory. It also draws in
 code if there is no skin. Choose a discovered skin or None in the graphical Options menu;
 the choice is saved locally. Missing images fall back to the default skin and then to
 code-drawn graphics; None uses only code-drawn graphics. Run `glide-path --skin-version` to
-print the supported skin compatibility version. Version 6 uses conventional image paths,
+print the supported skin compatibility version. Version 7 uses conventional image paths,
 shared physical component sizes and point-based board placements in `skin.ron`. See
 [docs/gui.md](docs/gui.md) for the format. The
 Atkinson Hyperlegible Next font is embedded in the binary; its
@@ -50,33 +50,51 @@ cargo run -p glide-path-app -- --skin-editor assets/default/skin.ron
 
 If the file exists, the editor validates it and opens it for editing. Invalid RON,
 invalid skin metadata and unsupported skin versions are rejected without changing the file.
-If it is missing, the editor creates a fresh version-6 document from the PNG tree beside
+If it is missing, the editor creates a fresh version-10 document from the PNG tree beside
 it, then opens it. The main board image is required to establish the reference size.
 The same command accepts alternate names such as `assets/default/skin2.ron`.
-Version-5 calibration is not migrated; keep the original and choose a new filename.
+Older versions are rejected; changing only the version number does not convert calibration.
+See the conversion notes in [docs/gui.md](docs/gui.md).
 Gameplay continues to load the conventional `skin.ron`.
 
 **Component Sizes** is a comparison workbench: add image variants, drag them together,
 change a shared width/height, and bring comparisons forward or backward. Sizes are in
 main-board units, independent of source PNG resolution. Dice, token faces and other
-variants of a physical type share one size everywhere. Track families share width and
-row pitch; longer tracks stay longer. The main board is a locked reference ruler.
+variants of a physical type share one size everywhere. Track families share only width;
+PNG aspect ratios are preserved, so longer tracks stay longer. The main board is a locked reference ruler.
 Blue, orange and red plane markers share one size. Use **Remove comparison** to remove
 the selected workbench example without deleting its asset; Undo restores it.
 Comparison positions and stacking are saved but never affect gameplay placement.
 
 On each board screen, place piece centres and edit rotations, not individual sizes.
 Main includes three individual Focus-token positions and three Retry-token positions.
-Missing position lists start from the existing reserve layout; saved placements are kept.
+Both supplies require exactly three explicit positions; there is no fallback area or grid.
+The rules cap each physical supply at three, including Reroll tokens on altitude tracks.
 Resizing a module board moves its points with the artwork without resizing its pieces.
 Only genuine regions have editable area dimensions. Pieces may overlap or extend outside
 boards without warnings or automatic shrinking. Window resizing scales the whole view.
+Gameplay, board previews and sizing comparisons share the artwork renderer. PNGs have
+no fallback padding or rounded clipping; gameplay selection outlines do not resize them.
+Select ApproachWindow or DescentWindow to preview calibrated tracks behind the board.
+Previous/Next track cycles artwork; Track up/down moves one space and stops at either
+end. Each opening is a centre point, with no width, height or rotation.
+Track spaces align to these points using the same geometry as gameplay.
+These previews are not saved and do not reset zoom; Show all elements shows both tracks.
+**Track Calibration** measures the first playable row with a movable vertical line and
+two endpoint handles. Its length is the row interval in source-image pixels, not a size
+control. Traffic regions and altitude Reroll points are relative to its upper endpoint.
+Calibration is shared per family; there are no per-image geometric overrides.
+Traffic fills aspect-aware, row-major grids with capacity rounded up to a multiple of
+four. Positions stay fixed within each bucket. Shared token sizes are never reduced to
+fit; the calibration view warns when the region is too small.
 The Axis step remains skin-authored (25 degrees by default); Wind uses the rules-derived
 18-degree step. Edits snap to integers unless Fine tuning is enabled.
-Mouse wheel zooms; middle-drag pans. Held keyboard shortcuts, Undo/Redo, pivots, alarm
+All pieces rotate around their centres, including previews and animations.
+Mouse wheel zooms; middle-drag pans. Held keyboard shortcuts, Undo/Redo, alarm
 flipping and show-all previews remain available.
-Save writes readable `skin.ron` with a timestamped backup and refuses to overwrite external
-edits. Copy the skin folder first if you want to preserve it as a separate skin.
+Save writes artwork settings to `skin.ron` and editor-only comparison placements to
+`.workspace.ron` in the same folder. Changed files get timestamped backups; external
+edits are never overwritten. Copy the skin folder first if you want to preserve it as a separate skin.
 The editor requires the graphical build; it does not need a data catalogue.
 See [editor controls and limitations](docs/gui.md#10-skin-layout-editor).
 
