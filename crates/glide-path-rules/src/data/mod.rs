@@ -67,8 +67,6 @@ pub struct ScenarioInfo {
     pub wind_reverse: bool,
     /// How many special abilities are in play.
     pub abilities: u8,
-    /// Why it cannot be played yet, if it cannot.
-    pub unsupported: Option<String>,
 }
 
 /// Why data could not be loaded or a scenario not resolved.
@@ -126,14 +124,6 @@ pub enum DataError {
         /// The missing id.
         target: String,
     },
-    /// The scenario needs rules not implemented yet.
-    #[error("{id} needs {what}, which is not supported yet")]
-    Unsupported {
-        /// The scenario.
-        id: String,
-        /// The missing rules.
-        what: String,
-    },
     /// No scenario has this id.
     #[error("no scenario {0}")]
     NoSuchScenario(String),
@@ -189,7 +179,6 @@ impl Catalogue {
                 modules: def.modules.clone(),
                 wind_reverse: def.wind_reverse,
                 abilities: def.abilities,
-                unsupported: self.scenario(&def.id).err().map(|e| e.to_string()),
             })
             .collect()
     }
@@ -198,7 +187,7 @@ impl Catalogue {
     ///
     /// # Errors
     ///
-    /// Returns an error if there is no such scenario or it needs unsupported rules.
+    /// Returns an error if there is no such scenario.
     pub fn scenario(&self, id: &str) -> Result<Scenario, DataError> {
         let def = self
             .scenarios

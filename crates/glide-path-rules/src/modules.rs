@@ -49,7 +49,7 @@ pub struct Modules {
 pub struct Fuel {
     /// Fuel left; 0 is safe and -1 represents the X space.
     pub level: i16,
-    /// Fuel Leak: the Fuel slot is blocked and uneven Thrust burns fuel instead.
+    /// Fuel Leak: the Fuel slot is blocked and Thrust burns fuel instead.
     pub leak: bool,
     /// A die went on the Fuel slot this round.
     pub fed: bool,

@@ -154,7 +154,11 @@ fn answer_warning(table: &Table, flight: &mut Flight, line: &str) -> bool {
         return true;
     }
     flight.back();
-    line.is_empty() || line.eq_ignore_ascii_case("b")
+    !is_command_during_warning(line)
+}
+
+fn is_command_during_warning(line: &str) -> bool {
+    line.eq_ignore_ascii_case("q")
 }
 
 /// Hot-seat: clear the screen (the last pilot's dice are on it), then ask to hand the keyboard
@@ -344,5 +348,15 @@ mod tests {
         }
         assert!(matches!(run("Q")?, Some(Command::Leave(_))));
         Ok(())
+    }
+
+    #[test]
+    fn only_quit_falls_through_from_a_warning_prompt() {
+        assert!(
+            ["", "b", "n", "anything"]
+                .iter()
+                .all(|line| { !is_command_during_warning(line) })
+        );
+        assert!(is_command_during_warning("q"));
     }
 }

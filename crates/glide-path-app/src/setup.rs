@@ -175,12 +175,16 @@ fn start(launch: Launch, setup: &SetupCtx) -> SetupResult<GlidePath> {
             setup,
         ),
         Launch::ResumeHosted {
-            file,
+            mut file,
             port,
             delay,
             leave,
             takebacks,
-        } => resume_hosted(&file, &host_options(port, delay, leave, takebacks), setup),
+        } => resume_hosted(
+            &mut file,
+            &host_options(port, delay, leave, takebacks),
+            setup,
+        ),
         Launch::Join {
             address,
             port,
@@ -261,7 +265,7 @@ fn host(
 /// Go on with a saved hosted game once the other pilot is back (or without them, when the
 /// player starts now: the computer flies for them until they take over).
 fn resume_hosted(
-    file: &SaveFile<GlidePath>,
+    file: &mut SaveFile<GlidePath>,
     options: &HostOptions<GlidePath>,
     setup: &SetupCtx,
 ) -> SetupResult<GlidePath> {
@@ -273,6 +277,7 @@ fn resume_hosted(
     for note in notes {
         setup.say(note);
     }
+    file.seats = saves::seats_after_resume(&file.seats, &pilots);
     let Some((mut table, local)) = ONLINE.resume_hosted(file, options, setup)? else {
         return Ok(None);
     };
@@ -293,8 +298,9 @@ fn resume(file: &SaveFile<GlidePath>, delay: Duration, setup: &SetupCtx) -> Setu
     for note in notes {
         setup.say(note);
     }
+    let seats = saves::seats_after_resume(&file.seats, &pilots);
     let local = NewLocal {
-        seats: shared_seats(file.seats.clone()),
+        seats: shared_seats(seats),
         name: if file.header.name.is_empty() {
             saves::describe(&file.replay.config().name, &pilots)
         } else {
@@ -345,6 +351,7 @@ pub(crate) mod tests {
 
     use glide_path_rules::{Catalogue, Outcome};
     use tabletop_core::choice::all_actions;
+    use tabletop_save::{Controller, Slot};
     use tabletop_session::{SeatStatus, Strategy};
     use tabletop_table::Model;
 
@@ -488,22 +495,26 @@ pub(crate) mod tests {
 
     #[test]
     fn a_hosted_game_ends_like_a_local_one() -> Result<(), String> {
-        const PORT: u16 = 47391;
+        let listener =
+            std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|error| error.to_string())?;
+        let port = listener
+            .local_addr()
+            .map_err(|error| error.to_string())?
+            .port();
+        drop(listener);
         let seed = 11;
         let host = spawn(Launch::Host {
             scenario: Box::new(scenario()?),
             seat: Seat::FirstOfficer,
-            port: PORT,
+            port,
             seed,
             delay: Duration::ZERO,
             leave: LeavePolicy::at(0),
             takebacks: false,
         });
-        // Give the host a moment to listen; the client retries anyway.
-        thread::sleep(Duration::from_millis(200));
         let guest = spawn(Launch::Join {
             address: "127.0.0.1".to_owned(),
-            port: PORT,
+            port,
             name: "Guest".to_owned(),
         });
         let tables = ready(&[&host, &guest])?;
@@ -576,7 +587,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_saved_game_resumes_where_it_stopped() -> Result<(), String> {
-        let name = "glide-path test: save and resume";
+        let name = unique_save_name("resume where stopped")?;
         let placing = |m: &Model<GlidePath>| {
             m.view_of(Seat::Captain)
                 .is_some_and(|v| matches!(v.phase, glide_path_rules::Phase::Placement { .. }))
@@ -586,12 +597,12 @@ pub(crate) mod tests {
         let mut model = Model::default();
         settle(&table, &mut model, placing)?;
         let before = model.view_of(Seat::Captain).cloned();
-        assert!(table.save(name).starts_with("Saved"));
+        assert!(table.save(&name).starts_with("Saved"));
         let _ = table.leave();
 
         let dir = saves::dir().ok_or("no save folder")?;
         let file = dir
-            .load::<GlidePath>(&tabletop_save::Slot::Named(name.to_owned()))
+            .load::<GlidePath>(&Slot::Named(name.clone()))
             .map_err(|e| e.to_string())?;
         assert_eq!(
             saves::pilots(&file.seats),
@@ -613,6 +624,68 @@ pub(crate) mod tests {
         settle(&resumed, &mut model, placing)?;
         assert_eq!(model.view_of(Seat::Captain).cloned(), before);
         let _ = resumed.leave();
+        dir.delete(&Slot::Named(name))
+            .map_err(|error| error.to_string())?;
         Ok(())
+    }
+
+    #[test]
+    fn a_replaced_pilot_id_is_used_by_the_next_save() -> Result<(), String> {
+        let name = unique_save_name("resume replacement")?;
+        let table = two_people(23)?;
+        if !table.save(&name).starts_with("Saved") {
+            return Err("the initial game was not saved".to_owned());
+        }
+        let _ = table.leave();
+
+        let dir = saves::dir().ok_or("no save folder")?;
+        let mut file = dir
+            .load::<GlidePath>(&Slot::Named(name.clone()))
+            .map_err(|error| error.to_string())?;
+        let captain = file
+            .seats
+            .iter_mut()
+            .find(|record| record.seat == Seat::Captain)
+            .ok_or("no Captain record")?;
+        captain.controller = Controller::Ai {
+            id: "removed-pilot".to_owned(),
+        };
+        let resumed = ready(&[&spawn(Launch::Resume {
+            file: Box::new(file),
+            delay: Duration::ZERO,
+        })])?
+        .into_iter()
+        .next()
+        .ok_or("no resumed table")?;
+        let steady = default_ai();
+        if !resumed.save(&name).starts_with("Saved") {
+            return Err("the resumed game was not saved".to_owned());
+        }
+        let saved = dir
+            .load::<GlidePath>(&Slot::Named(name.clone()))
+            .map_err(|error| error.to_string())?;
+        let controller = saved
+            .seats
+            .iter()
+            .find(|record| record.seat == Seat::Captain)
+            .map(|record| &record.controller);
+        assert_eq!(
+            controller,
+            Some(&Controller::Ai {
+                id: steady.id.to_owned()
+            })
+        );
+        let _ = resumed.leave();
+        dir.delete(&Slot::Named(name))
+            .map_err(|error| error.to_string())?;
+        Ok(())
+    }
+
+    fn unique_save_name(label: &str) -> Result<String, String> {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos();
+        Ok(format!("{label} {}-{unique}", std::process::id()))
     }
 }

@@ -89,6 +89,12 @@ impl Tuning {
                 self.icy_rungs.iter().all(|v| (1..=6).contains(v)),
                 "Icy rung values must be die faces",
             ),
+            (
+                self.icy_rungs.last().is_some_and(|last| {
+                    (1..=6).contains(&self.icy_final) && self.icy_final >= *last
+                }),
+                "the final Icy rating must be a die face at least as high as the last rung",
+            ),
             (self.round_seconds > 0, "the round timer needs time"),
         ];
         match checks.into_iter().find(|(ok, _)| !ok) {
@@ -118,5 +124,25 @@ impl Default for Tuning {
             round_seconds: 60,
             low_visibility_hand: 2,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icy_final_must_be_a_die_face_at_least_as_high_as_the_last_rung() {
+        let mut tuning = Tuning {
+            icy_final: 0,
+            ..Tuning::default()
+        };
+        assert!(tuning.validate().is_err());
+
+        tuning.icy_final = 4;
+        assert!(tuning.validate().is_err());
+
+        tuning.icy_final = 5;
+        assert_eq!(tuning.validate(), Ok(()));
     }
 }

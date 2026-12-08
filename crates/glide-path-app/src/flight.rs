@@ -100,6 +100,7 @@ impl Flight {
     pub(crate) fn poll(&mut self, table: &Table) -> Vec<Line> {
         let mut lines = Vec::new();
         for happening in self.model.poll(table) {
+            let interrupts_notice = !matches!(&happening, Happening::Notice(_));
             match happening {
                 Happening::State { source, events } if source == self.crew.narrator => {
                     lines.extend(
@@ -128,10 +129,7 @@ impl Flight {
                 }
             }
             // Anything else in between makes the next notice news again.
-            if lines
-                .last()
-                .is_some_and(|line| !matches!(line, Line::Notice(_) | Line::Request(_)))
-            {
+            if interrupts_notice {
                 self.last_notice = None;
             }
         }
@@ -478,6 +476,47 @@ mod tests {
             assert!(shown(event, &one), "{event}");
         }
         assert!(shown(&Event::RetryCollected, &both));
+    }
+
+    #[test]
+    fn a_non_notice_happening_resets_notice_suppression() -> Result<(), String> {
+        let table = two_people(17)?;
+        let mut flight = Flight::new(&table);
+        flight.crew.narrator = Some(CPT);
+        let start = Instant::now();
+        while flight.view().is_none() {
+            flight.poll(&table);
+            if start.elapsed() > Duration::from_secs(2) {
+                return Err("the initial state was not received".to_owned());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        flight.last_notice = Some("same notice".to_owned());
+        let officer = table
+            .controlled()
+            .iter()
+            .find(|handle| handle.seat() == FO)
+            .ok_or("no First Officer handle")?;
+        officer
+            .submit(Action::Ready)
+            .map_err(|error| error.to_string())?;
+
+        let sequence = flight.model().seq();
+        let start = Instant::now();
+        loop {
+            let lines = flight.poll(&table);
+            if flight.model().seq() > sequence {
+                assert!(lines.iter().all(|line| matches!(line, Line::Event(_))));
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(2) {
+                return Err("the First Officer's state update was not received".to_owned());
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(flight.last_notice, None);
+        let _ = table.leave();
+        Ok(())
     }
 
     #[test]

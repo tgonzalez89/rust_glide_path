@@ -27,18 +27,31 @@ fn fly(scenario: &Scenario, seed: u64) -> Result<(String, bool), String> {
     Ok((key, outcome.is_win()))
 }
 
+fn requested_scenarios(
+    catalogue: &Catalogue,
+    requested: &[String],
+) -> Result<Vec<Scenario>, String> {
+    let ids = if requested.is_empty() {
+        catalogue
+            .scenarios()
+            .into_iter()
+            .map(|info| info.id)
+            .collect()
+    } else {
+        requested.to_vec()
+    };
+    ids.iter()
+        .map(|id| catalogue.scenario(id).map_err(|error| error.to_string()))
+        .collect()
+}
+
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
     let games: u64 = args.next().and_then(|a| a.parse().ok()).unwrap_or(30);
     let only: Vec<String> = args.collect();
     let catalogue = Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
         .map_err(|e| e.to_string())?;
-    let scenarios = catalogue
-        .scenarios()
-        .iter()
-        .filter(|info| only.is_empty() || only.contains(&info.id))
-        .map(|info| catalogue.scenario(&info.id).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, _>>()?;
+    let scenarios = requested_scenarios(&catalogue, &only)?;
     let jobs: Vec<(&Scenario, u64)> = scenarios
         .iter()
         .flat_map(|scenario| (0..games).map(move |seed| (scenario, seed)))
@@ -70,4 +83,21 @@ fn main() -> Result<(), String> {
     }
     println!("total landed {total}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_scenario_ids_are_reported() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string())?;
+        assert!(
+            requested_scenarios(&catalogue, &["missing".to_owned()])
+                .is_err_and(|error| error.contains("missing"))
+        );
+        Ok(())
+    }
 }

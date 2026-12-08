@@ -100,7 +100,7 @@ pub struct ProfileDef {
 pub enum ModuleTag {
     /// Fuel gauge and Fuel slot.
     Fuel,
-    /// Fuel lost with uneven thrust.
+    /// Fuel Leak: fuel burns by the Thrust dice difference plus one.
     FuelLeak,
     /// Trainee board and tokens.
     Trainee,

@@ -19,9 +19,21 @@ fn folder() -> &'static Result<SaveDir, String> {
     FOLDER.get_or_init(|| {
         #[cfg(not(test))]
         let dir = SaveDir::for_app(GAME_ID, GAME);
-        // Tests save to a scratch folder, not the player's.
+        // Give each test process a fresh scratch folder, never the player's saves.
         #[cfg(test)]
-        let dir = SaveDir::at(std::env::temp_dir().join("glide-path-test-saves"), GAME);
+        let dir = {
+            let root =
+                std::env::temp_dir().join(format!("glide-path-test-saves-{}", std::process::id()));
+            if let Err(error) = std::fs::remove_dir_all(&root)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(format!(
+                    "cannot clean test saves {}: {error}",
+                    root.display()
+                ));
+            }
+            SaveDir::at(root, GAME)
+        };
         dir.map_err(|e| e.to_string())
     })
 }
@@ -55,10 +67,37 @@ pub(crate) fn seats(pilots: &SeatMap<Pilot>) -> Vec<SeatRecord<Seat>> {
         .collect()
 }
 
+/// Seat records for a resumed game, retaining local names and remote reconnect tickets.
+pub(crate) fn seats_after_resume(
+    records: &[SeatRecord<Seat>],
+    pilots: &SeatMap<Pilot>,
+) -> Vec<SeatRecord<Seat>> {
+    Seat::ALL
+        .into_iter()
+        .map(|seat| {
+            let saved = records
+                .iter()
+                .find(|record| record.seat == seat)
+                .map(|record| &record.controller);
+            let controller = match (pilots.get(seat), saved) {
+                (Pilot::Human, Some(Controller::Local { name })) => {
+                    Controller::Local { name: name.clone() }
+                }
+                (Pilot::Human, _) => Controller::Local { name: None },
+                (Pilot::Computer(_), Some(remote @ Controller::Remote { .. })) => remote.clone(),
+                (Pilot::Computer(id), _) => Controller::Ai {
+                    id: (*id).to_owned(),
+                },
+            };
+            SeatRecord { seat, controller }
+        })
+        .collect()
+}
+
 /// Who played each seat of a saved game here: people at this computer, or a computer pilot.
 /// Remote seats count as the computer (it plays them until someone takes over). Also returns
-/// a note for each seat whose pilot had to change (an unknown computer pilot, a missing
-/// record).
+/// a note for each seat whose pilot had to change (an unknown computer pilot, a remote player
+/// awaiting a return, or a missing record).
 pub(crate) fn pilots(records: &[SeatRecord<Seat>]) -> (SeatMap<Pilot>, Vec<String>) {
     let fallback = glide_path_ai::default_ai();
     let mut notes = Vec::new();
@@ -78,7 +117,24 @@ pub(crate) fn pilots(records: &[SeatRecord<Seat>]) -> (SeatMap<Pilot>, Vec<Strin
             }
             Pilot::Computer(ai.id)
         }
-        Some(_) => Pilot::Computer(fallback.id),
+        Some(Controller::Remote { name, .. }) => {
+            let name = name
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("A remote pilot");
+            notes.push(format!(
+                "{seat}: {name} is not connected; {} flies until they return.",
+                fallback.name
+            ));
+            Pilot::Computer(fallback.id)
+        }
+        Some(_) => {
+            notes.push(format!(
+                "{seat}: saved controller is no longer available; {} flies instead.",
+                fallback.name
+            ));
+            Pilot::Computer(fallback.id)
+        }
         None => {
             notes.push(format!(
                 "{seat}: the save doesn't say who flew; {} flies.",
@@ -162,6 +218,84 @@ mod tests {
         assert_eq!(pilots.first_officer, Pilot::Computer(steady.id));
         assert_eq!(notes.len(), 2);
         assert!(notes.iter().any(|n| n.contains("'ace' is gone")));
+    }
+
+    #[test]
+    fn a_remote_pilot_replaced_by_the_computer_is_reported() {
+        let records = [
+            record(
+                Seat::Captain,
+                Controller::Remote {
+                    name: Some("Other pilot".to_owned()),
+                    ticket: Some(17),
+                },
+            ),
+            record(Seat::FirstOfficer, Controller::Local { name: None }),
+        ];
+        let (_, notes) = pilots(&records);
+        assert_eq!(notes.len(), 1);
+        assert!(notes.iter().any(|note| note.contains("Other pilot")));
+        assert!(notes.iter().any(|note| note.contains("until they return")));
+    }
+
+    #[test]
+    fn resumed_seats_use_replacements_and_preserve_local_names() {
+        let records = [
+            record(
+                Seat::Captain,
+                Controller::Ai {
+                    id: "removed-pilot".to_owned(),
+                },
+            ),
+            record(
+                Seat::FirstOfficer,
+                Controller::Local {
+                    name: Some("Alex".to_owned()),
+                },
+            ),
+        ];
+        let fallback = glide_path_ai::default_ai();
+        let pilots = SeatMap {
+            captain: Pilot::Computer(fallback.id),
+            first_officer: Pilot::Human,
+        };
+        assert_eq!(
+            seats_after_resume(&records, &pilots),
+            [
+                record(
+                    Seat::Captain,
+                    Controller::Ai {
+                        id: fallback.id.to_owned()
+                    }
+                ),
+                record(
+                    Seat::FirstOfficer,
+                    Controller::Local {
+                        name: Some("Alex".to_owned())
+                    }
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn resumed_remote_seats_keep_their_reconnect_ticket() {
+        let records = [
+            record(
+                Seat::Captain,
+                Controller::Remote {
+                    name: Some("Other pilot".to_owned()),
+                    ticket: Some(17),
+                },
+            ),
+            record(Seat::FirstOfficer, Controller::Local { name: None }),
+        ];
+        let fallback = glide_path_ai::default_ai();
+        let pilots = SeatMap {
+            captain: Pilot::Computer(fallback.id),
+            first_officer: Pilot::Human,
+        };
+        assert_eq!(seats_after_resume(&records, &pilots), records);
     }
 
     #[test]

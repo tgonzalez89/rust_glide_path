@@ -165,15 +165,9 @@ impl Default for Settings {
 
 impl Settings {
     fn from_catalogue(catalogue: Result<Catalogue, String>) -> Self {
-        let scenarios = catalogue.as_ref().map_or_else(
-            |_| Vec::new(),
-            |c| {
-                c.scenarios()
-                    .into_iter()
-                    .filter(|s| s.unsupported.is_none())
-                    .collect()
-            },
-        );
+        let scenarios = catalogue
+            .as_ref()
+            .map_or_else(|_| Vec::new(), Catalogue::scenarios);
         Self {
             catalogue,
             scenarios,

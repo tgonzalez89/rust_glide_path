@@ -30,15 +30,14 @@ impl Add for Score {
     }
 }
 
-/// Plays one game with `weights` in both seats. A game that fails scores nothing.
-fn score(scenario: &Scenario, seed: u64, weights: Weights) -> Score {
+/// Plays one game with `weights` in both seats.
+fn score(scenario: &Scenario, seed: u64, weights: Weights) -> Result<Score, String> {
     let mut pilots = SeatMap {
         captain: Heuristic::with_weights(seed, weights),
         first_officer: Heuristic::with_weights(seed.wrapping_add(1000), weights),
     };
-    let Ok(engine) = play(scenario, seed, &mut pilots) else {
-        return Score::default();
-    };
+    let engine = play(scenario, seed, &mut pilots)
+        .map_err(|error| format!("scenario {} seed {seed}: {error}", scenario.id))?;
     let view = engine.view(Seat::Captain);
     let rungs = view
         .modules
@@ -51,12 +50,17 @@ fn score(scenario: &Scenario, seed: u64, weights: Weights) -> Score {
             (0, 40 - 8 * i64::try_from(failures.len()).unwrap_or(5))
         }
         Some(Outcome::Lost(_)) => (0, 3 * i64::from(view.round)),
-        None => return Score::default(),
+        None => {
+            return Err(format!(
+                "scenario {} seed {seed}: game finished without an outcome",
+                scenario.id
+            ));
+        }
     };
-    Score {
+    Ok(Score {
         landed,
         fitness: fitness + 5 * rungs,
-    }
+    })
 }
 
 /// Plays every scenario over seeds `first..first + games`, spread over the machine's cores.
@@ -70,8 +74,11 @@ fn evaluate(
         .iter()
         .flat_map(|scenario| (first..first + games).map(move |seed| (scenario, seed)))
         .collect();
-    let scores = in_parallel(&jobs, |(scenario, seed)| score(scenario, *seed, weights))?;
-    Ok(scores.into_iter().fold(Score::default(), Add::add))
+    in_parallel(&jobs, |(scenario, seed)| score(scenario, *seed, weights))?
+        .into_iter()
+        .try_fold(Score::default(), |total, score| {
+            score.map(|score| total + score)
+        })
 }
 
 /// Values to try instead of `value`.
@@ -150,4 +157,25 @@ fn main() -> Result<(), String> {
     );
     println!("tuned: {best:#?}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use glide_path_rules::ModuleTag;
+
+    #[test]
+    fn evaluation_reports_a_failed_game() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string())?;
+        let mut invalid = catalogue
+            .scenario("S00")
+            .map_err(|error| error.to_string())?;
+        invalid.modules = vec![ModuleTag::Fuel, ModuleTag::FuelLeak];
+        let error = evaluate(&[invalid], 0, 1, Weights::DEFAULT)
+            .expect_err("invalid scenario should fail evaluation");
+        assert!(error.contains("scenario S00 seed 0"), "{error}");
+        Ok(())
+    }
 }

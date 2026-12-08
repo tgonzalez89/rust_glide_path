@@ -143,7 +143,7 @@ fn fuel_burns_on_its_slot_and_without_it() -> Result<(), RuleError> {
 }
 
 #[test]
-fn a_fuel_leak_burns_with_uneven_thrust() -> Result<(), RuleError> {
+fn a_fuel_leak_burns_thrust_difference_plus_one() -> Result<(), RuleError> {
     let scenario = with(plain(3, 3), &[ModuleTag::FuelLeak]);
     let mut game = flying(&scenario, &[3, 2], &[3, 5])?;
     assert_eq!(
@@ -157,6 +157,10 @@ fn a_fuel_leak_burns_with_uneven_thrust() -> Result<(), RuleError> {
     // |2 - 5| + 1, and no end-of-round penalty.
     assert_eq!(fuel(&game), 16);
     assert!(matches!(game.phase, Phase::Briefing { .. }));
+
+    let mut even = flying(&scenario, &[3, 2], &[4, 2])?;
+    controls(&mut even)?;
+    assert_eq!(fuel(&even), 19);
     Ok(())
 }
 

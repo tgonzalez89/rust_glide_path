@@ -25,11 +25,21 @@ pub fn play<S: Strategy<GlidePath>>(
     seed: u64,
     pilots: &mut SeatMap<S>,
 ) -> Result<Engine<GlidePath>, String> {
+    play_with_limit(scenario, seed, pilots, MAX_ACTIONS).map(|(engine, _)| engine)
+}
+
+fn play_with_limit<S: Strategy<GlidePath>>(
+    scenario: &Scenario,
+    seed: u64,
+    pilots: &mut SeatMap<S>,
+    action_limit: usize,
+) -> Result<(Engine<GlidePath>, usize), String> {
     let (mut engine, _) =
         Engine::<GlidePath>::new(scenario.clone(), seed).map_err(|e| e.to_string())?;
-    for _ in 0..MAX_ACTIONS {
+    let mut actions = 0;
+    for _ in 0..action_limit {
         let Status::Awaiting(seats) = engine.status() else {
-            return Ok(engine);
+            return Ok((engine, actions));
         };
         let seat = *seats.first().ok_or("nobody is awaited")?;
         let status = SeatStatus::new(seat, engine.status(), engine.deadline());
@@ -40,8 +50,12 @@ pub fn play<S: Strategy<GlidePath>>(
         engine
             .submit(seat, action, Duration::ZERO)
             .map_err(|e| format!("{seat}: {e}"))?;
+        actions += 1;
     }
-    Err(format!("the game did not end in {MAX_ACTIONS} actions"))
+    if !matches!(engine.status(), Status::Awaiting(_)) {
+        return Ok((engine, actions));
+    }
+    Err(format!("the game did not end in {action_limit} actions"))
 }
 
 /// `work` on every job, spread over the machine's cores; results in job order. Each worker
@@ -103,6 +117,8 @@ fn panic_text(panic: &(dyn Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Heuristic;
+    use glide_path_rules::Catalogue;
 
     #[test]
     fn results_come_back_in_job_order() -> Result<(), String> {
@@ -129,5 +145,29 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_game_ending_on_the_action_limit_is_finished() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|error| error.to_string())?;
+        let scenario = catalogue
+            .scenario("S00")
+            .map_err(|error| error.to_string())?;
+        let pilots = || SeatMap {
+            captain: Heuristic::new(17),
+            first_officer: Heuristic::new(18),
+        };
+        let mut count_pilots = pilots();
+        let (_, actions) = play_with_limit(&scenario, 19, &mut count_pilots, MAX_ACTIONS)?;
+        assert!(actions > 0);
+
+        let mut exact_pilots = pilots();
+        assert!(play_with_limit(&scenario, 19, &mut exact_pilots, actions).is_ok());
+
+        let mut short_pilots = pilots();
+        assert!(play_with_limit(&scenario, 19, &mut short_pilots, actions - 1).is_err());
+        Ok(())
     }
 }

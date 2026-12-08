@@ -41,14 +41,6 @@ impl Scenario {
         if steps < 2 {
             return Err("the descent profile needs at least two steps".to_owned());
         }
-        let track_tokens = self.descent.steps.iter().filter(|step| step.retry).count();
-        if track_tokens > usize::from(RETRY_TOKEN_LIMIT)
-            || track_tokens > usize::from(self.tuning.retry_tokens)
-        {
-            return Err(
-                "the altitude track has more Retry tokens than available (maximum 3)".to_owned(),
-            );
-        }
         let start = if late {
             let offset = self.late_clearance_offset;
             if offset == 0 {
@@ -67,6 +59,21 @@ impl Scenario {
             }
             0
         };
+        let all_track_tokens = self.descent.steps.iter().filter(|step| step.retry).count();
+        let track_tokens = self
+            .descent
+            .steps
+            .iter()
+            .skip(start)
+            .filter(|step| step.retry)
+            .count();
+        if all_track_tokens > usize::from(RETRY_TOKEN_LIMIT)
+            || track_tokens > usize::from(self.tuning.retry_tokens)
+        {
+            return Err(
+                "the altitude track has more Retry tokens than available (maximum 3)".to_owned(),
+            );
+        }
         if self.abilities > 2 {
             return Err("at most two special abilities".to_owned());
         }
@@ -136,8 +143,7 @@ impl Scenario {
             .station(StationKind::IcyRung)
             .filter(|s| s.seat == SeatRule::Either)
             .count();
-        let brake =
-            usize::from(modules.icy.is_none() && !modules.engine_out && modules.wind.is_none());
+        let brake = usize::from(modules.icy.is_none() && !modules.engine_out);
         let captain_needed = gear + top + brake;
         let traffic: usize = self
             .route

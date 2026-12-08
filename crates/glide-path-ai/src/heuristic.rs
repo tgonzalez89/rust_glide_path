@@ -102,7 +102,9 @@ pub(crate) fn score(w: &Weights, view: &CockpitView, action: &Action) -> i32 {
                 ..
             } = view.phase
             {
-                let adjusted = focused(value, *focus, view.focus_tokens).unwrap_or(value);
+                let Ok(adjusted) = focused(value, *focus, view.focus_tokens) else {
+                    return LOSS;
+                };
                 let occupied_fo = view
                     .panel
                     .station(slot.station)
@@ -235,9 +237,12 @@ fn partner_draws(view: &CockpitView, free: Option<StationKind>) -> u32 {
         .iter()
         .filter(|s| Some(s.station) != free)
         .count();
-    let dice = (view.partner_dice + usize::from(view.partner_reserve))
-        .saturating_sub(usize::from(view.modules.engine_out));
-    u32::try_from(dice.saturating_sub(needed)).unwrap_or(0)
+    u32::try_from(available_partner_dice(view).saturating_sub(needed)).unwrap_or(0)
+}
+
+fn available_partner_dice(view: &CockpitView) -> usize {
+    (view.partner_dice + usize::from(view.partner_reserve))
+        .saturating_sub(usize::from(view.modules.engine_out))
 }
 
 /// Rounds before the final one (this one included, unless it is the final).
@@ -693,9 +698,8 @@ fn icy(w: &Weights, view: &CockpitView, slot: SlotId, value: u8) -> i32 {
     }
     // Any of the partner's dice can take the rung while the others fill their controls.
     let spare = partner_draws(view, None);
-    let dice = view.partner_dice + usize::from(view.partner_reserve);
     let draws = if spare > 0 {
-        u32::try_from(dice).unwrap_or(0)
+        u32::try_from(available_partner_dice(view)).unwrap_or(0)
     } else {
         spare
     };
@@ -963,6 +967,64 @@ mod tests {
         };
         let level = score(&Weights::default(), &view, &action);
         assert!(level > bad);
+        Ok(())
+    }
+
+    #[test]
+    fn icy_partner_draws_account_for_engine_out() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
+        let scenario = catalogue.scenario("S08").map_err(|e| e.to_string())?;
+        let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
+        let mut engine_out = engine.view(Seat::Captain);
+        for slot in engine_out
+            .panel
+            .slots
+            .iter_mut()
+            .filter(|slot| is_control(slot.id.station) && slot.seat.allows(Seat::FirstOfficer))
+        {
+            slot.occupant = Some(Placed::new(Seat::FirstOfficer, 3));
+        }
+        engine_out.modules.engine_out = true;
+        engine_out.partner_dice = 2;
+        engine_out.partner_reserve = 0;
+        let rung = SlotId::new(StationKind::IcyRung, 0);
+        let with_engine_out = icy(&Weights::default(), &engine_out, rung, 2);
+
+        let mut equivalent = engine_out.clone();
+        equivalent.modules.engine_out = false;
+        equivalent.partner_dice = 1;
+        let without_reduction = icy(&Weights::default(), &equivalent, rung, 2);
+        assert_eq!(with_engine_out, without_reduction);
+        Ok(())
+    }
+
+    #[test]
+    fn invalid_focus_on_traffic_is_scored_as_loss() -> Result<(), String> {
+        let catalogue =
+            Catalogue::load_official(concat!(env!("CARGO_MANIFEST_DIR"), "/../../data"))
+                .map_err(|e| e.to_string())?;
+        let scenario = catalogue.scenario("S00").map_err(|e| e.to_string())?;
+        let (engine, _) = Engine::<GlidePath>::new(scenario, 1).map_err(|e| e.to_string())?;
+        let mut view = engine.view(Seat::FirstOfficer);
+        view.focus_tokens = 0;
+        let slot = SlotId::new(StationKind::Attitude, 0);
+        view.phase = Phase::Window {
+            window: Window::Synchronisation {
+                by: Seat::Captain,
+                value: 2,
+            },
+            waiting: vec![Seat::FirstOfficer],
+        };
+        assert_eq!(
+            score(
+                &Weights::default(),
+                &view,
+                &Action::PlaceTraffic { slot, focus: 1 }
+            ),
+            LOSS
+        );
         Ok(())
     }
 }

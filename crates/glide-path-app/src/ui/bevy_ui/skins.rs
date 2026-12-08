@@ -101,7 +101,6 @@ impl Skins {
         {
             return Err("the selected skin is no longer available".to_owned());
         }
-        self.selected = selected;
         let path = self.preferences.as_ref().map_err(Clone::clone)?;
         let parent = path
             .parent()
@@ -109,10 +108,12 @@ impl Skins {
         std::fs::create_dir_all(parent)
             .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
         let text = ron::to_string(&Preferences {
-            skin: self.selected.clone(),
+            skin: selected.clone(),
         })
         .map_err(|error| format!("cannot serialize preferences: {error}"))?;
-        Self::write_preferences(path, text.as_bytes())
+        Self::write_preferences(path, text.as_bytes())?;
+        self.selected = selected;
+        Ok(())
     }
 
     fn write_preferences(path: &Path, text: &[u8]) -> Result<(), String> {
@@ -814,7 +815,7 @@ mod tests {
         std::fs::write(&blocker, b"preserve")?;
         skins.preferences = Ok(blocker.join("preferences.ron"));
         assert!(skins.select(None).is_err());
-        assert_eq!(skins.selected(), None);
+        assert_eq!(skins.selected(), Some("default"));
         assert_eq!(std::fs::read(&blocker)?, b"preserve");
         assert_eq!(std::fs::read_to_string(preferences)?, "not valid RON");
         std::fs::remove_dir_all(root)?;

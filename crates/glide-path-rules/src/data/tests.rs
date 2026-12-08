@@ -52,7 +52,6 @@ fn bundled_data_loads_and_every_scenario_resolves() -> Result<(), DataError> {
     let scenarios = catalogue.scenarios();
     assert_ne!(scenarios.len(), 0);
     for info in scenarios {
-        assert_eq!(info.unsupported, None, "{}", info.id);
         let scenario = catalogue.scenario(&info.id)?;
         assert!(scenario.route.segments.len() >= 2);
     }
@@ -842,6 +841,26 @@ fn late_clearance_requires_two_remaining_steps_and_a_valid_offset() -> Result<()
 }
 
 #[test]
+fn late_clearance_does_not_count_skipped_retry_tokens() -> Result<(), DataError> {
+    let mut descent = profile("P", 4);
+    for (index, step) in descent.steps.iter_mut().enumerate() {
+        step.retry = matches!(index, 0 | 2);
+    }
+    let mut definition = scenario("S", "R", "P");
+    definition.modules.push(ModuleTag::LateClearance);
+    definition.late_clearance_offset = 2;
+    let catalogue = Catalogue::new(vec![route("R", plain())], vec![descent], vec![definition])?;
+    let mut resolved = catalogue.scenario("S")?;
+    resolved.tuning.retry_tokens = 1;
+    assert_eq!(resolved.validate(), Ok(()));
+
+    resolved.modules.clear();
+    resolved.late_clearance_offset = 1;
+    assert!(resolved.validate().is_err());
+    Ok(())
+}
+
+#[test]
 fn engine_out_needs_matching_route_and_remaining_altitude_spaces() {
     let glide = |segments, steps| {
         let mut dead_stick = scenario("S", "R", "P");
@@ -982,6 +1001,19 @@ fn module_capacity_accounts_for_initial_traffic_and_late_clearance() {
     assert!(trainee.validate().is_err_and(|e| e.contains("Trainee")));
     trainee.tuning.dice_per_seat = 3;
     assert_eq!(trainee.validate(), Ok(()));
+}
+
+#[test]
+fn wind_and_trainee_scenario_capacity_is_checked() {
+    let mut flight = crate::testing::scenario(crate::testing::clear(3), 3);
+    flight.modules = vec![ModuleTag::Wind, ModuleTag::Trainee];
+    assert_eq!(flight.validate(), Ok(()));
+    flight.tuning.dice_per_seat = 3;
+    assert!(
+        flight
+            .validate()
+            .is_err_and(|error| error.contains("too few"))
+    );
 }
 
 #[test]
