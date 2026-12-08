@@ -599,10 +599,15 @@ pub(super) fn main(input: Input<'_>, layout: BoardLayout, panel: &Panel) -> Boar
     brake.turn = board.layout.turn(Anchor::BrakeMarker);
     board.elements.push(brake);
     for n in 0..usize::from(view.focus_tokens) {
-        board.elements.push(
-            Element::new(ArtKey::Focus, "F", Anchor::FocusToken(n))
-                .hint(format!("{} Focus tokens held.", view.focus_tokens)),
-        );
+        let token = Element::new(ArtKey::Focus, "F", Anchor::FocusToken(n))
+            .hint(format!("{} Focus tokens held.", view.focus_tokens));
+        board.elements.push(if input.can_focus() {
+            token
+                .hint("Click to use Focus and choose an adjustment.")
+                .click(Click::Focus)
+        } else {
+            token
+        });
     }
     let retry_pick = input.find(|step| *step == Step::SpendRetry);
     for n in 0..usize::from(view.retry) {
@@ -751,7 +756,15 @@ pub(super) fn instruments(input: Input<'_>, layout: &impl Layout) -> BoardScene 
             Anchor::FocusToken,
         )
         .into_iter()
-        .map(|e| e.hint("Focus token: spend it to turn a die up or down when placing.")),
+        .enumerate()
+        .map(|(n, e)| {
+            if n < usize::from(view.focus_tokens) && input.can_focus() {
+                e.hint("Click to use Focus and choose an adjustment.")
+                    .click(Click::Focus)
+            } else {
+                e.hint("Focus token: spend it to turn a die up or down when placing.")
+            }
+        }),
     );
     let retry_pick = input.find(|step| *step == Step::SpendRetry);
     board.elements.extend(

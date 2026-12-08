@@ -886,12 +886,13 @@ impl Layout for CodeLayout {
 
     /// Dice in a row.
     fn hand(&self, dice: usize) -> BoardLayout {
-        let width = slot_left(2.0 * PAD, dice.max(1)) - SLOT_GAP;
+        const HAND_GAP: f32 = SLOT_GAP + 6.0;
+        let width = units(dice.max(1)).mul_add(SLOT + HAND_GAP, 2.0 * PAD - HAND_GAP);
         let mut layout = BoardLayout::new(Board::Hand, width, 2.0f32.mul_add(PAD, SLOT));
         for n in 0..dice {
             layout.put(
                 Anchor::HandDie(n),
-                Rect::new(slot_left(PAD, n), PAD, SLOT, SLOT),
+                Rect::new(units(n).mul_add(SLOT + HAND_GAP, PAD), PAD, SLOT, SLOT),
             );
         }
         layout
@@ -1318,5 +1319,15 @@ mod tests {
         assert!(all_inside(&layout));
         assert!(apart(&layout, |a| matches!(a, Anchor::HandDie(_))));
         assert!(CodeLayout.hand(0).width > 0.0);
+    }
+
+    #[test]
+    fn hand_dice_have_extra_spacing_without_resizing_them() -> Result<(), String> {
+        let layout = CodeLayout.hand(2);
+        let first = layout.get(Anchor::HandDie(0)).ok_or("first die")?;
+        let second = layout.get(Anchor::HandDie(1)).ok_or("second die")?;
+        assert_eq!(first.w, SLOT);
+        assert_eq!(second.x - (first.x + first.w), SLOT_GAP + 6.0);
+        Ok(())
     }
 }

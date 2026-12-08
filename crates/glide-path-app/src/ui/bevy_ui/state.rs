@@ -88,8 +88,10 @@ pub(super) struct Playing {
     pub(super) overlay: Overlay,
     /// Show the drawn cockpit (the default) instead of the text one.
     pub(super) drawn: bool,
-    /// Beside the drawn cockpit, also list every choice.
-    pub(super) show_list: bool,
+    /// The player has chosen to spend Focus and is choosing its adjustment.
+    pub(super) choosing_focus: bool,
+    /// The board's view transform, retained when the screen is rebuilt.
+    pub(super) board_view: super::play::BoardView,
     /// The scene last drawn and whose cockpit it was, to animate what changes.
     pub(super) last_scene: Option<(Seat, Scene)>,
     /// The dice marked for a reroll.
@@ -113,7 +115,8 @@ impl Playing {
             result: None,
             overlay: Overlay::None,
             drawn: true,
-            show_list: false,
+            choosing_focus: false,
+            board_view: super::play::BoardView::default(),
             last_scene: None,
             marked: Vec::new(),
             held: false,
@@ -189,6 +192,7 @@ impl Playing {
         // Marks belong to one decision.
         if (seen.0, seen.3) != (self.seen.0, self.seen.3) {
             self.marked.clear();
+            self.choosing_focus = false;
         }
         self.seen = seen;
         changed
@@ -344,8 +348,10 @@ pub(super) enum UiAction {
     ToggleDrawn,
     /// Mark or unmark a die for a reroll.
     Mark(DieId),
-    /// Show or hide the list of every choice beside the drawn cockpit.
-    ToggleList,
+    /// Choose to spend Focus before selecting its adjustment.
+    SelectFocus,
+    /// Reset the board's zoom and pan.
+    ResetBoard,
 }
 
 /// What a board element is, for the hint line; `order` puts later (higher) elements first.

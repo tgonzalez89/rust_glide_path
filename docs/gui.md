@@ -19,10 +19,10 @@ how hand-drawn art plugs in, and what to do when the rules grow. For the rest of
 
    Bevy only draws the elements and sends clicks back, and the scene is tested without a
    window.
-2. **Every action is always reachable.** Most choices are clicks on the boards. Steps with no
-   spot (Ready, Focus, abilities, passing, confirming a reroll) are buttons. The full choice
-   list, built from the `ActionTree`, stays as a folded fallback, so a new module or ability
-   is playable before it has a drawing.
+2. **Every action is always reachable.** Choices are listed beside the board and most can also
+   be made by clicking the boards. Focus adjustments are grouped behind a click on a held token
+   or the Use Focus button; the next list shows only legal adjustments. The list comes from the
+   `ActionTree`, so a new module or ability is playable before it has a drawing.
 3. **Drawn in code by default, hand-drawn where art exists.** Every art key has a code-drawn
    look built at runtime from the data, so every route, profile, module and ability works
    with no image files. A skin replaces any part, from one token to a whole board, without
@@ -53,7 +53,7 @@ All under `crates/glide-path-app/src/`.
 | `ui/motion.rs` | What moved between two scenes, for the animations. |
 | `ui/skin.rs` | `Skin` (`skin.ron`), loading and checks, `SkinLayout`, `assets_root`. |
 | `ui/asset_paths.rs` | Conventional paths, labels, and portable ID filename encoding. |
-| `ui/bevy_ui/` | `state.rs` (phases, overlays, `UiAction`), `screens.rs` (rebuilds the screen, the menus, the scenario card), `play.rs` (game screen, side column, debrief), `draw.rs` (code-drawn looks, skin images, F3 overlay), `animate.rs` (motions, UI scaling), `systems.rs` (input, hover, hints, keys), `widgets.rs`. |
+| `ui/bevy_ui/` | `state.rs` (phases, overlays, `UiAction`), `screens.rs` (rebuilds the screen, the menus, the scenario card), `play.rs` (game screen, side column, debrief), `draw.rs` (code-drawn looks, skin images, F3 overlay), `animate.rs` (motions, UI scaling), `board_view.rs` (gameplay zoom, pan and scrolling), `systems.rs` (input, hover, hints, keys), `widgets.rs`. |
 | `ui/bevy_ui/editor.rs`, `ui/skin/editor.rs` | Isolated skin-editor window, authored-document edits, undo/redo, validation and conflict-checked saving. |
 
 How a frame is made: when the game or the menu changes, `rebuild_screen` builds the scene and
@@ -82,14 +82,17 @@ rebuild.
   Printed die spaces retain full shared-die-sized click targets and legal-move outlines.
   Generated dice rows and ability-card grids reserve their shared physical sizes rather than
   enlarging artwork over fixed, smaller cells; card captions follow the reflowed cards.
-  On the right:
+  The cockpit is centred in the space beside the side panel. Mouse wheel zooms the cockpit
+  around the pointer; middle-drag pans it, and Reset board view restores the fitted view.
+  The side panel stays fixed. On the right:
   - the guide line, which shows the hint of whatever is under the pointer
-  - the buttons, "Back a step", and "All choices (n)"
+  - all current choices, and "Back a step"; long lists scroll independently
   - the modules board
   - the latest narration
 - **After the game:** a win or loss card (outcome, reasons, round, altitude, distance from
   the runway, tilt, speed against brakes, fuel) and the after-game menu.
-- **Keys:** 1–9 pick from the list, Backspace goes back a step, Enter makes the only choice,
+- **Keys:** 1–9 pick from the current list, Backspace goes back a step (including cancelling
+  Focus selection), Enter makes the only choice,
   Esc opens the game menu, F2 switches to the text cockpit, F3 outlines every anchor.
 
 ---

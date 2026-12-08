@@ -1598,6 +1598,46 @@ fn focus_is_offered_as_the_value_placed() -> Result<(), String> {
 }
 
 #[test]
+fn held_focus_tokens_are_clickable_only_when_an_adjustment_is_legal() -> Result<(), String> {
+    let mut view = placing("S00")?.view(CPT);
+    view.focus_tokens = 2;
+    let options = choices([Step::Focus(0), Step::Focus(1)]);
+    let scene = scene_with(&view, &options, &[], &[]);
+    for index in 0..2 {
+        assert_eq!(
+            element(&scene.instruments, Anchor::FocusToken(index))?.click,
+            Some(Click::Focus)
+        );
+    }
+    let skin = fixture_skin()?;
+    let scene = build(
+        Input {
+            view: &view,
+            choices: &options,
+            steps: &[],
+            marked: &[],
+        },
+        &SkinLayout(&skin),
+    );
+    let main = scene.main.as_ref().ok_or("main board")?;
+    assert_eq!(
+        element(main, Anchor::FocusToken(0))?.click,
+        Some(Click::Focus)
+    );
+    let options = choices([Step::Focus(0)]);
+    let scene = scene_with(&view, &options, &[], &[]);
+    assert_eq!(
+        element(&scene.instruments, Anchor::FocusToken(0))?.click,
+        None
+    );
+    assert_eq!(
+        element(&scene.instruments, Anchor::FocusToken(2))?.click,
+        None
+    );
+    Ok(())
+}
+
+#[test]
 fn a_reroll_marks_dice_then_confirms() -> Result<(), String> {
     let view = placing("S00")?.view(CPT);
     let first = view.hand.first().ok_or("no dice")?.id;
@@ -2259,6 +2299,12 @@ fn ability_cards_show_their_state_and_can_be_used() -> Result<(), String> {
     let card = element(&scene.modules, Anchor::Card(0))?;
     assert_eq!(card.art, ArtKey::Ability(AbilityId::Adaptation));
     assert_eq!(card.click, Some(Click::Pick(0)));
+    assert_eq!(card.look, Look::Playable);
+    for anchor in [Anchor::CardTitle(0), Anchor::CardDescription(0)] {
+        let text = element(&scene.modules, anchor)?;
+        assert_eq!(text.click, Some(Click::Pick(0)));
+        assert_eq!(text.look, Look::Idle);
+    }
     let passive = element(&scene.modules, Anchor::Card(1))?;
     assert!(passive.label.contains("always on"), "{}", passive.label);
     assert_eq!(passive.click, None);

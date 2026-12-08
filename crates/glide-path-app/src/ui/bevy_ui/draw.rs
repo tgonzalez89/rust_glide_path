@@ -511,7 +511,7 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::Fault(Some(_)) => Style::piece(TRAFFIC, Color::WHITE, 11.0, 4.0),
         ArtKey::Fault(None) => Style::piece(STATION, DIM_TEXT, 14.0, 4.0),
         ArtKey::Ability(ability) => card_background(ability),
-        ArtKey::CardTitle => Style::piece(Color::NONE, Color::WHITE, 11.0, 0.0),
+        ArtKey::CardTitle => Style::piece(Color::NONE, Color::WHITE, 13.0, 0.0),
         ArtKey::CardDescription => card_description(),
         ArtKey::Readout => Style {
             fill: Color::NONE,
@@ -544,7 +544,7 @@ fn card_description() -> Style {
     Style {
         fill: Color::NONE,
         text: DARK_TEXT,
-        font: 10.0,
+        font: 12.0,
         radius: 0.0,
         place: Place::TopLeft,
     }
@@ -688,7 +688,12 @@ fn spawn_element(
     if image.is_none() {
         code_details(&mut node, element.art);
     }
-    let hover = if image.is_some() {
+    let hover = if matches!(element.art, ArtKey::CardTitle | ArtKey::CardDescription) {
+        HoverColors {
+            idle: Color::NONE,
+            hover: Color::NONE,
+        }
+    } else if image.is_some() {
         HoverColors {
             idle: Color::NONE,
             hover: Color::WHITE.with_alpha(0.15),
@@ -862,6 +867,7 @@ fn make_clickable(node: &mut EntityCommands, element: &Element, hover: HoverColo
         let action = match click {
             Click::Pick(index) => UiAction::Pick(index),
             Click::Mark(die) => UiAction::Mark(die),
+            Click::Focus => UiAction::SelectFocus,
         };
         node.insert((Button, action, hover));
     } else {

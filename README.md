@@ -13,9 +13,11 @@ cargo run --release -p glide-path-app -- --data-dir data           # window
 cargo run --release -p glide-path-app -- --data-dir data --ui cli  # terminal
 ```
 
-In the window, click a die and then a lit slot; buttons on the right cover the steps that have
-no spot on the boards, and "All choices" lists every option. Hover over anything for what it
-does. Keys: 1–9 pick from the list, Backspace goes back a step, Enter makes the only choice,
+In the window, click a die and then a lit slot; the right panel lists the current choices.
+When Focus can be used, click a held token or **Use Focus**, then choose an adjustment.
+Hover over anything for what it does. Over the board, the mouse wheel zooms and middle-drag
+pans; **Reset board view** restores the fit. Scroll over the choices or side panel to see more.
+Keys: 1–9 pick from the visible list, Backspace goes back a step, Enter makes the only choice,
 Esc opens the game menu, F2 switches to the text view, F3 outlines the anchors of the boards.
 
 Artwork is not included in the repository: a clean checkout builds and runs using
@@ -45,7 +47,7 @@ Atkinson Hyperlegible Next font is embedded in the binary; its
 Open or create a skin without starting a game:
 
 ```sh
-cargo run -p glide-path-app -- --skin-editor assets/default/skin.ron
+cargo run --release -p glide-path-app -- --skin-editor assets/default/skin.ron
 ```
 
 If the file exists, the editor validates it and opens it for editing. Invalid RON,

@@ -141,7 +141,7 @@ pub(super) fn guide(input: Input<'_>) -> String {
         let value = input
             .die()
             .map_or_else(String::new, |v| format!(" on the {v}"));
-        format!("Choose how much Focus to use{value}.")
+        format!("Choose no Focus or click a Focus token to adjust the die{value}.")
     } else if has(|s| matches!(s, Step::Slot(_))) {
         let value = input
             .die()

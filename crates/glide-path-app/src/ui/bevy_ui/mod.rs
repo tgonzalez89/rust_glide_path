@@ -6,6 +6,7 @@
 
 mod animate;
 mod artwork;
+mod board_view;
 mod draw;
 pub(super) mod editor;
 mod play;
@@ -113,6 +114,7 @@ pub(super) fn run(
                 game_keys,
                 sync_text_inputs,
                 rebuild_screen,
+                board_view::board_input,
                 refresh_message,
                 refresh_status,
                 show_hover,

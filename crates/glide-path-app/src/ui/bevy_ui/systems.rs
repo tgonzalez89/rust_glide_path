@@ -274,12 +274,20 @@ fn menu_item(state: &mut State, input: MenuInput, exit: &mut MessageWriter<AppEx
 /// A button of the play screen.
 fn game_action(playing: &mut Playing, action: UiAction) {
     match action {
-        UiAction::Pick(index) => match playing.flight.pick(index) {
-            Some(Picked::Action(action)) => playing.flight.submit(&playing.table, action),
-            Some(Picked::Deeper) | None => {}
-        },
+        UiAction::Pick(index) => {
+            if let Some(picked) = playing.flight.pick(index) {
+                playing.choosing_focus = false;
+                if let Picked::Action(action) = picked {
+                    playing.flight.submit(&playing.table, action);
+                }
+            }
+        }
         UiAction::StepBack => {
-            playing.flight.back();
+            if playing.choosing_focus {
+                playing.choosing_focus = false;
+            } else {
+                playing.flight.back();
+            }
         }
         UiAction::Confirm => {
             if let Some(action) = playing.flight.confirm() {
@@ -296,8 +304,18 @@ fn game_action(playing: &mut Playing, action: UiAction) {
         }
         UiAction::OpenMenu => playing.open(Overlay::Menu),
         UiAction::OpenSave => playing.open(Overlay::Save),
-        UiAction::ToggleDrawn => playing.drawn = !playing.drawn,
-        UiAction::ToggleList => playing.show_list = !playing.show_list,
+        UiAction::ToggleDrawn => {
+            playing.drawn = !playing.drawn;
+            playing.choosing_focus = false;
+        }
+        UiAction::SelectFocus => {
+            if playing.flight.choices().iter().any(
+                |choice| matches!(choice.step(), glide_path_rules::Step::Focus(value) if *value != 0),
+            ) {
+                playing.choosing_focus = true;
+            }
+        }
+        UiAction::ResetBoard => playing.board_view = super::play::BoardView::default(),
         UiAction::Mark(die) => {
             if let Some(at) = playing.marked.iter().position(|d| *d == die) {
                 playing.marked.remove(at);
@@ -404,11 +422,28 @@ pub(super) fn game_keys(keys: Res<ButtonInput<KeyCode>>, shared: Res<Shared>) {
     if playing.overlay != Overlay::None || playing.result.is_some() {
         return;
     }
+    let choices = playing.flight.choices();
+    let visible = playing
+        .drawn
+        .then(|| super::play::drawn_choices(&choices, playing.choosing_focus));
     let action = if let Some(index) = digit {
-        UiAction::Pick(index)
+        if let Some(visible) = &visible {
+            let Some((action, _)) = visible.get(index) else {
+                return;
+            };
+            *action
+        } else {
+            UiAction::Pick(index)
+        }
     } else if back {
         UiAction::StepBack
-    } else if playing.flight.choices().len() == 1 {
+    } else if let Some(visible) = &visible {
+        if let [(action, _)] = visible.as_slice() {
+            *action
+        } else {
+            return;
+        }
+    } else if choices.len() == 1 {
         UiAction::Pick(0)
     } else {
         return;
@@ -435,6 +470,7 @@ pub(super) fn toggle_drawn(keys: Res<ButtonInput<KeyCode>>, shared: Res<Shared>)
         && let Phase::Playing(playing) = &mut state.phase
     {
         playing.drawn = !playing.drawn;
+        playing.choosing_focus = false;
         state.phase_id += 1;
     }
 }

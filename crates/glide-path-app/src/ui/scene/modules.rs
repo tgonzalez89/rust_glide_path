@@ -318,9 +318,9 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         let hint = format!("{}: {} ({state})", id.name(), id.summary());
         out.push(
             Element::new(ArtKey::CardTitle, id.name(), Anchor::CardTitle(n))
-                .look(look)
                 .hint(&hint)
-                .pick(pick),
+                .pick(pick)
+                .look(look),
         );
         out.push(
             Element::new(
@@ -328,9 +328,9 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
                 format!("{}\n{state}", id.summary()),
                 Anchor::CardDescription(n),
             )
-            .look(look)
             .hint(&hint)
-            .pick(pick),
+            .pick(pick)
+            .look(look),
         );
         if *ability == glide_path_rules::AbilityId::WorkingTogether
             && let glide_path_rules::Phase::Window {

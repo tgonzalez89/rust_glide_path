@@ -3,9 +3,8 @@
 //!
 //! Each [`Element`] says what it is (an [`ArtKey`]), its text, how it looks right now
 //! ([`Look`]), the anchor it sits on, what clicking it does, and a hint for the pointer. Steps
-//! with no spot on a board (Ready, how much Focus, abilities, passing, confirming a reroll) are
-//! [`Prompt`]s (an ability may also be used from its card). Every choice is reachable one way or the other: a choice the boards and the
-//! prompts do not offer becomes a fallback prompt (and a test checks there never is one).
+//! with no spot on a board are [`Prompt`]s. A choice the boards and prompts do not offer becomes
+//! a fallback prompt; the graphical choice list also exposes the current legal options.
 
 mod boards;
 mod debrief;
@@ -43,6 +42,8 @@ pub(crate) enum Click {
     Pick(usize),
     /// Mark or unmark this die for a reroll.
     Mark(DieId),
+    /// Choose to spend Focus before selecting an adjustment.
+    Focus,
 }
 
 /// One thing on a board.
@@ -400,6 +401,12 @@ impl Input<'_> {
             .any(|c| matches!(c.step(), Step::Reroll(_)))
     }
 
+    fn can_focus(&self) -> bool {
+        self.choices
+            .iter()
+            .any(|choice| matches!(choice.step(), Step::Focus(value) if *value != 0))
+    }
+
     /// The die chosen first in the action being built.
     fn die(&self) -> Option<u8> {
         self.steps.iter().find_map(|step| match step {
@@ -484,7 +491,7 @@ pub(crate) fn build(input: Input<'_>, layout: &impl Layout) -> Scene {
             .filter_map(Element::picks)
             .chain(scene.prompts.iter().filter_map(|p| match p.click {
                 Click::Pick(i) => Some(i),
-                Click::Mark(_) => None,
+                Click::Mark(_) | Click::Focus => None,
             }))
             .any(|i| i == index)
     };

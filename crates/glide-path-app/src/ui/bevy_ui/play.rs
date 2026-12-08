@@ -1,9 +1,9 @@
-//! The game screen: the drawn cockpit (or the text one), what to do now with buttons for the
-//! steps that have no spot on the boards, and the narration. The list of every choice stays as
-//! a fallback: folded away beside the drawn cockpit, always shown beside the text one.
+//! The game screen: the drawn or text cockpit, current choices and narration.
 
 use bevy::prelude::*;
 use bevy::text::TextReadWriteMode;
+use glide_path_rules::{Action, Step};
+use tabletop_core::choice::Choice;
 use tabletop_menu::Menu;
 use tabletop_session::Ask;
 
@@ -33,8 +33,59 @@ const SIDE_WIDTH: f32 = 480.0;
 /// Width of a choice button (two per row).
 const CHOICE_WIDTH: f32 = 236.0;
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BoardView {
+    pub(super) zoom: f32,
+    pub(super) pan: Vec2,
+}
+
+impl Default for BoardView {
+    fn default() -> Self {
+        Self {
+            zoom: 1.0,
+            pan: Vec2::ZERO,
+        }
+    }
+}
+
+#[derive(Component)]
+pub(super) struct BoardViewport;
+
+#[derive(Component)]
+pub(super) struct BoardContent;
+
+#[derive(Component)]
+pub(super) struct SideScroll;
+
+#[derive(Component)]
+pub(super) struct ChoiceScroll;
+
 fn side_width(scene: &Scene) -> f32 {
     SIDE_WIDTH.max(scene.modules.bounds().w)
+}
+
+fn cockpit_balance(scene: &Scene) -> (f32, f32) {
+    let left = scene
+        .unplaced_module(Board::Fuel)
+        .map_or(0.0, |board| board.bounds().w + 10.0);
+    let right_modules = [Board::Wind, Board::Faults]
+        .into_iter()
+        .filter_map(|board| scene.unplaced_module(board))
+        .map(|board| board.bounds().w)
+        .fold(0.0, f32::max);
+    let auxiliary = if scene.main.is_some() {
+        scene.hand.bounds().w.max(scene.panel.bounds().w)
+    } else {
+        0.0
+    };
+    let right = auxiliary
+        + 10.0
+        + if right_modules > 0.0 {
+            right_modules + 10.0
+        } else {
+            0.0
+        };
+    ((right - left).max(0.0), (left - right).max(0.0))
 }
 
 /// One line describing the game's state, with the round's clock when it runs.
@@ -119,6 +170,7 @@ pub(super) fn spawn_playing(
                     screen
                         .spawn(Node {
                             flex_grow: 1.0,
+                            min_height: px(0),
                             column_gap: px(16),
                             ..default()
                         })
@@ -128,13 +180,14 @@ pub(super) fn spawn_playing(
                                 flex_grow: 1.0,
                                 flex_basis: px(0),
                                 min_width: px(0),
+                                min_height: px(0),
                                 flex_direction: FlexDirection::Column,
                                 row_gap: px(12),
                                 ..default()
                             })
                             .with_children(|left| {
                                 if let Some(scene) = scene {
-                                    spawn_drawn(left, scene, paint);
+                                    spawn_board_view(left, playing.board_view, scene, paint);
                                 } else if playing.drawn {
                                     left.spawn(note("Waiting for the game to start...".to_owned()));
                                 } else {
@@ -149,6 +202,50 @@ pub(super) fn spawn_playing(
     }
 }
 
+fn spawn_board_view(
+    parent: &mut ChildSpawnerCommands,
+    view: BoardView,
+    scene: &Scene,
+    paint: Paint,
+) {
+    parent.spawn(button_sized(
+        UiAction::ResetBoard,
+        "Reset board view".to_owned(),
+        px(200),
+    ));
+    parent
+        .spawn((
+            BoardViewport,
+            Node {
+                width: percent(100),
+                flex_grow: 1.0,
+                min_height: px(0),
+                overflow: Overflow::clip(),
+                justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center,
+                ..default()
+            },
+        ))
+        .with_children(|viewport| {
+            viewport
+                .spawn((
+                    BoardContent,
+                    Node {
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    UiTransform {
+                        translation: Val2::px(view.pan.x, view.pan.y),
+                        scale: Vec2::splat(view.zoom),
+                        ..default()
+                    },
+                ))
+                .with_children(|board| {
+                    spawn_drawn(board, scene, paint);
+                });
+        });
+}
+
 /// The right-hand column: what to do now (or the after-game menu), then the modules board and
 /// the narration beside the drawn cockpit.
 fn spawn_side(
@@ -159,14 +256,21 @@ fn spawn_side(
     paint: Paint,
 ) {
     parent
-        .spawn(Node {
-            width: px(scene.map_or(SIDE_WIDTH, side_width)),
-            flex_shrink: 0.0,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            row_gap: px(8),
-            ..default()
-        })
+        .spawn((
+            SideScroll,
+            ScrollPosition::default(),
+            Node {
+                width: px(scene.map_or(SIDE_WIDTH, side_width)),
+                height: percent(100),
+                min_height: px(0),
+                overflow: Overflow::scroll_y(),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::Center,
+                row_gap: px(8),
+                ..default()
+            },
+        ))
         .with_children(|side| {
             if let Some(message) = &playing.skin_warning {
                 side.spawn(note(message.clone()));
@@ -222,10 +326,13 @@ pub(super) fn scene_design_size(scene: &Scene) -> Vec2 {
     } else {
         0.0
     };
+    let (left_padding, right_padding) = cockpit_balance(scene);
     let width = fuel.map_or(0.0, |b| b.bounds().w + 10.0)
         + centre_width
         + right_width
         + auxiliary_width
+        + left_padding
+        + right_padding
         + side_width(scene)
         + 100.0;
     let mut height = centre_height
@@ -423,9 +530,11 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
     let preview = scene.preview_height();
     let track_height = preview + frame_height + scene.track_tail_height();
     let bounds = scene.frame_bounds();
+    let (left_padding, right_padding) = cockpit_balance(scene);
     parent
         .spawn(Node {
             flex_direction: FlexDirection::Column,
+            align_items: AlignItems::Center,
             row_gap: px(8),
             ..default()
         })
@@ -433,6 +542,11 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
             column
                 .spawn(Node {
                     column_gap: px(10),
+                    padding: UiRect {
+                        left: px(left_padding),
+                        right: px(right_padding),
+                        ..default()
+                    },
                     ..default()
                 })
                 .with_children(|row| {
@@ -445,6 +559,7 @@ fn spawn_drawn(parent: &mut ChildSpawnerCommands, scene: &Scene, paint: Paint) {
                     }
                     row.spawn(Node {
                         flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
                         row_gap: px(8),
                         ..default()
                     })
@@ -647,8 +762,7 @@ fn spawn_log(parent: &mut ChildSpawnerCommands, log: &[Line], shown: usize) {
     });
 }
 
-/// Beside the drawn cockpit: what to do now (or what is under the pointer), buttons for the
-/// steps with no spot on the boards, a way back, and the folded list of every choice.
+/// Beside the drawn cockpit: the current legal choices and a way back.
 fn spawn_actions(parent: &mut ChildSpawnerCommands, playing: &Playing, scene: &Scene) {
     if let Some((seat, danger)) = playing.flight.acting().zip(playing.flight.warning()) {
         spawn_warning(parent, seat, &danger.to_string());
@@ -661,34 +775,88 @@ fn spawn_actions(parent: &mut ChildSpawnerCommands, playing: &Playing, scene: &S
         return;
     };
     parent.spawn(heading(format!("{seat}, your choice"), 24.0));
-    parent.spawn(hint_line(scene.guide.clone()));
-    parent.spawn(choice_grid()).with_children(|grid| {
-        for prompt in &scene.prompts {
-            let action = match prompt.click {
-                scene::Click::Pick(index) => UiAction::Pick(index),
-                scene::Click::Mark(die) => UiAction::Mark(die),
-            };
-            grid.spawn(button_sized(action, prompt.label.clone(), px(CHOICE_WIDTH)));
-        }
-        if !playing.flight.steps().is_empty() {
-            grid.spawn(button_sized(
-                UiAction::StepBack,
-                "Back a step (Backspace)".to_owned(),
-                px(CHOICE_WIDTH),
-            ));
-        }
-        let list = if playing.show_list {
-            "Hide the list".to_owned()
-        } else {
-            format!("All choices ({})", choices.len())
-        };
-        grid.spawn(button_sized(UiAction::ToggleList, list, px(CHOICE_WIDTH)));
-    });
-    if playing.show_list {
-        parent.spawn(choice_grid()).with_children(|grid| {
-            spawn_choice_buttons(grid, playing);
-        });
+    let guide = if playing.choosing_focus {
+        "Choose a Focus adjustment, or go back.".to_owned()
+    } else {
+        scene.guide.clone()
+    };
+    parent.spawn(hint_line(guide));
+    let visible = drawn_choices(&choices, playing.choosing_focus);
+    if visible.len() > 8 {
+        parent.spawn(note("Scroll over the choices to see more.".to_owned()));
     }
+    parent
+        .spawn((
+            ChoiceScroll,
+            ScrollPosition::default(),
+            Node {
+                width: percent(100),
+                max_height: px(300),
+                flex_shrink: 0.0,
+                overflow: Overflow::scroll_y(),
+                ..default()
+            },
+        ))
+        .with_children(|list| {
+            list.spawn(choice_grid()).with_children(|grid| {
+                for (number, (action, label)) in visible.into_iter().enumerate() {
+                    let label = if number < 9 {
+                        format!("{}. {label}", number + 1)
+                    } else {
+                        label
+                    };
+                    grid.spawn(button_sized(action, label, px(CHOICE_WIDTH)));
+                }
+            });
+        });
+    if choices
+        .iter()
+        .any(|choice| matches!(choice.step(), Step::Reroll(_)))
+    {
+        for prompt in &scene.prompts {
+            if let scene::Click::Pick(index) = prompt.click {
+                parent.spawn(button_sized(
+                    UiAction::Pick(index),
+                    prompt.label.clone(),
+                    px(CHOICE_WIDTH),
+                ));
+            }
+        }
+    }
+    if playing.choosing_focus || !playing.flight.steps().is_empty() {
+        parent.spawn(button_sized(
+            UiAction::StepBack,
+            "Back a step (Backspace)".to_owned(),
+            px(CHOICE_WIDTH),
+        ));
+    }
+}
+
+pub(super) fn drawn_choices(
+    choices: &[Choice<Step, Action>],
+    choosing_focus: bool,
+) -> Vec<(UiAction, String)> {
+    let mut result = Vec::new();
+    let mut offered_focus = false;
+    for (index, choice) in choices.iter().enumerate() {
+        match choice.step() {
+            Step::Focus(value) if *value != 0 && !choosing_focus => {
+                if !offered_focus {
+                    result.push((UiAction::SelectFocus, "Use Focus".to_owned()));
+                    offered_focus = true;
+                }
+            }
+            Step::Focus(value) if *value != 0 || !choosing_focus => {
+                result.push((UiAction::Pick(index), choice.step().to_string()));
+            }
+            Step::Focus(_) => {}
+            _ if !choosing_focus => {
+                result.push((UiAction::Pick(index), choice.step().to_string()));
+            }
+            _ => {}
+        }
+    }
+    result
 }
 
 /// The move just chosen would lose (or leave a control short of dice): do it anyway, or go
@@ -815,6 +983,39 @@ mod tests {
     use tabletop_core::Engine;
 
     #[test]
+    fn focus_choice_is_grouped_without_losing_legal_indices() {
+        let choices = [
+            Choice::More(Step::Focus(-2)),
+            Choice::More(Step::Focus(-1)),
+            Choice::More(Step::Focus(0)),
+            Choice::More(Step::Focus(1)),
+        ];
+        let initial = drawn_choices(&choices, false);
+        assert_eq!(
+            initial
+                .iter()
+                .map(|(action, _)| *action)
+                .collect::<Vec<_>>(),
+            [UiAction::SelectFocus, UiAction::Pick(2)]
+        );
+        let adjustments = drawn_choices(&choices, true);
+        assert_eq!(
+            adjustments
+                .iter()
+                .map(|(action, _)| *action)
+                .collect::<Vec<_>>(),
+            [UiAction::Pick(0), UiAction::Pick(1), UiAction::Pick(3)]
+        );
+        let no_adjustment = [Choice::More(Step::Focus(0))];
+        assert_eq!(
+            drawn_choices(&no_adjustment, false)
+                .first()
+                .map(|item| item.0),
+            Some(UiAction::Pick(0))
+        );
+    }
+
+    #[test]
     fn design_size_accounts_for_large_custom_board_and_track_preview() -> Result<(), String> {
         let text = include_str!("../../../tests/fixtures/board-geometry.ron");
         let mut skin = crate::ui::skin::Skin::parse(text)?;
@@ -841,6 +1042,12 @@ mod tests {
             &SkinLayout(&skin),
         );
         let board = scene.main.as_ref().ok_or("main")?;
+        let (left_padding, right_padding) = cockpit_balance(&scene);
+        assert_eq!(right_padding, 0.0);
+        assert_eq!(
+            left_padding,
+            scene.hand.bounds().w.max(scene.panel.bounds().w) + 10.0
+        );
         let design = scene_design_size(&scene);
         assert!(design.x >= board.layout.width + SIDE_WIDTH);
         assert!(design.y >= board.layout.height + scene.preview_height());
