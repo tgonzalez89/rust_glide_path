@@ -1,6 +1,7 @@
 //! Standalone editing mode using the game's decoded artwork and reference coordinates.
 
 mod calibration;
+mod cards;
 mod sizing;
 mod tracks;
 
@@ -15,7 +16,7 @@ use bevy::prelude::*;
 use bevy::text::{EditableText, TextReadWriteMode};
 use bevy::ui_widgets::{Activate, Button};
 use bevy::window::{PrimaryWindow, WindowCloseRequested};
-use glide_path_rules::{FaultId, ModuleTag};
+use glide_path_rules::{AbilityId, FaultId, ModuleTag};
 use rand::seq::SliceRandom;
 
 use super::draw::SkinArt;
@@ -48,6 +49,7 @@ struct ValidationMessage;
 #[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 enum Action {
     Board(i32),
+    Boards,
     Select(usize),
     Page(i32),
     Fit,
@@ -64,6 +66,10 @@ enum Action {
     SizeApply,
     SizeReset,
     Calibrate,
+    Cards,
+    Card(AbilityId),
+    CardReset,
+    TitleReset,
     Calibration(calibration::Command),
     PreviewTurn(i32),
     PreviewReset,
@@ -89,6 +95,7 @@ enum Field {
     SizeWidth,
     SizeHeight,
     Calibration(calibration::Dimension),
+    Card(cards::Dimension),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +145,9 @@ struct Editor {
     fault_order: [FaultId; FaultId::ALL.len()],
     sizing_screen: bool,
     calibration_screen: bool,
+    card_screen: bool,
+    card: AbilityId,
+    card_target: cards::Target,
     calibration: calibration::State,
     component: ComponentKind,
     assets: Vec<sizing::Asset>,
@@ -172,6 +182,9 @@ impl Editor {
             fault_order: FaultId::ALL,
             sizing_screen: false,
             calibration_screen: false,
+            card_screen: false,
+            card: AbilityId::Anticipation,
+            card_target: cards::Target::Description,
             calibration: calibration::State::default(),
             component: ComponentKind::Trainee,
             assets: Vec::new(),
@@ -189,7 +202,7 @@ impl Editor {
     }
 
     fn target(&self) -> Option<Target> {
-        if self.sizing_screen || self.calibration_screen {
+        if self.sizing_screen || self.calibration_screen || self.card_screen {
             return None;
         }
         targets(self.document.skin.plates.get(self.board)?)
@@ -198,6 +211,9 @@ impl Editor {
     }
 
     fn properties(&self) -> Option<Properties> {
+        if self.card_screen {
+            return Some(cards::properties(self));
+        }
         if self.calibration_screen {
             return calibration::properties(self);
         }
@@ -278,8 +294,12 @@ impl Editor {
     }
 
     fn toggle_sizes(&mut self) {
+        if self.sizing_screen {
+            return;
+        }
+        self.card_screen = false;
         self.calibration_screen = false;
-        self.sizing_screen = !self.sizing_screen;
+        self.sizing_screen = true;
         self.page = if self.sizing_screen {
             0
         } else {
@@ -290,6 +310,7 @@ impl Editor {
     }
 
     fn open_component(&mut self, kind: ComponentKind) {
+        self.card_screen = false;
         self.calibration_screen = false;
         self.component = kind;
         self.sizing_screen = true;
@@ -327,6 +348,9 @@ impl Editor {
     }
 
     fn value(&self, field: Field) -> Option<f32> {
+        if let Field::Card(dimension) = field {
+            return Some(cards::value(self, dimension));
+        }
         if let Field::Calibration(dimension) = field {
             return calibration::value(self, dimension);
         }
@@ -350,12 +374,15 @@ impl Editor {
             Field::Height => p.bounds.h,
             Field::Angle => p.angle?,
             Field::Step => p.step?,
-            Field::SizeWidth | Field::SizeHeight | Field::Calibration(_) => return None,
+            Field::SizeWidth | Field::SizeHeight | Field::Calibration(_) | Field::Card(_) => {
+                return None;
+            }
         })
     }
 
     fn centered(&self) -> bool {
-        self.sizing_screen
+        (self.card_screen && !cards::is_area(self))
+            || self.sizing_screen
             || (self.calibration_screen && !calibration::is_area(self))
             || self
                 .target()
@@ -363,6 +390,9 @@ impl Editor {
     }
 
     fn area(&self) -> bool {
+        if self.card_screen {
+            return cards::is_area(self);
+        }
         if self.calibration_screen {
             return calibration::is_area(self);
         }
@@ -372,6 +402,10 @@ impl Editor {
     }
 
     fn fit(&mut self) {
+        if self.card_screen {
+            self.fit_bounds(cards::bounds(self));
+            return;
+        }
         if self.calibration_screen {
             self.fit_bounds(calibration::bounds(self));
             return;
@@ -415,6 +449,14 @@ impl Editor {
     }
 
     fn change(&mut self, properties: Properties) {
+        if self.card_screen {
+            self.message = match cards::change(self, properties) {
+                Ok(()) => "Edited ability card properties.".into(),
+                Err(error) => format!("Not applied: {error}"),
+            };
+            self.canvas_dirty = true;
+            return;
+        }
         if self.calibration_screen {
             self.message = match calibration::change(self, properties) {
                 Ok(()) => "Edited track calibration.".to_owned(),
@@ -718,23 +760,11 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
         ))
         .with_children(|bar| {
             bar.spawn(text("Skin Editor", 22.0));
-            bar.spawn(button(
-                Action::Sizes,
-                if editor.sizing_screen {
-                    "Back to boards"
-                } else {
-                    "Component Sizes"
-                },
-            ));
+            bar.spawn(button(Action::Boards, "Boards"));
+            bar.spawn(button(Action::Sizes, "Component Sizes"));
+            bar.spawn(button(Action::Calibrate, "Track Calibration"));
+            bar.spawn(button(Action::Cards, "Ability Cards"));
             bar.spawn(button(Action::Fit, "Fit board"));
-            bar.spawn(button(
-                Action::Calibrate,
-                if editor.calibration_screen {
-                    "Back to boards"
-                } else {
-                    "Track Calibration"
-                },
-            ));
             if editor.sizing_screen {
                 bar.spawn(button(Action::Remove, "Remove comparison"));
             } else if !editor.calibration_screen {
@@ -756,7 +786,7 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 "Fine tuning (fractions)",
                 editor.fine_tuning,
             ));
-            if !editor.sizing_screen && !editor.calibration_screen {
+            if !editor.sizing_screen && !editor.calibration_screen && !editor.card_screen {
                 bar.spawn(checkbox(
                     Action::AllElements,
                     "Show all elements",
@@ -767,6 +797,10 @@ fn chrome(commands: &mut Commands, editor: &Editor) {
                 bar.spawn(button(Action::Discard, "Discard & close"));
             }
         });
+    if editor.card_screen {
+        cards::chrome(commands, editor);
+        return;
+    }
     if editor.calibration_screen {
         calibration::chrome(commands, editor);
         return;
@@ -981,20 +1015,20 @@ fn draw_sample(
     let zoom = editor.zoom;
     let position = editor.pan + Vec2::new(b.x, b.y) * zoom;
     let node = placed(position.x, position.y, b.w * zoom, b.h * zoom);
-    if let Some(key) = editor.sample_art(target)
-        && let Some((image, _)) = art.image(key)
-    {
+    if let Some(key) = editor.sample_art(target) {
         let turn = if editor.target() == Some(target) {
             editor.sample_turn(p)
         } else {
             p.angle.unwrap_or(0.0)
         };
-        drawing.spawn(artwork::bundle(
+        super::draw::spawn_sample(
+            drawing,
+            art,
             key,
-            image,
             Rect::new(position.x, position.y, b.w * zoom, b.h * zoom),
             turn,
-        ));
+            zoom,
+        );
     } else if matches!(target, Target::Origin(_)) {
         drawing.spawn((
             node,
@@ -1018,6 +1052,10 @@ fn draw_samples(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &SkinA
 }
 
 fn draw_canvas(commands: &mut Commands, parent: Entity, editor: &Editor, art: &SkinArt) {
+    if editor.card_screen {
+        cards::draw(commands, parent, editor, art);
+        return;
+    }
     if editor.calibration_screen {
         calibration::draw(commands, parent, editor, art);
         return;
@@ -1133,21 +1171,15 @@ fn draw_board_image(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &S
     let size = Vec2::new(plate.width, plate.height) * editor.zoom;
     let bounds = Rect::new(editor.pan.x, editor.pan.y, size.x, size.y);
     let key = ArtKey::Plate(plate.board);
-    if let Some((image, _)) = art.image(key) {
-        let rotating = editor.target() == Some(Target::BoardRotation);
-        drawing.spawn(artwork::bundle(
-            key,
-            image,
-            bounds,
-            if rotating { editor.preview_turn } else { 0.0 },
-        ));
-    } else {
-        drawing.spawn((
-            placed(bounds.x, bounds.y, bounds.w, bounds.h),
-            BackgroundColor(PANEL),
-            children![text("Board image missing", 18.0)],
-        ));
-    }
+    let rotating = editor.target() == Some(Target::BoardRotation);
+    super::draw::spawn_sample(
+        drawing,
+        art,
+        key,
+        bounds,
+        if rotating { editor.preview_turn } else { 0.0 },
+        editor.zoom,
+    );
 }
 
 fn field_value(editor: &Editor, values: &[(Field, String)], field: Field) -> Result<f32, String> {
@@ -1227,6 +1259,18 @@ fn input_errors(editor: &Editor, values: &[(Field, String)]) -> Vec<(Field, Stri
         );
     }
     if errors.is_empty()
+        && editor.card_screen
+        && let Err(error) = cards::edited(editor, values)
+    {
+        errors.push((Field::Card(cards::Dimension::Width), error));
+    }
+    if errors.is_empty()
+        && editor.card_screen
+        && let Err(error) = cards::edited_title(editor, values)
+    {
+        errors.push((Field::Card(cards::Dimension::TitleWidth), error));
+    }
+    if errors.is_empty()
         && editor.calibration_screen
         && let Err(error) = calibration::edited(editor, values)
     {
@@ -1264,6 +1308,10 @@ fn validate_fields(
     clippy::needless_pass_by_value,
     reason = "Bevy observer parameters are passed by value"
 )]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The observer dispatches the editor's controls"
+)]
 fn activate(
     event: On<Activate>,
     actions: Query<&Action>,
@@ -1276,6 +1324,16 @@ fn activate(
     let Ok(action) = actions.get(event.entity) else {
         return;
     };
+    if matches!(*action, Action::Boards)
+        && !editor.sizing_screen
+        && !editor.calibration_screen
+        && !editor.card_screen
+        || matches!(*action, Action::Sizes) && editor.sizing_screen
+        || matches!(*action, Action::Calibrate) && editor.calibration_screen
+        || matches!(*action, Action::Cards) && editor.card_screen
+    {
+        return;
+    }
     editor.document.finish_gesture();
     editor.drag = None;
     let values: Vec<_> = fields
@@ -1284,6 +1342,16 @@ fn activate(
         .collect();
     match *action {
         Action::Board(direction) => editor.cycle_board(direction),
+        Action::Boards => {
+            if editor.sizing_screen || editor.calibration_screen || editor.card_screen {
+                editor.sizing_screen = false;
+                editor.calibration_screen = false;
+                editor.card_screen = false;
+                editor.page = editor.selected / PAGE;
+                editor.selection_changed();
+                editor.fit();
+            }
+        }
         Action::Select(index) => editor.select_target(index),
         Action::Page(direction) => {
             if editor.sizing_screen {
@@ -1302,14 +1370,30 @@ fn activate(
         Action::FlipFaults => editor.flip_faults(),
         Action::Sizes => editor.toggle_sizes(),
         Action::Calibrate => {
-            if editor.calibration_screen {
-                editor.calibration_screen = false;
-                editor.selection_changed();
-                editor.fit();
-            } else {
+            if !editor.calibration_screen {
                 let window = tracks::selected_window(&editor);
                 calibration::open(&mut editor, window);
             }
+        }
+        Action::Cards => {
+            if !editor.card_screen {
+                editor.card_screen = true;
+                editor.sizing_screen = false;
+                editor.calibration_screen = false;
+                editor.selection_changed();
+                editor.fit();
+            }
+        }
+        Action::Card(ability) => {
+            editor.card = ability;
+            editor.selection_changed();
+        }
+        Action::CardReset => cards::reset(&mut editor),
+        Action::TitleReset => {
+            editor.message = match editor.document.edit(|skin| skin.ability_title = None) {
+                Ok(()) => "Restored inherited title properties.".into(),
+                Err(error) => format!("Not applied: {error}"),
+            };
         }
         Action::Calibration(command) => {
             let profile = profiles.iter().next().map(|text| text.value().to_string());
@@ -1364,6 +1448,13 @@ fn activate(
 }
 
 fn apply_properties(editor: &mut Editor, values: &[(Field, String)]) {
+    if editor.card_screen {
+        editor.message = match cards::apply(editor, values) {
+            Ok(()) => "Applied ability card properties.".to_owned(),
+            Err(error) => format!("Not applied: {error}"),
+        };
+        return;
+    }
     if editor.calibration_screen {
         editor.message = match calibration::apply(editor, values) {
             Ok(()) => "Applied track calibration.".to_owned(),
@@ -1514,6 +1605,30 @@ fn input(
 }
 
 fn start_drag(editor: &mut Editor, local: Vec2) {
+    if editor.card_screen {
+        let point = match cards::point(editor, (local - editor.pan) / editor.zoom) {
+            Ok(point) => point,
+            Err(error) => {
+                editor.message = error.into();
+                editor.refresh();
+                return;
+            }
+        };
+        let p = cards::properties(editor);
+        let corner = Vec2::new(p.bounds.x + p.bounds.w, p.bounds.y + p.bounds.h);
+        let board = cards::bounds(editor);
+        let scale = (board.w / crate::ui::layout::CARD_DISPLAY_WIDTH) * editor.zoom;
+        if cards::is_area(editor) && (point - corner).abs().max_element() * scale <= 9.0 {
+            editor.document.begin_gesture();
+            editor.drag = Some(Drag::Resize {
+                start: point,
+                properties: p,
+            });
+        } else {
+            cards::pick(editor, point);
+        }
+        return;
+    }
     let point = (local - editor.pan) / editor.zoom;
     if editor.calibration_screen {
         calibration::pick(editor, point);
@@ -1617,7 +1732,17 @@ fn pick_board(editor: &mut Editor, point: Vec2) {
 }
 
 fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
-    let point = (local - editor.pan) / editor.zoom;
+    let mut point = (local - editor.pan) / editor.zoom;
+    if editor.card_screen {
+        point = match cards::point(editor, point) {
+            Ok(point) => point,
+            Err(error) => {
+                editor.message = error.into();
+                editor.refresh();
+                return;
+            }
+        };
+    }
     if let Drag::Rotate {
         last,
         turn,
@@ -1655,7 +1780,7 @@ fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
         mut properties,
     } = drag
     {
-        let delta = (local - editor.pan) / editor.zoom - start;
+        let delta = point - start;
         let bottom = properties.bounds.y + properties.bounds.h;
         properties.bounds.y = editor
             .snap(properties.bounds.y + delta.y)
@@ -1669,7 +1794,7 @@ fn drag_to(editor: &mut Editor, drag: Drag, local: Vec2) {
         Drag::Resize { start, properties } => (start, properties, true),
         Drag::Pan { .. } | Drag::Rotate { .. } | Drag::RowTop { .. } => return,
     };
-    let delta = (local - editor.pan) / editor.zoom - start;
+    let delta = point - start;
     if delta.length_squared() < 0.0001 {
         return;
     }
@@ -1921,6 +2046,270 @@ mod tests {
         ))
     }
 
+    #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise editing, preview, inheritance and persistence together"
+    )]
+    fn card_editor_validates_persists_and_previews_the_same_geometry() -> Result<(), String> {
+        use cards::Dimension;
+        let mut editor = test_editor()?;
+        editor.card_screen = true;
+        editor.card = AbilityId::WorkingTogether;
+        editor.fine_tuning = true;
+        let fields = [
+            (Dimension::X, "12"),
+            (Dimension::Y, "55"),
+            (Dimension::Width, "420"),
+            (Dimension::Height, "140"),
+            (Dimension::Font, "19"),
+            (Dimension::CaptainX, "90"),
+            (Dimension::CaptainY, "240"),
+            (Dimension::OfficerX, "370"),
+            (Dimension::OfficerY, "241"),
+            (Dimension::TitleX, "80"),
+            (Dimension::TitleY, "12.24"),
+            (Dimension::TitleWidth, "296.96"),
+            (Dimension::TitleHeight, "55.08"),
+            (Dimension::TitleFont, "30"),
+        ]
+        .map(|(field, value)| (Field::Card(field), value.to_owned()));
+        cards::apply(&mut editor, &fields)?;
+        let card = editor
+            .document
+            .skin
+            .ability_card(AbilityId::WorkingTogether);
+        assert_eq!(card.text, (12.0, 55.0, 420.0, 140.0));
+        assert_eq!(card.font, 19.0);
+        let preview = crate::ui::scene::card_preview(
+            AbilityId::WorkingTogether,
+            &crate::ui::skin::SkinLayout(&editor.document.skin),
+        );
+        let outer = preview.layout.get(Anchor::Card(0)).ok_or("card")?;
+        let title = preview.layout.get(Anchor::CardTitle(0)).ok_or("title")?;
+        assert!(
+            (title.x - outer.x - 80.0 * outer.w / crate::ui::layout::CARD_DISPLAY_WIDTH).abs()
+                < 0.01
+        );
+        assert_eq!(editor.document.skin.ability_title().font, 30.0);
+        let other = crate::ui::scene::card_preview(
+            AbilityId::Control,
+            &crate::ui::skin::SkinLayout(&editor.document.skin),
+        );
+        assert_eq!(
+            other.layout.get(Anchor::CardTitle(0)),
+            preview.layout.get(Anchor::CardTitle(0))
+        );
+        let text = preview
+            .layout
+            .get(Anchor::CardDescription(0))
+            .ok_or("text")?;
+        let die = preview
+            .layout
+            .get(Anchor::CardDie(0, glide_path_rules::Seat::Captain))
+            .ok_or("die")?;
+        assert!(
+            (text.x - outer.x - 12.0 * outer.w / crate::ui::layout::CARD_DISPLAY_WIDTH).abs()
+                < 0.01
+        );
+        assert!(
+            (die.x + die.w / 2.0
+                - outer.x
+                - 90.0 * outer.w / crate::ui::layout::CARD_DISPLAY_WIDTH)
+                .abs()
+                < 0.01
+        );
+        let serialized = editor.document.text()?;
+        let restored = Skin::parse(&serialized)?;
+        assert_eq!(restored.ability_card(AbilityId::WorkingTogether), card);
+        assert_eq!(
+            restored.ability_title(),
+            editor.document.skin.ability_title()
+        );
+        editor.document.undo();
+        assert_ne!(
+            editor
+                .document
+                .skin
+                .ability_card(AbilityId::WorkingTogether),
+            card
+        );
+        editor.document.redo();
+        assert_eq!(
+            editor
+                .document
+                .skin
+                .ability_card(AbilityId::WorkingTogether),
+            card
+        );
+        let mut fallback = Skin::default();
+        fallback.ability_cards.push((AbilityId::Control, card));
+        editor.document.set_context(&fallback);
+        assert_eq!(editor.document.skin.ability_card(AbilityId::Control), card);
+        assert_eq!(
+            Skin::parse(&editor.document.text()?)?.ability_cards.len(),
+            1
+        );
+        let mut invalid = fields;
+        invalid[2].1 = "999".into();
+        assert!(cards::apply(&mut editor, &invalid).is_err());
+        assert_eq!(
+            editor
+                .document
+                .skin
+                .ability_card(AbilityId::WorkingTogether),
+            card
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn card_geometry_drag_and_shortcuts_use_reference_coordinates() -> Result<(), String> {
+        let mut editor = test_editor()?;
+        editor.card_screen = true;
+        editor.card = AbilityId::WorkingTogether;
+        editor.zoom = 2.0;
+        editor.pan = Vec2::new(30.0, 40.0);
+        editor.fine_tuning = true;
+        let card = crate::ui::scene::card_preview(
+            editor.card,
+            &crate::ui::skin::SkinLayout(&editor.document.skin),
+        );
+        let rect = card.layout.get(Anchor::Card(0)).ok_or("card")?;
+        let local = |x: f32, y: f32| {
+            editor.pan
+                + Vec2::new(rect.x + x * rect.w / 464.0, rect.y + y * rect.h / 306.0) * editor.zoom
+        };
+        let before = editor.document.skin.ability_card(editor.card).captain;
+        let start = local(before.0, before.1);
+        let end = local(before.0 + 10.0, before.1 + 6.0);
+        start_drag(&mut editor, start);
+        assert_eq!(editor.card_target, cards::Target::Captain);
+        let drag = editor.drag.ok_or("marker drag")?;
+        drag_to(&mut editor, drag, end);
+        editor.document.finish_gesture();
+        editor.drag = None;
+        let centre = editor.document.skin.ability_card(editor.card).captain;
+        assert!(
+            (centre.0 - before.0 - 10.0).abs() < 0.01 && (centre.1 - before.1 - 6.0).abs() < 0.01
+        );
+        editor.document.undo();
+        assert_eq!(
+            editor.document.skin.ability_card(editor.card).captain,
+            before
+        );
+
+        editor.card_target = cards::Target::Title;
+        let before = editor.document.skin.ability_title();
+        let mut keys = ButtonInput::default();
+        keys.press(KeyCode::ControlLeft);
+        keys.press(KeyCode::ArrowRight);
+        keyboard(&keys, &[], &mut editor);
+        assert!((editor.document.skin.ability_title().text.2 - before.text.2 - 0.1).abs() < 0.01);
+        assert_eq!(
+            editor.document.skin.ability_card(editor.card).text,
+            crate::ui::layout::CardLayout::for_ability(AbilityId::WorkingTogether).text
+        );
+        editor.document.undo();
+        assert_eq!(editor.document.skin.ability_title(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn card_preview_lays_out_text_at_zoomed_font_size() -> Result<(), String> {
+        fn fonts(editor: &Editor) -> Result<(f32, f32), String> {
+            let mut world = World::new();
+            let parent = world.spawn_empty().id();
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let art = SkinArt::new(
+                Skin::default(),
+                Path::new(""),
+                &mut Assets::<Image>::default(),
+            );
+            cards::draw(&mut Commands::new(&mut queue, &world), parent, editor, &art);
+            queue.apply(&mut world);
+            let mut values = world.query::<(&Text, &TextFont)>();
+            let mut title = None;
+            let mut description = None;
+            for (text, font) in values.iter(&world) {
+                if text.0 == "ANTICIPATION" {
+                    title = Some(font.font_size);
+                } else if text.0.contains("Each round, before placing") {
+                    description = Some(font.font_size);
+                }
+            }
+            let to_px = |font| match font {
+                FontSize::Px(size) => Ok(size),
+                _ => Err("expected pixel font".to_owned()),
+            };
+            Ok((
+                to_px(title.ok_or("title")?)?,
+                to_px(description.ok_or("description")?)?,
+            ))
+        }
+        let mut editor = test_editor()?;
+        editor.card_screen = true;
+        editor.document.edit(|skin| {
+            skin.ability_title = Some(crate::ui::layout::CardTitleLayout {
+                font: 32.0,
+                ..Default::default()
+            });
+        })?;
+        editor.zoom = 1.0;
+        let first = fonts(&editor)?;
+        editor.zoom = 2.0;
+        let zoomed = fonts(&editor)?;
+        assert!((zoomed.0 - first.0 * 2.0).abs() < 0.01);
+        assert!((zoomed.1 - first.1 * 2.0).abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn card_samples_can_be_hidden_without_changing_card_geometry() -> Result<(), String> {
+        fn render(editor: &Editor) -> (usize, Vec<Node>, Vec<Action>) {
+            let mut world = World::new();
+            let parent = world.spawn_empty().id();
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            let art = SkinArt::new(
+                Skin::default(),
+                Path::new(""),
+                &mut Assets::<Image>::default(),
+            );
+            let mut commands = Commands::new(&mut queue, &world);
+            cards::draw(&mut commands, parent, editor, &art);
+            chrome(&mut commands, editor);
+            queue.apply(&mut world);
+            let dice = world
+                .query::<&Text>()
+                .iter(&world)
+                .filter(|text| text.0 == "3")
+                .count();
+            let outlines = world
+                .query::<(&Node, &BorderColor)>()
+                .iter(&world)
+                .filter(|(_, color)| **color == BorderColor::all(Color::srgb(1.0, 0.85, 0.15)))
+                .map(|(node, _)| node.clone())
+                .collect();
+            let actions = world.query::<&Action>().iter(&world).copied().collect();
+            (dice, outlines, actions)
+        }
+
+        let mut editor = test_editor()?;
+        editor.card_screen = true;
+        editor.card = AbilityId::WorkingTogether;
+        let skin = editor.document.text()?;
+        let shown = render(&editor);
+        assert_eq!(shown.0, 2);
+        assert!(shown.2.contains(&Action::Samples));
+        editor.samples = false;
+        let hidden = render(&editor);
+        assert_eq!(hidden.0, 0);
+        assert_eq!(shown.1, hidden.1);
+        assert!(hidden.2.contains(&Action::Samples));
+        assert_eq!(editor.document.text()?, skin);
+        Ok(())
+    }
+
     fn select(editor: &mut Editor, target: Target) -> Result<(), String> {
         let plate = editor
             .document
@@ -2036,10 +2425,27 @@ mod tests {
         );
         draw_canvas(&mut Commands::new(&mut queue, &world), parent, editor, &art);
         queue.apply(&mut world);
-        world
-            .query::<&Text>()
+        let nodes: Vec<_> = world
+            .query::<(&Node, &BackgroundColor)>()
             .iter(&world)
-            .filter(|text| text.0 == "Module board image missing")
+            .map(|(node, _)| node.clone())
+            .collect();
+        Board::MODULES
+            .iter()
+            .filter(|&&board| {
+                let Some(p) = editor.target_properties(Target::Origin(board)) else {
+                    return false;
+                };
+                let b = p.bounds;
+                let position = editor.pan + Vec2::new(b.x, b.y) * editor.zoom;
+                nodes.iter().any(|node| {
+                    node.position_type == PositionType::Absolute
+                        && node.left == px(position.x)
+                        && node.top == px(position.y)
+                        && node.width == px(b.w * editor.zoom)
+                        && node.height == px(b.h * editor.zoom)
+                })
+            })
             .count()
     }
 

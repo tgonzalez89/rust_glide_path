@@ -5,8 +5,8 @@ use bevy::prelude::*;
 use super::sizing::Asset;
 use super::{
     ACCENT, Action, Chrome, Drag, Drawing, ERROR_COLOR, Editor, FOOT, Field, InspectorBody, LEFT,
-    PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, artwork, button, checkbox,
-    field_value, placed, property_field, row, text, text_box, tracks,
+    PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, button, checkbox, field_value,
+    placed, property_field, row, text, text_box, tracks,
 };
 use crate::ui::art::{Anchor, ArtKey};
 use crate::ui::layout::{Rect, traffic_grid};
@@ -66,6 +66,7 @@ pub(super) fn open(editor: &mut Editor, window: Option<Anchor>) {
     }
     editor.calibration.part = Part::Row;
     editor.calibration_screen = true;
+    editor.card_screen = false;
     editor.sizing_screen = false;
     editor.selection_changed();
     editor.fit();
@@ -654,24 +655,7 @@ pub(super) fn draw_token(
         rect.w * editor.zoom,
         rect.h * editor.zoom,
     );
-    if let Some((image, _)) = art.image(key) {
-        drawing.spawn(artwork::bundle(key, image, b, 0.0));
-    } else {
-        drawing.spawn((
-            placed(b.x, b.y, b.w, b.h),
-            BackgroundColor(ACCENT),
-            children![text(
-                if key == ArtKey::Retry {
-                    "R"
-                } else if key == ArtKey::Penguin {
-                    "P"
-                } else {
-                    "A"
-                },
-                12.0
-            )],
-        ));
-    }
+    crate::ui::bevy_ui::draw::spawn_sample(drawing, art, key, b, 0.0, editor.zoom);
 }
 
 fn outline(drawing: &mut ChildSpawnerCommands, editor: &Editor, rect: Rect, color: Color) {

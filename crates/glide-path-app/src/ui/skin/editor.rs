@@ -550,6 +550,15 @@ impl Document {
     }
 
     pub(crate) fn set_context(&mut self, source: &Skin) {
+        self.skin.inherited_ability_title = source.ability_title;
+        self.saved.skin.inherited_ability_title = source.ability_title;
+        self.skin
+            .inherited_ability_cards
+            .clone_from(&source.ability_cards);
+        self.saved
+            .skin
+            .inherited_ability_cards
+            .clone_from(&source.ability_cards);
         let sizes = &source.component_sizes;
         self.skin.inherited_sizes.clone_from(sizes);
         self.saved.skin.inherited_sizes.clone_from(sizes);
@@ -566,6 +575,11 @@ impl Document {
             .chain(&mut self.redo)
             .chain(self.gesture.iter_mut())
         {
+            snapshot.skin.inherited_ability_title = source.ability_title;
+            snapshot
+                .skin
+                .inherited_ability_cards
+                .clone_from(&source.ability_cards);
             snapshot.skin.inherited_sizes.clone_from(sizes);
             snapshot
                 .skin
@@ -733,6 +747,8 @@ impl Document {
         roundtrip.check()?;
         let mut authored = self.skin.clone();
         authored.inherited_sizes.clear();
+        authored.inherited_ability_cards.clear();
+        authored.inherited_ability_title = None;
         authored.inherited_track_widths.clear();
         if roundtrip != authored {
             return Err("Skin export did not round-trip the authored document".to_owned());
@@ -1137,19 +1153,62 @@ mod tests {
         fs::create_dir(&default).map_err(|e| e.to_string())?;
         fs::create_dir(&custom).map_err(|e| e.to_string())?;
         let fixture = include_str!("../../../tests/fixtures/board-geometry.ron");
+        let mut fallback = Skin::parse_raw(fixture)?;
+        fallback
+            .component_sizes
+            .push((ComponentKind::Die, (77.0, 66.0)));
+        let inherited = crate::ui::layout::CardLayout {
+            font: 20.0,
+            ..Default::default()
+        };
+        fallback
+            .ability_cards
+            .push((glide_path_rules::AbilityId::Control, inherited));
+        let inherited_title = crate::ui::layout::CardTitleLayout {
+            font: 30.0,
+            ..Default::default()
+        };
+        fallback.ability_title = Some(inherited_title);
         fs::write(
             default.join("skin.ron"),
-            fixture.replace(
-                "Skin(version: 10, plates:",
-                "Skin(version: 10, component_sizes: [(Die, (77, 66))], plates:",
-            ),
+            ron::to_string(&fallback).map_err(|e| e.to_string())?,
         )
         .map_err(|e| e.to_string())?;
         fs::write(custom.join("skin.ron"), fixture).map_err(|e| e.to_string())?;
-        let doc = Document::open(&custom.join("skin.ron"))?;
+        let mut doc = Document::open(&custom.join("skin.ron"))?;
         assert_eq!(doc.skin.component_size(ComponentKind::Die), (77.0, 66.0));
+        assert_eq!(
+            doc.skin.ability_card(glide_path_rules::AbilityId::Control),
+            inherited
+        );
+        assert_eq!(doc.skin.ability_title(), inherited_title);
         assert!(!doc.dirty());
         assert!(!doc.text()?.contains("Die"));
+        let authored = crate::ui::layout::CardLayout {
+            font: 21.0,
+            ..inherited
+        };
+        doc.edit(|skin| {
+            skin.ability_cards
+                .push((glide_path_rules::AbilityId::WorkingTogether, authored));
+        })?;
+        doc.save()?;
+        let reopened = Document::open(&custom.join("skin.ron"))?;
+        assert_eq!(
+            reopened
+                .skin
+                .ability_card(glide_path_rules::AbilityId::Control),
+            inherited
+        );
+        assert_eq!(
+            reopened
+                .skin
+                .ability_card(glide_path_rules::AbilityId::WorkingTogether),
+            authored
+        );
+        assert_eq!(reopened.skin.ability_title(), inherited_title);
+        assert!(Skin::parse_raw(&reopened.text()?)?.ability_title.is_none());
+        assert_eq!(Skin::parse_raw(&reopened.text()?)?.ability_cards.len(), 1);
         fs::remove_dir_all(folder).map_err(|e| e.to_string())?;
         Ok(())
     }

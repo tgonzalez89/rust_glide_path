@@ -10,6 +10,8 @@ mod boards;
 mod debrief;
 mod hints;
 mod modules;
+#[cfg(feature = "bevy")]
+pub(crate) use modules::card_preview;
 #[cfg(test)]
 mod tests;
 
@@ -223,6 +225,9 @@ impl Scene {
                     element.turn = turn;
                 }
                 if let Some(base) = board.layout.get(element.at) {
+                    if matches!(element.at, Anchor::Card(_) | Anchor::CardDie(..)) {
+                        continue;
+                    }
                     let art = match (element.art, element.at) {
                         // Printed spaces use a transparent overlay, but remain die-sized targets.
                         (ArtKey::RouteSpace, Anchor::Slot(_)) => ArtKey::Slot(None),

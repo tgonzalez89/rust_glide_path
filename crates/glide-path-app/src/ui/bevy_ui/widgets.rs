@@ -30,7 +30,7 @@ const LABEL_WIDTH: f32 = 220.0;
 pub(super) fn heading(text: String, size: f32) -> impl Bundle {
     (
         Text::new(text),
-        TextFont::from_font_size(size),
+        TextFont::from_font_size(size * 1.1),
         TextColor(TEXT_COLOR),
         TextLayout::justify(Justify::Center),
         Node {
@@ -44,7 +44,7 @@ pub(super) fn heading(text: String, size: f32) -> impl Bundle {
 pub(super) fn note(text: String) -> impl Bundle {
     (
         Text::new(text),
-        TextFont::from_font_size(16.0),
+        TextFont::from_font_size(26.0),
         TextColor(DIM_TEXT),
     )
 }
@@ -53,7 +53,7 @@ pub(super) fn note(text: String) -> impl Bundle {
 pub(super) fn label(text: String) -> impl Bundle {
     (
         Text::new(text),
-        TextFont::from_font_size(19.0),
+        TextFont::from_font_size(24.0),
         TextColor(TEXT_COLOR),
         Node {
             width: px(LABEL_WIDTH),
@@ -77,7 +77,7 @@ fn button_with(action: UiAction, text: String, width: Val, max_width: Val) -> im
         Node {
             width,
             max_width,
-            min_height: px(42),
+            min_height: px(52),
             padding: UiRect::axes(px(12), px(6)),
             align_items: AlignItems::Center,
             justify_content: JustifyContent::Center,
@@ -87,7 +87,7 @@ fn button_with(action: UiAction, text: String, width: Val, max_width: Val) -> im
         BackgroundColor(BUTTON),
         children![(
             Text::new(text),
-            TextFont::from_font_size(19.0),
+            TextFont::from_font_size(24.0),
             TextColor(TEXT_COLOR),
             TextLayout::justify(Justify::Center),
         )],
@@ -104,7 +104,7 @@ pub(super) fn message_text() -> impl Bundle {
     (
         MessageText,
         Text::new(""),
-        TextFont::from_font_size(17.0),
+        TextFont::from_font_size(22.0),
         TextColor(ERROR_COLOR),
         TextLayout::justify(Justify::Center),
         Node {
@@ -130,12 +130,12 @@ pub(super) fn text_box(value: String, mode: TextReadWriteMode) -> impl Bundle {
             selected_text_color: Some(Color::WHITE),
             selection_radius: 0.15,
         },
-        TextFont::from_font_size(19.0),
+        TextFont::from_font_size(24.0),
         TextColor(TEXT_COLOR),
         Node {
             flex_grow: 1.0,
             // A fixed height keeps the box clickable even when empty.
-            height: px(40),
+            height: px(52),
             padding: UiRect::axes(px(8), px(8)),
             border_radius: BorderRadius::all(px(6)),
             ..default()
@@ -149,7 +149,7 @@ pub(super) fn row() -> Node {
     Node {
         width: percent(100),
         max_width: px(ROW_WIDTH),
-        min_height: px(42),
+        min_height: px(52),
         align_items: AlignItems::Center,
         column_gap: px(8),
         ..default()

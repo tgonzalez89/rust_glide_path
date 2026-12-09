@@ -1047,7 +1047,10 @@ fn generated_cards_and_dice_reflow_around_their_authored_sizes() -> Result<(), S
                     .find(|e| e.art == ArtKey::Ability(*id))
                     .ok_or("card")?;
                 let rect = scene.modules.rect(card).ok_or("card rectangle")?;
-                assert_eq!((rect.w, rect.h), size);
+                let scale = (crate::ui::layout::CARD_DISPLAY_WIDTH / size.0)
+                    .max(crate::ui::layout::CARD_DISPLAY_HEIGHT / size.1)
+                    .max(1.0);
+                assert_eq!((rect.w, rect.h), (size.0 * scale, size.1 * scale));
                 assert!(
                     rect.inside(
                         &scene
@@ -2306,7 +2309,7 @@ fn ability_cards_show_their_state_and_can_be_used() -> Result<(), String> {
         assert_eq!(text.look, Look::Idle);
     }
     let passive = element(&scene.modules, Anchor::Card(1))?;
-    assert!(passive.label.contains("always on"), "{}", passive.label);
+    assert!(passive.hint.contains("always on"), "{}", passive.hint);
     assert_eq!(passive.click, None);
     view.abilities.adapted.push(CPT);
     let scene = scene_for(&view, &[]);
@@ -2314,6 +2317,145 @@ fn ability_cards_show_their_state_and_can_be_used() -> Result<(), String> {
         element(&scene.modules, Anchor::Card(0))?.look,
         Look::Disabled
     );
+    Ok(())
+}
+
+#[test]
+fn ability_card_text_preserves_paragraphs_and_wraps_within_them() -> Result<(), String> {
+    let mut view = placing("S00")?.view(CPT);
+    view.abilities.in_play = AbilityId::ALL.to_vec();
+    let scene = scene_for(&view, &[]);
+    let expected = [
+        (
+            "ANTICIPATION",
+            "Each round, before placing their 1st die,\nthe First Player may choose to retry\none of their dice.",
+        ),
+        (
+            "ADAPTATION",
+            "Once per game, each player can\nturn on of their unplayed dice\nto its opposite face.",
+        ),
+        (
+            "MASTERY",
+            "If you play 2 dice with the same value on\nthe Thrust, immediately gain a Retry\ntoken (only if a token is available).",
+        ),
+        (
+            "SYNCHRONISATION",
+            "Once per round, if you have placed at least\none die on Landing Gear and one die on\nFlaps, the First Officer immediately rolls the\nTraffic die. They then place it on any empty\nspace on the Control Panel regardless\nof its colour, and apply its effect as if it\nwere a normal die.",
+        ),
+        (
+            "WORKING TOGETHER",
+            "Once per round, at any time, a player may place one of\ntheir dice onto this Skill. The other player MUST also place\none of their dice on this skill (if they have one available).\n\nThe players swap the values of\nthe 2 dice, then take them back.",
+        ),
+        (
+            "CONTROL",
+            "If you play 2 dice of the\nsame value on the Attitude,\nimmediately gain a Focus token\n(only if a token is available).",
+        ),
+    ];
+    for (index, ability) in view.abilities.in_play.iter().enumerate() {
+        let expected_index = AbilityId::ALL
+            .iter()
+            .position(|id| id == ability)
+            .ok_or("ability")?;
+        let (title, description) = expected.get(expected_index).ok_or("text")?;
+        assert_eq!(
+            element(&scene.modules, Anchor::CardTitle(index))?.label,
+            *title
+        );
+        assert_eq!(
+            element(&scene.modules, Anchor::CardDescription(index))?.label,
+            description
+                .split("\n\n")
+                .map(|paragraph| paragraph.lines().collect::<Vec<_>>().join(" "))
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn working_together_die_matches_the_offering_pilots_printed_space() -> Result<(), String> {
+    use glide_path_rules::{Phase, Resume, Window};
+    for by in [CPT, FO] {
+        let mut view = placing("S00")?.view(by.partner());
+        view.phase = Phase::Window {
+            window: Window::WorkingTogether {
+                by,
+                die: DieId(0),
+                value: 3,
+                resume: Resume::Placement {
+                    active: by,
+                    retried: false,
+                },
+            },
+            waiting: vec![by.partner()],
+        };
+        view.abilities.in_play = vec![AbilityId::WorkingTogether];
+        let scene = main_scene(&view, &[])?;
+        let card = scene.modules.layout.get(Anchor::Card(0)).ok_or("card")?;
+        let offered = element(&scene.modules, Anchor::CardDie(0, by))?;
+        let die = scene.modules.rect(offered).ok_or("die")?;
+        let center_x = (die.x + die.w / 2.0 - card.x) / card.w;
+        let center_y = (die.y + die.h / 2.0 - card.y) / card.h;
+        let geometry = crate::ui::layout::CardLayout::for_ability(AbilityId::WorkingTogether);
+        let (x, y) = if by == CPT {
+            geometry.captain
+        } else {
+            geometry.first_officer
+        };
+        let expected_x = x / crate::ui::layout::CARD_DISPLAY_WIDTH;
+        assert!((center_x - expected_x).abs() < 0.0001);
+        assert!((center_y - y / crate::ui::layout::CARD_DISPLAY_HEIGHT).abs() < 0.0001);
+        assert!((die.w / card.w - 92.0 / 522.0).abs() < 0.0001);
+    }
+    Ok(())
+}
+
+#[test]
+fn abilities_stay_undimmed_until_their_response_window_resolves() -> Result<(), String> {
+    use glide_path_rules::{Phase, Resume, Window};
+    for window in [
+        Window::WorkingTogether {
+            by: CPT,
+            die: DieId(0),
+            value: 3,
+            resume: Resume::Placement {
+                active: CPT,
+                retried: false,
+            },
+        },
+        Window::Synchronisation { by: CPT, value: 3 },
+    ] {
+        let ability = window.ability();
+        let mut view = placing("S00")?.view(FO);
+        view.abilities.in_play = vec![ability, AbilityId::Anticipation];
+        view.abilities.used_this_round = vec![ability, AbilityId::Anticipation];
+        let resolved = view.phase.clone();
+        view.phase = Phase::Window {
+            window,
+            waiting: vec![FO],
+        };
+        let active = scene_for(&view, &[]);
+        for anchor in [
+            Anchor::Card(0),
+            Anchor::CardTitle(0),
+            Anchor::CardDescription(0),
+        ] {
+            let element = element(&active.modules, anchor)?;
+            assert_eq!(element.look, Look::Idle);
+            assert!(element.hint.contains("in progress"));
+        }
+        assert_eq!(
+            element(&active.modules, Anchor::Card(1))?.look,
+            Look::Disabled
+        );
+        view.phase = resolved;
+        let finished = scene_for(&view, &[]);
+        assert_eq!(
+            element(&finished.modules, Anchor::Card(0))?.look,
+            Look::Disabled
+        );
+    }
     Ok(())
 }
 
@@ -2351,7 +2493,7 @@ fn ability_windows_make_slots_and_dice_clickable() -> Result<(), String> {
     view.abilities.in_play = vec![AbilityId::WorkingTogether];
     let scene = scene_for(&view, &[]);
     assert!(element(&scene.hand, Anchor::HandDie(0))?.click.is_some());
-    let offered = element(&scene.modules, Anchor::CardDie(0))?;
+    let offered = element(&scene.modules, Anchor::CardDie(0, CPT))?;
     assert_eq!(offered.art, ArtKey::Die(CPT, 3));
     assert_eq!(offered.label, "3");
     Ok(())

@@ -291,8 +291,8 @@ pub(crate) enum Anchor {
     CardTitle(usize),
     /// Description on ability card `n`.
     CardDescription(usize),
-    /// The die offered on ability card `n`.
-    CardDie(usize),
+    /// A pilot's die space on ability card `n`.
+    CardDie(usize, Seat),
 }
 
 /// A module's name, short, for titles, badges and scenario cards.

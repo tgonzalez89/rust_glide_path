@@ -8,7 +8,8 @@
 
 #[cfg(test)]
 use glide_path_rules::SlotId;
-use glide_path_rules::{CockpitView, Descent, ModuleTag, Panel, Route, StationKind};
+use glide_path_rules::{AbilityId, CockpitView, Descent, ModuleTag, Panel, Route, StationKind};
+use serde::{Deserialize, Serialize};
 
 use super::art::Note;
 
@@ -16,6 +17,114 @@ use super::art::{Anchor, ArtKey, Board};
 
 pub(crate) const DEFAULT_AXIS_STEP: f32 = 25.0;
 
+/// Shared title geometry in the card reference canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CardTitleLayout {
+    pub(crate) text: (f32, f32, f32, f32),
+    pub(crate) font: f32,
+}
+
+impl Default for CardTitleLayout {
+    fn default() -> Self {
+        Self {
+            text: (88.0, 11.0, 288.0, 52.0),
+            font: 28.0,
+        }
+    }
+}
+
+impl CardTitleLayout {
+    pub(crate) fn check(self) -> Result<(), String> {
+        let (x, y, w, h) = self.text;
+        if [x, y, w, h, self.font].iter().any(|v| !v.is_finite())
+            || x < 0.0
+            || y < 0.0
+            || w <= 0.0
+            || h <= 0.0
+            || x + w > CARD_DISPLAY_WIDTH
+            || y + h > CARD_DISPLAY_HEIGHT
+            || self.font <= 0.0
+        {
+            return Err("card title box must fit the reference card and font size must be positive and finite".into());
+        }
+        Ok(())
+    }
+}
+
+/// Card geometry in the 464 by 306 reference canvas.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CardLayout {
+    pub(crate) text: (f32, f32, f32, f32),
+    pub(crate) font: f32,
+    pub(crate) captain: (f32, f32),
+    pub(crate) first_officer: (f32, f32),
+}
+
+impl Default for CardLayout {
+    fn default() -> Self {
+        Self {
+            text: (22.0, 78.0, 419.0, 120.0),
+            font: 25.0,
+            captain: (79.0, 236.0),
+            first_officer: (385.0, 236.0),
+        }
+    }
+}
+
+impl CardLayout {
+    pub(crate) fn for_ability(ability: AbilityId) -> Self {
+        let mut layout = Self::default();
+        match ability {
+            AbilityId::Synchronisation => {
+                layout.text.3 = 154.0;
+                layout.font = 18.0;
+            }
+            AbilityId::WorkingTogether => {
+                layout.text.3 = 112.0;
+                layout.font = 15.0;
+                layout.captain = (80.0, 235.0);
+                layout.first_officer = (385.0, 235.0);
+            }
+            AbilityId::Adaptation
+            | AbilityId::Anticipation
+            | AbilityId::Control
+            | AbilityId::Mastery => {}
+        }
+        layout
+    }
+
+    pub(crate) fn check(self) -> Result<(), String> {
+        let (x, y, w, h) = self.text;
+        let values = [
+            x,
+            y,
+            w,
+            h,
+            self.font,
+            self.captain.0,
+            self.captain.1,
+            self.first_officer.0,
+            self.first_officer.1,
+        ];
+        if values.iter().any(|value| !value.is_finite())
+            || x < 0.0
+            || y < 0.0
+            || w <= 0.0
+            || h <= 0.0
+            || x + w > CARD_DISPLAY_WIDTH
+            || y + h > CARD_DISPLAY_HEIGHT
+            || self.font <= 0.0
+            || [self.captain, self.first_officer].iter().any(|(x, y)| {
+                *x < 0.0 || *x > CARD_DISPLAY_WIDTH || *y < 0.0 || *y > CARD_DISPLAY_HEIGHT
+            })
+        {
+            return Err("card text box and die centres must fit the reference card; font size must be positive and finite".into());
+        }
+        Ok(())
+    }
+}
 pub(crate) fn wind_step() -> f32 {
     360.0 / units(glide_path_rules::Tuning::default().wind_values.len())
 }
@@ -178,6 +287,11 @@ impl BoardLayout {
         }
     }
 
+    #[cfg(feature = "bevy")]
+    pub(crate) fn retain_anchors(&mut self, keep: impl Fn(Anchor) -> bool) {
+        self.anchors.retain(|(anchor, _)| keep(*anchor));
+    }
+
     pub(crate) fn scale(&mut self, sx: f32, sy: f32) {
         self.width *= sx;
         self.height *= sy;
@@ -236,6 +350,12 @@ impl BoardLayout {
 
 /// Gives the anchors of each board.
 pub(crate) trait Layout {
+    fn ability_title(&self) -> CardTitleLayout {
+        CardTitleLayout::default()
+    }
+    fn ability_card(&self, ability: AbilityId) -> CardLayout {
+        CardLayout::for_ability(ability)
+    }
     fn component_rect(&self, _art: ArtKey, rect: Rect) -> Rect {
         rect
     }
@@ -354,8 +474,8 @@ const WIDGET_H: f32 = 58.0;
 const MODULE_CELL_H: f32 = 26.0;
 const BADGE_H: f32 = 26.0;
 const BADGES_PER_ROW: usize = 4;
-const CARD_H: f32 = 145.0;
-const CARDS_PER_ROW: usize = 2;
+pub(crate) const CARD_DISPLAY_WIDTH: f32 = 464.0;
+pub(crate) const CARD_DISPLAY_HEIGHT: f32 = 306.0;
 
 /// The widest a module's cells get.
 const fn cell_width(tag: ModuleTag) -> f32 {
@@ -990,10 +1110,11 @@ impl CodeLayout {
                     used
                 }
                 Row::Cards(count) => {
-                    let (rects, used) = card_size.map_or_else(
-                        || grid(count, CARDS_PER_ROW, CARD_H, top),
-                        |size| card_grid(count, size, top),
-                    );
+                    let size = card_size.unwrap_or((CARD_DISPLAY_WIDTH, CARD_DISPLAY_HEIGHT));
+                    let scale = (CARD_DISPLAY_WIDTH / size.0)
+                        .max(CARD_DISPLAY_HEIGHT / size.1)
+                        .max(1.0);
+                    let (rects, used) = card_grid(count, (size.0 * scale, size.1 * scale), top);
                     for rect in rects {
                         anchors.push((Anchor::Card(cards), rect));
                         anchors.push((
@@ -1008,21 +1129,27 @@ impl CodeLayout {
                         anchors.push((
                             Anchor::CardDescription(cards),
                             Rect::new(
-                                rect.x + rect.w * 0.07,
-                                rect.y + rect.h * 0.26,
-                                rect.w * 0.86,
-                                rect.h * 0.52,
+                                rect.x + rect.w * 0.03,
+                                rect.y + rect.h * 0.21,
+                                rect.w * 0.94,
+                                rect.h * 0.76,
                             ),
                         ));
-                        anchors.push((
-                            Anchor::CardDie(cards),
-                            Rect::new(
-                                rect.x + rect.w * 0.4,
-                                rect.y + rect.h * 0.79,
-                                rect.w * 0.2,
-                                rect.h * 0.19,
-                            ),
-                        ));
+                        for (seat, center_x) in [
+                            (glide_path_rules::Seat::Captain, 88.5 / 522.0),
+                            (glide_path_rules::Seat::FirstOfficer, 433.5 / 522.0),
+                        ] {
+                            let (w, h) = (rect.w * 92.0 / 522.0, rect.h * 92.0 / 344.0);
+                            anchors.push((
+                                Anchor::CardDie(cards, seat),
+                                Rect::new(
+                                    rect.x + rect.w * center_x - w / 2.0,
+                                    rect.y + rect.h * 265.0 / 344.0 - h / 2.0,
+                                    w,
+                                    h,
+                                ),
+                            ));
+                        }
                         cards += 1;
                     }
                     used
@@ -1049,6 +1176,51 @@ impl CodeLayout {
 
 #[cfg(test)]
 mod tests {
+    use super::{CARD_DISPLAY_HEIGHT, CARD_DISPLAY_WIDTH, CardLayout, CardTitleLayout};
+    use glide_path_rules::AbilityId;
+
+    #[test]
+    fn built_in_card_layouts_start_from_skin_defaults_and_fit_all_descriptions()
+    -> Result<(), String> {
+        let expected = [
+            (AbilityId::Adaptation, 25.0, 120.0),
+            (AbilityId::Mastery, 25.0, 120.0),
+            (AbilityId::Synchronisation, 18.0, 154.0),
+            (AbilityId::Anticipation, 25.0, 120.0),
+            (AbilityId::WorkingTogether, 15.0, 112.0),
+            (AbilityId::Control, 25.0, 120.0),
+        ];
+        let defaults = CardLayout::default();
+        assert_eq!(defaults.text, (22.0, 78.0, 419.0, 120.0));
+        assert_eq!(defaults.captain, (79.0, 236.0));
+        assert_eq!(defaults.first_officer, (385.0, 236.0));
+
+        for (ability, font, height) in expected {
+            let layout = CardLayout::for_ability(ability);
+            assert_eq!(layout.font, font, "{ability:?}");
+            assert_eq!(layout.text.3, height, "{ability:?}");
+            layout.check()?;
+        }
+
+        let working_together = CardLayout::for_ability(AbilityId::WorkingTogether);
+        let die_height = CARD_DISPLAY_HEIGHT * 92.0 / 344.0;
+        assert!(
+            working_together.text.1 + working_together.text.3
+                <= working_together.captain.1 - die_height / 2.0
+        );
+        assert!(working_together.first_officer.0 <= CARD_DISPLAY_WIDTH);
+        Ok(())
+    }
+
+    #[test]
+    fn built_in_card_title_uses_default_skin_geometry() -> Result<(), String> {
+        let title = CardTitleLayout::default();
+        assert_eq!(title.text, (88.0, 11.0, 288.0, 52.0));
+        assert_eq!(title.font, 28.0);
+        title.check()?;
+        Ok(())
+    }
+
     #[test]
     fn traffic_cells_are_stable_row_major_and_bucketed_for_the_full_rules_range() {
         let region = Rect::new(0.0, 0.0, 100.0, 100.0);
@@ -1241,14 +1413,14 @@ mod tests {
                 Anchor::Module(_)
                     | Anchor::CardTitle(_)
                     | Anchor::CardDescription(_)
-                    | Anchor::CardDie(_)
+                    | Anchor::CardDie(..)
             ) {
                 assert!(!placed.iter().any(|p| p.overlaps(rect)), "{anchor:?}");
                 placed.push(*rect);
             }
             if let Anchor::CardTitle(index)
             | Anchor::CardDescription(index)
-            | Anchor::CardDie(index) = anchor
+            | Anchor::CardDie(index, _) = anchor
             {
                 assert!(
                     layout

@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use glide_path_rules::{CockpitView, Descent, Panel, Route};
+use glide_path_rules::{AbilityId, CockpitView, Descent, Panel, Route};
 use serde::{Deserialize, Serialize};
 
 use crate::SKIN_VERSION;
@@ -34,7 +34,7 @@ pub(crate) const TINY_TRACK_SKIN: &str = r"Skin(version: 10, track_layouts: [
 
 use super::art::{ArtKey, Board};
 use super::asset_paths::{self, IdKind};
-use super::layout::{BoardLayout, CodeLayout, Layout, Row};
+use super::layout::{BoardLayout, CardLayout, CardTitleLayout, CodeLayout, Layout, Row};
 
 /// The metadata file in each skin folder.
 pub(crate) const SKIN_FILE: &str = "skin.ron";
@@ -121,6 +121,14 @@ pub(crate) struct Skin {
     pub(crate) plates: Vec<PlateDef>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) component_sizes: Vec<(ComponentKind, (f32, f32))>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) ability_cards: Vec<(AbilityId, CardLayout)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ability_title: Option<CardTitleLayout>,
+    #[serde(skip)]
+    pub(crate) inherited_ability_title: Option<CardTitleLayout>,
+    #[serde(skip)]
+    pub(crate) inherited_ability_cards: Vec<(AbilityId, CardLayout)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) track_widths: Vec<(track::Kind, f32)>,
     #[serde(skip)]
@@ -240,6 +248,10 @@ impl Skin {
 
     fn check(&self) -> Result<(), String> {
         tokens::check(&self.component_sizes)?;
+        self.check_ability_cards()?;
+        if let Some(title) = self.ability_title {
+            title.check()?;
+        }
         self.check_track_widths()?;
         for (n, plate) in self.plates.iter().enumerate() {
             let name = format!("{SKIN_FILE}: the {:?} plate", plate.board);
@@ -251,6 +263,7 @@ impl Skin {
             {
                 return Err(format!("{name} is listed twice"));
             }
+
             plate.check().map_err(|error| format!("{name}: {error}"))?;
         }
         for (index, definition) in self.track_layouts.iter().enumerate() {
@@ -268,6 +281,36 @@ impl Skin {
             definition.check()?;
         }
         Ok(())
+    }
+
+    fn check_ability_cards(&self) -> Result<(), String> {
+        for (index, (ability, card)) in self.ability_cards.iter().enumerate() {
+            if self
+                .ability_cards
+                .iter()
+                .skip(index + 1)
+                .any(|(other, _)| other == ability)
+            {
+                return Err(format!("duplicate ability card {ability:?}"));
+            }
+            card.check()
+                .map_err(|error| format!("{ability:?}: {error}"))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn ability_card(&self, ability: AbilityId) -> CardLayout {
+        self.ability_cards
+            .iter()
+            .chain(&self.inherited_ability_cards)
+            .find_map(|(id, card)| (*id == ability).then_some(*card))
+            .unwrap_or_else(|| CardLayout::for_ability(ability))
+    }
+
+    pub(crate) fn ability_title(&self) -> CardTitleLayout {
+        self.ability_title
+            .or(self.inherited_ability_title)
+            .unwrap_or_default()
     }
 
     fn check_track_widths(&self) -> Result<(), String> {
@@ -301,6 +344,16 @@ impl Skin {
         match tokens::check(&self.component_sizes) {
             Ok(()) => valid.component_sizes.clone_from(&self.component_sizes),
             Err(error) => diagnostics.push(error),
+        }
+        match self.check_ability_cards() {
+            Ok(()) => valid.ability_cards.clone_from(&self.ability_cards),
+            Err(error) => diagnostics.push(error),
+        }
+        if let Some(title) = self.ability_title {
+            match title.check() {
+                Ok(()) => valid.ability_title = Some(title),
+                Err(error) => diagnostics.push(error),
+            }
         }
         for plate in &self.plates {
             if valid.invalid_boards.contains(&ArtKey::Plate(plate.board)) {
@@ -867,6 +920,12 @@ impl SkinLayout<'_> {
 }
 
 impl Layout for SkinLayout<'_> {
+    fn ability_title(&self) -> CardTitleLayout {
+        self.0.ability_title()
+    }
+    fn ability_card(&self, ability: AbilityId) -> CardLayout {
+        self.0.ability_card(ability)
+    }
     fn component_rect(&self, art: ArtKey, rect: super::layout::Rect) -> super::layout::Rect {
         self.0.component_rect(art, rect)
     }
@@ -974,10 +1033,9 @@ impl Layout for SkinLayout<'_> {
         let Some(base) = layout.get(super::art::Anchor::Card(0)) else {
             return layout;
         };
-        let rect = self.0.component_rect(
-            ArtKey::Ability(glide_path_rules::AbilityId::Adaptation),
-            base,
-        );
+        let rect = self
+            .0
+            .component_rect(ArtKey::Ability(AbilityId::Adaptation), base);
         CodeLayout::modules_with_card_size(rows, Some((rect.w, rect.h)))
     }
 }

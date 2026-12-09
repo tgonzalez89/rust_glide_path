@@ -33,8 +33,100 @@ pub(super) fn modules(input: Input<'_>, layout: &impl Layout, illustrated: &[Boa
     badges(view, &mut rows, &mut elements);
     cards(input, &mut rows, &mut elements);
     let mut board = BoardScene::new(layout.modules(&rows));
+    for (index, ability) in view.abilities.in_play.iter().enumerate() {
+        configure_card(
+            &mut board.layout,
+            index,
+            layout.ability_card(*ability),
+            layout.ability_title(),
+        );
+    }
     board.elements.extend(elements);
     board
+}
+
+fn configure_card(
+    board: &mut crate::ui::layout::BoardLayout,
+    index: usize,
+    geometry: crate::ui::layout::CardLayout,
+    title: crate::ui::layout::CardTitleLayout,
+) {
+    let Some(card) = board.get(Anchor::Card(index)) else {
+        return;
+    };
+    let sx = card.w / crate::ui::layout::CARD_DISPLAY_WIDTH;
+    let sy = card.h / crate::ui::layout::CARD_DISPLAY_HEIGHT;
+    let (x, y, w, h) = title.text;
+    board.replace(
+        Anchor::CardTitle(index),
+        crate::ui::layout::Rect::new(card.x + x * sx, card.y + y * sy, w * sx, h * sy),
+    );
+    let (x, y, w, h) = geometry.text;
+    board.replace(
+        Anchor::CardDescription(index),
+        crate::ui::layout::Rect::new(card.x + x * sx, card.y + y * sy, w * sx, h * sy),
+    );
+    for (seat, (x, y)) in [
+        (Seat::Captain, geometry.captain),
+        (Seat::FirstOfficer, geometry.first_officer),
+    ] {
+        let width = card.w * 92.0 / 522.0;
+        let height = card.h * 92.0 / 344.0;
+        board.replace(
+            Anchor::CardDie(index, seat),
+            crate::ui::layout::Rect::new(
+                card.x + x * sx - width / 2.0,
+                card.y + y * sy - height / 2.0,
+                width,
+                height,
+            ),
+        );
+    }
+}
+
+#[cfg(feature = "bevy")]
+pub(crate) fn card_preview(
+    ability: glide_path_rules::AbilityId,
+    layout: &impl Layout,
+) -> BoardScene {
+    let mut board = BoardScene::new(layout.modules(&[Row::Cards(1)]));
+    board.elements.clear();
+    configure_card(
+        &mut board.layout,
+        0,
+        layout.ability_card(ability),
+        layout.ability_title(),
+    );
+    let (title, description) = card_text(ability);
+    board
+        .elements
+        .push(Element::new(ArtKey::Ability(ability), "", Anchor::Card(0)));
+    board
+        .elements
+        .push(Element::new(ArtKey::CardTitle, title, Anchor::CardTitle(0)));
+    board.elements.push(Element::new(
+        ArtKey::CardDescription,
+        card_paragraphs(description),
+        Anchor::CardDescription(0),
+    ));
+    if ability == glide_path_rules::AbilityId::WorkingTogether {
+        for seat in [Seat::Captain, Seat::FirstOfficer] {
+            board.elements.push(Element::new(
+                ArtKey::Die(seat, 3),
+                "3",
+                Anchor::CardDie(0, seat),
+            ));
+        }
+    }
+    board
+}
+
+fn card_paragraphs(description: &str) -> String {
+    description
+        .split("\n\n")
+        .map(|paragraph| paragraph.lines().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n\n")
 }
 
 /// A widget's plate and its readout.
@@ -298,16 +390,22 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
     }
     rows.push(Row::Cards(abilities.len()));
     for (n, ability) in abilities.iter().enumerate() {
-        let (state, look) = match view.ability_state(*ability) {
-            Some(AbilityState::Passive) => ("always on", Look::Idle),
-            Some(AbilityState::Ready) => ("ready", Look::Idle),
-            Some(AbilityState::Used) | None => ("used", Look::Disabled),
+        let in_progress = matches!(
+            &view.phase,
+            glide_path_rules::Phase::Window { window, .. } if window.ability() == *ability
+        );
+        let (state, look) = match (in_progress, view.ability_state(*ability)) {
+            (true, _) => ("in progress", Look::Idle),
+            (false, Some(AbilityState::Passive)) => ("always on", Look::Idle),
+            (false, Some(AbilityState::Ready)) => ("ready", Look::Idle),
+            (false, Some(AbilityState::Used) | None) => ("used", Look::Disabled),
         };
         let id = *ability;
+        let (title, description) = card_text(id);
         out.push(
             Element::new(
                 ArtKey::Ability(id),
-                format!("{}\n{}\n{state}", id.name(), id.summary()),
+                format!("{title}\n{description}"),
                 Anchor::Card(n),
             )
             .look(look)
@@ -317,7 +415,7 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         let pick = input.find(|step| *step == Step::Ability(id));
         let hint = format!("{}: {} ({state})", id.name(), id.summary());
         out.push(
-            Element::new(ArtKey::CardTitle, id.name(), Anchor::CardTitle(n))
+            Element::new(ArtKey::CardTitle, title, Anchor::CardTitle(n))
                 .hint(&hint)
                 .pick(pick)
                 .look(look),
@@ -325,7 +423,7 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
         out.push(
             Element::new(
                 ArtKey::CardDescription,
-                format!("{}\n{state}", id.summary()),
+                card_paragraphs(description),
                 Anchor::CardDescription(n),
             )
             .hint(&hint)
@@ -342,10 +440,40 @@ fn cards(input: Input<'_>, rows: &mut Vec<Row>, out: &mut Vec<Element>) {
                 Element::new(
                     ArtKey::Die(by, value),
                     value.to_string(),
-                    Anchor::CardDie(n),
+                    Anchor::CardDie(n, by),
                 )
                 .hint(format!("{by} offered a {value}.")),
             );
         }
+    }
+}
+
+fn card_text(ability: glide_path_rules::AbilityId) -> (&'static str, &'static str) {
+    use glide_path_rules::AbilityId;
+    match ability {
+        AbilityId::Anticipation => (
+            "ANTICIPATION",
+            "Each round, before placing their 1st die,\nthe First Player may choose to retry\none of their dice.",
+        ),
+        AbilityId::Adaptation => (
+            "ADAPTATION",
+            "Once per game, each player can\nturn on of their unplayed dice\nto its opposite face.",
+        ),
+        AbilityId::Mastery => (
+            "MASTERY",
+            "If you play 2 dice with the same value on\nthe Thrust, immediately gain a Retry\ntoken (only if a token is available).",
+        ),
+        AbilityId::Synchronisation => (
+            "SYNCHRONISATION",
+            "Once per round, if you have placed at least\none die on Landing Gear and one die on\nFlaps, the First Officer immediately rolls the\nTraffic die. They then place it on any empty\nspace on the Control Panel regardless\nof its colour, and apply its effect as if it\nwere a normal die.",
+        ),
+        AbilityId::WorkingTogether => (
+            "WORKING TOGETHER",
+            "Once per round, at any time, a player may place one of\ntheir dice onto this Skill. The other player MUST also place\none of their dice on this skill (if they have one available).\n\nThe players swap the values of\nthe 2 dice, then take them back.",
+        ),
+        AbilityId::Control => (
+            "CONTROL",
+            "If you play 2 dice of the\nsame value on the Attitude,\nimmediately gain a Focus token\n(only if a token is available).",
+        ),
     }
 }

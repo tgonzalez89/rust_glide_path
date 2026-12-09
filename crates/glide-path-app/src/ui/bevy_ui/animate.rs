@@ -7,7 +7,7 @@ use bevy::window::PrimaryWindow;
 use crate::ui::motion::Motion;
 
 /// The size the screens are laid out for; the UI scales to fit the window.
-pub(super) const DESIGN_SIZE: Vec2 = Vec2::new(1840.0, 1200.0);
+pub(super) const DESIGN_SIZE: Vec2 = Vec2::new(1800.0, 1140.0);
 
 #[derive(Resource)]
 pub(super) struct DesignSize(pub(super) Vec2);
@@ -91,12 +91,25 @@ fn pose(motion: Motion, turn: f32, p: f32) -> UiTransform {
 pub(super) fn animate(
     time: Res<Time>,
     mut commands: Commands,
-    mut moving: Query<(Entity, &mut Animate, &mut UiTransform)>,
+    mut moving: Query<(
+        Entity,
+        &mut Animate,
+        &mut UiTransform,
+        Option<&super::board_view::ZoomBase>,
+    )>,
 ) {
-    for (entity, mut animate, mut transform) in &mut moving {
+    for (entity, mut animate, mut transform, zoom) in &mut moving {
         animate.elapsed += time.delta_secs();
         let p = (animate.elapsed / duration(animate.motion)).min(1.0);
         *transform = pose(animate.motion, animate.turn, p);
+        if let Some(zoom) = zoom {
+            if let Val::Px(x) = &mut transform.translation.x {
+                *x *= zoom.scale;
+            }
+            if let Val::Px(y) = &mut transform.translation.y {
+                *y *= zoom.scale;
+            }
+        }
         if p >= 1.0 {
             if animate.motion == Motion::Vanish {
                 commands.entity(entity).despawn();

@@ -9,7 +9,7 @@ use tabletop_table::{PublicIp, ShareInfo};
 
 use super::animate::{DESIGN_SIZE, DesignSize};
 use super::draw::{Paint, SkinArt, module_color, tier_color};
-use super::play::{prepare_scene, scene_design_size, spawn_playing};
+use super::play::{AbilityScroll, PanelScrolls, SideScroll, prepare_scene, spawn_playing};
 use super::state::{MenuText, Phase, ScreenRoot, Shared, UiAction, Waiting};
 use super::widgets::{
     ROW_WIDTH, button, button_sized, heading, label, message_text, note, row, text_box,
@@ -26,10 +26,16 @@ const CHIP_TEXT: Color = Color::srgb(0.08, 0.09, 0.12);
     clippy::needless_pass_by_value,
     reason = "Bevy passes system parameters by value"
 )]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Screen rebuilding preserves both independently scrolled panels"
+)]
 pub(super) fn rebuild_screen(
     mut commands: Commands,
     shared: Res<Shared>,
     roots: Query<Entity, With<ScreenRoot>>,
+    ability_scroll: Query<&ScrollPosition, With<AbilityScroll>>,
+    side_scroll: Query<&ScrollPosition, With<SideScroll>>,
     art: Res<SkinArt>,
     mut design: ResMut<DesignSize>,
     mut drawn: Local<Option<(u64, u64)>>,
@@ -43,6 +49,14 @@ pub(super) fn rebuild_screen(
         return;
     }
     *drawn = Some(key);
+    let scrolls = PanelScrolls {
+        side: side_scroll
+            .single()
+            .map_or(Vec2::ZERO, |position| position.0),
+        abilities: ability_scroll
+            .single()
+            .map_or(Vec2::ZERO, |position| position.0),
+    };
     design.0 = DESIGN_SIZE;
     for root in &roots {
         commands.entity(root).despawn();
@@ -85,9 +99,6 @@ pub(super) fn rebuild_screen(
                     }
                 }
             }
-            if let Some(scene) = &scene {
-                design.0 = scene_design_size(scene);
-            }
             let paint = Paint {
                 art: &art,
                 anchors: state.show_anchors,
@@ -99,11 +110,19 @@ pub(super) fn rebuild_screen(
                     Node {
                         width: percent(100),
                         height: percent(100),
+                        min_height: px(0),
                         ..default()
                     },
                 ))
                 .with_children(|parent| {
-                    spawn_playing(parent, playing, &state.menu, paint, scene.as_ref());
+                    spawn_playing(
+                        parent,
+                        playing,
+                        &state.menu,
+                        paint,
+                        scene.as_ref(),
+                        &scrolls,
+                    );
                 });
         }
     }
@@ -153,7 +172,7 @@ fn spawn_share(parent: &mut ChildSpawnerCommands, share: &ShareInfo, copied: Opt
     }
     parent.spawn((
         Text::new(share.internet_note()),
-        TextFont::from_font_size(15.0),
+        TextFont::from_font_size(17.0),
         TextColor(DIM_TEXT),
         TextLayout::justify(Justify::Center),
         Node {
@@ -182,7 +201,7 @@ pub(super) fn spawn_menu_items(parent: &mut ChildSpawnerCommands, menu: &Menu<Gp
     if menu.can_go_back() {
         parent.spawn((
             Text::new("Esc: back"),
-            TextFont::from_font_size(14.0),
+            TextFont::from_font_size(16.0),
             TextColor(DIM_TEXT),
         ));
     }
@@ -217,7 +236,7 @@ fn spawn_scenario_card(parent: &mut ChildSpawnerCommands, briefing: &Briefing) {
             .with_children(|title| {
                 title.spawn((
                     Text::new(format!("{}  {}", info.id, info.name)),
-                    TextFont::from_font_size(22.0),
+                    TextFont::from_font_size(24.0),
                     TextColor(TEXT_COLOR),
                     Node {
                         flex_grow: 1.0,
@@ -276,7 +295,7 @@ fn chip(text: String, color: Color) -> impl Bundle {
         BackgroundColor(color),
         children![(
             Text::new(text),
-            TextFont::from_font_size(13.0),
+            TextFont::from_font_size(15.0),
             TextColor(CHIP_TEXT),
         )],
     )
@@ -296,7 +315,7 @@ fn spawn_item(parent: &mut ChildSpawnerCommands, index: usize, item: MenuItem<Gp
             let mut choice_row = row();
             choice_row.align_items = AlignItems::FlexStart;
             if field == crate::menu::Field::Scenario {
-                choice_row.height = px(64);
+                choice_row.height = px(76);
                 choice_row.overflow = Overflow::clip();
             }
             parent.spawn(choice_row).with_children(|row| {

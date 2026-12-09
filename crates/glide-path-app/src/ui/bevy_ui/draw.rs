@@ -7,14 +7,18 @@
 use bevy::color::Mix;
 use bevy::picking::hover::Hovered;
 use bevy::prelude::*;
+use bevy::text::LineHeight;
 use bevy::ui_widgets::Button;
 use glide_path_rules::{AbilityId, ModuleTag, Seat, Tier, Weather};
 
 use super::state::{Hint, UiAction};
 use super::widgets::HoverColors;
 use super::{ACCENT, DIM_TEXT, TEXT_COLOR, artwork};
-use crate::ui::art::{ArtKey, Board, Zone};
-use crate::ui::layout::{TRACK_DESCENT_X, TRACK_FRAME_HEIGHT, TRACK_FRAME_WIDTH, TRACK_ROUTE_X};
+use crate::ui::art::{Anchor, ArtKey, Board, Zone};
+use crate::ui::layout::{
+    CARD_DISPLAY_HEIGHT, CARD_DISPLAY_WIDTH, TRACK_DESCENT_X, TRACK_FRAME_HEIGHT,
+    TRACK_FRAME_WIDTH, TRACK_ROUTE_X,
+};
 use crate::ui::motion::{Changes, Motion};
 use crate::ui::scene::{BoardScene, Click, Element, Look};
 use crate::ui::skin::{ArtDef, Skin, TrackImage};
@@ -25,7 +29,7 @@ use super::animate::Animate;
 const ANCHOR_OUTLINE: Color = Color::srgb(1.0, 0.25, 0.85);
 
 /// The skin, with its successfully decoded images.
-#[derive(Resource)]
+#[derive(Resource, Clone)]
 pub(super) struct SkinArt {
     pub(super) skin: Skin,
     images: Vec<(ArtKey, Handle<Image>)>,
@@ -167,6 +171,13 @@ impl SkinArt {
         };
         let mut diagnostics = Vec::new();
         for (name, skin) in layers {
+            if skin.ability_title.is_some() {
+                art.skin.ability_title = skin.ability_title;
+            }
+            for (ability, card) in &skin.ability_cards {
+                art.skin.ability_cards.retain(|(id, _)| id != ability);
+                art.skin.ability_cards.push((*ability, *card));
+            }
             for (kind, width) in &skin.track_widths {
                 art.skin
                     .track_widths
@@ -360,6 +371,7 @@ enum Place {
     Centre,
     TopLeft,
     TopCentre,
+    TopCentreUnpadded,
     Left,
 }
 
@@ -394,22 +406,26 @@ impl Style {
         }
     }
 
-    fn content(self) -> Node {
+    fn content(self, scale: f32) -> Node {
         let (justify_content, align_items, padding) = match self.place {
             Place::Centre => (JustifyContent::Center, AlignItems::Center, px(0)),
             Place::TopLeft => (JustifyContent::FlexStart, AlignItems::FlexStart, px(4)),
             Place::TopCentre => (JustifyContent::Center, AlignItems::FlexStart, px(10)),
+            Place::TopCentreUnpadded => (JustifyContent::Center, AlignItems::FlexStart, px(0)),
             Place::Left => (JustifyContent::FlexStart, AlignItems::Center, px(0)),
         };
         Node {
             justify_content,
             align_items,
-            padding: UiRect::all(padding),
+            padding: UiRect::all(match padding {
+                Val::Px(value) => px(value * scale),
+                value => value,
+            }),
             ..default()
         }
     }
 
-    fn node(self, rect: crate::ui::layout::Rect, border_width: f32) -> Node {
+    fn node(self, rect: crate::ui::layout::Rect, border_width: f32, scale: f32) -> Node {
         Node {
             position_type: PositionType::Absolute,
             left: px(rect.x),
@@ -418,7 +434,7 @@ impl Style {
             height: px(rect.h),
             border: UiRect::all(px(border_width)),
             border_radius: BorderRadius::all(px(self.radius)),
-            ..self.content()
+            ..self.content(scale)
         }
     }
 }
@@ -496,11 +512,11 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::Module(tag) => Style {
             fill: PLATE.mix(&module_color(tag), 0.14),
             text: module_color(tag),
-            font: 12.0,
+            font: 15.0,
             radius: 6.0,
             place: Place::TopLeft,
         },
-        ArtKey::Badge(tag) => Style::piece(module_color(tag), DARK_TEXT, 12.0, 4.0),
+        ArtKey::Badge(tag) => Style::piece(module_color(tag), DARK_TEXT, 14.0, 4.0),
         ArtKey::FuelCell => Style::piece(module_color(ModuleTag::Fuel), Color::NONE, 1.0, 2.0),
         ArtKey::TraineeToken(_) => {
             Style::piece(module_color(ModuleTag::Trainee), DARK_TEXT, 14.0, 13.0)
@@ -511,7 +527,7 @@ fn code_drawn(art: ArtKey) -> Style {
         ArtKey::Fault(Some(_)) => Style::piece(TRAFFIC, Color::WHITE, 11.0, 4.0),
         ArtKey::Fault(None) => Style::piece(STATION, DIM_TEXT, 14.0, 4.0),
         ArtKey::Ability(ability) => card_background(ability),
-        ArtKey::CardTitle => Style::piece(Color::NONE, Color::WHITE, 13.0, 0.0),
+        ArtKey::CardTitle => Style::piece(Color::NONE, Color::WHITE, 28.0, 0.0),
         ArtKey::CardDescription => card_description(),
         ArtKey::Readout => Style {
             fill: Color::NONE,
@@ -544,9 +560,9 @@ fn card_description() -> Style {
     Style {
         fill: Color::NONE,
         text: DARK_TEXT,
-        font: 12.0,
+        font: 21.0,
         radius: 0.0,
-        place: Place::TopLeft,
+        place: Place::TopCentreUnpadded,
     }
 }
 
@@ -563,16 +579,32 @@ fn code_text(element: &Element) -> String {
 
 /// Spawn `board` as a fixed-size node with its elements placed absolutely.
 pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene, paint: Paint) {
-    spawn_board_inner(parent, board, paint, true);
+    spawn_board_inner(parent, board, paint, true, 1.0);
 }
 
+pub(super) fn spawn_board_scaled(
+    parent: &mut ChildSpawnerCommands,
+    board: &BoardScene,
+    paint: Paint,
+    scale: f32,
+) {
+    let mut board = board.clone();
+    board.layout.scale(scale, scale);
+    for element in &mut board.elements {
+        if let Some((w, h)) = &mut element.size {
+            *w *= scale;
+            *h *= scale;
+        }
+    }
+    spawn_board_inner(parent, &board, paint, true, scale);
+}
 /// Pinned boards share their origin with tracks and overlays; their parent reserves overflow.
 pub(super) fn spawn_board_at_origin(
     parent: &mut ChildSpawnerCommands,
     board: &BoardScene,
     paint: Paint,
 ) {
-    spawn_board_inner(parent, board, paint, false);
+    spawn_board_inner(parent, board, paint, false, 1.0);
 }
 
 fn spawn_board_inner(
@@ -580,6 +612,7 @@ fn spawn_board_inner(
     board: &BoardScene,
     paint: Paint,
     reserve: bool,
+    scale: f32,
 ) {
     let bounds = board.bounds();
     parent
@@ -605,19 +638,57 @@ fn spawn_board_inner(
         .with_children(|area| {
             let id = board.layout.board;
             for (order, element) in board.elements.iter().enumerate() {
+                if id == Board::Instruments && element.art == ArtKey::Readout {
+                    continue;
+                }
                 if let Some(rect) = board.rect(element) {
                     let motion = paint.changes.of(id, order);
-                    spawn_element(area, element, rect, order, paint.art, motion);
+                    let card_font = if let Anchor::CardDescription(index)
+                    | Anchor::CardTitle(index) = element.at
+                    {
+                        board.elements.iter().find_map(|candidate| {
+                            match (candidate.at, candidate.art) {
+                                (Anchor::Card(n), ArtKey::Ability(ability)) if n == index => {
+                                    board.layout.get(Anchor::Card(n)).map(|card| {
+                                        (if matches!(element.at, Anchor::CardTitle(_)) {
+                                            paint.art.skin.ability_title().font
+                                        } else {
+                                            paint.art.skin.ability_card(ability).font
+                                        }) * card.w
+                                            / CARD_DISPLAY_WIDTH
+                                    })
+                                }
+                                _ => None,
+                            }
+                        })
+                    } else {
+                        None
+                    };
+                    spawn_element(
+                        area, element, rect, order, paint.art, motion, card_font, scale,
+                    );
                 }
             }
             // Pieces that left shrink away where they were.
             for (element, rect) in paint.changes.gone_from(id) {
+                if id == Board::Instruments && element.art == ArtKey::Readout {
+                    continue;
+                }
                 let ghost = Element {
                     click: None,
                     hint: String::new(),
                     ..element.clone()
                 };
-                spawn_element(area, &ghost, *rect, 0, paint.art, Some(Motion::Vanish));
+                spawn_element(
+                    area,
+                    &ghost,
+                    *rect,
+                    0,
+                    paint.art,
+                    Some(Motion::Vanish),
+                    None,
+                    scale,
+                );
             }
             if paint.anchors {
                 for (_, rect) in board.layout.anchors() {
@@ -639,6 +710,10 @@ fn spawn_board_inner(
         });
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Rendering needs the scene element, geometry, styling and animation context"
+)]
 fn spawn_element(
     parent: &mut ChildSpawnerCommands,
     element: &Element,
@@ -646,18 +721,36 @@ fn spawn_element(
     order: usize,
     art: &SkinArt,
     motion: Option<Motion>,
+    card_font: Option<f32>,
+    scale: f32,
 ) {
-    let style = code_drawn(element.art);
+    let mut style = code_drawn(element.art);
+    if matches!(element.at, Anchor::ModuleReadout(_)) {
+        style.font = 15.0;
+    }
+    style.font *= scale;
+    style.radius *= scale;
+    match element.art {
+        ArtKey::CardTitle | ArtKey::CardDescription => {
+            style.font = card_font.unwrap_or(style.font);
+        }
+        _ => {}
+    }
     let image = art.image(element.art);
     let (fill, border, width) = match element.look {
         Look::Idle => (style.fill, Color::NONE, 0.0),
-        Look::Playable => (style.fill, ACCENT, 3.0),
-        Look::Selected => (style.fill, SELECTED, 3.0),
+        Look::Playable => (style.fill, ACCENT, 3.0 * scale),
+        Look::Selected => (style.fill, SELECTED, 3.0 * scale),
         Look::Disabled => (
             if matches!(element.art, ArtKey::MainSlot(_)) {
                 PLATE
             } else {
-                style.fill.with_alpha(style.fill.alpha() * 0.3)
+                let alpha = if matches!(element.art, ArtKey::Ability(_)) {
+                    0.75
+                } else {
+                    0.3
+                };
+                style.fill.with_alpha(style.fill.alpha() * alpha)
             },
             Color::NONE,
             0.0,
@@ -667,12 +760,17 @@ fn spawn_element(
         let (node, mut image, transform) =
             artwork::bundle(element.art, handle.clone(), rect, element.turn);
         if element.look == Look::Disabled {
-            image.color = Color::WHITE.with_alpha(0.35);
+            let alpha = if matches!(element.art, ArtKey::Ability(_)) {
+                0.75
+            } else {
+                0.35
+            };
+            image.color = Color::WHITE.with_alpha(alpha);
         }
         parent.spawn((node, image, transform, BackgroundColor(Color::NONE)))
     } else {
         parent.spawn((
-            style.node(rect, width),
+            style.node(rect, width, scale),
             BackgroundColor(fill),
             BorderColor::all(border),
             UiTransform::from_rotation(Rot2::degrees(element.turn)),
@@ -683,10 +781,10 @@ fn spawn_element(
     }
     let shows_text = image.as_ref().is_none_or(|(_, label)| *label);
     if shows_text && !matches!(element.art, ArtKey::Ability(_)) {
-        draw_label(&mut node, element, style, image.is_some());
+        draw_label(&mut node, element, style, image.is_some(), scale);
     }
     if image.is_none() {
-        code_details(&mut node, element.art);
+        code_details(&mut node, element.art, &art.skin, scale);
     }
     let hover = if matches!(element.art, ArtKey::CardTitle | ArtKey::CardDescription) {
         HoverColors {
@@ -711,22 +809,74 @@ fn spawn_element(
     }
 }
 
-fn draw_label(node: &mut EntityCommands, element: &Element, style: Style, illustrated: bool) {
+pub(super) fn spawn_sample(
+    parent: &mut ChildSpawnerCommands,
+    art: &SkinArt,
+    key: ArtKey,
+    rect: crate::ui::layout::Rect,
+    turn: f32,
+    scale: f32,
+) {
+    let label = match key {
+        ArtKey::Die(_, value) | ArtKey::TraineeToken(value) | ArtKey::TrafficFace(value) => {
+            value.to_string()
+        }
+        ArtKey::Retry => "R".into(),
+        ArtKey::Focus => "F".into(),
+        _ => String::new(),
+    };
+    let element = Element {
+        art: key,
+        label,
+        look: Look::Idle,
+        at: Anchor::Board,
+        click: None,
+        turn,
+        scale: 1.0,
+        size: None,
+        hint: String::new(),
+    };
+    spawn_element(parent, &element, rect, 0, art, None, None, scale);
+}
+
+fn draw_label(
+    node: &mut EntityCommands,
+    element: &Element,
+    style: Style,
+    illustrated: bool,
+    scale: f32,
+) {
     let text = code_text(element);
     if text.is_empty() {
         return;
     }
+    let layout = TextLayout::justify(match style.place {
+        Place::Centre | Place::TopCentre | Place::TopCentreUnpadded => Justify::Center,
+        Place::TopLeft | Place::Left => Justify::Left,
+    });
+    let layout = if element.art == ArtKey::CardTitle {
+        layout.with_no_wrap()
+    } else {
+        layout
+    };
     let label = (
         Text::new(text),
         TextFont::from_font_size(style.font),
         TextColor(if element.look == Look::Disabled {
-            style.text.with_alpha(0.35)
+            let alpha = if matches!(element.art, ArtKey::CardTitle | ArtKey::CardDescription) {
+                0.8
+            } else {
+                0.35
+            };
+            style.text.with_alpha(alpha)
         } else {
             style.text
         }),
-        TextLayout::justify(match style.place {
-            Place::Centre | Place::TopCentre => Justify::Center,
-            Place::TopLeft | Place::Left => Justify::Left,
+        layout,
+        LineHeight::RelativeToFont(if element.art == ArtKey::CardDescription {
+            1.0
+        } else {
+            1.2
         }),
         // The text never hides what is under it from the pointer.
         Pickable::IGNORE,
@@ -739,7 +889,7 @@ fn draw_label(node: &mut EntityCommands, element: &Element, style: Style, illust
                         position_type: PositionType::Absolute,
                         width: percent(100),
                         height: percent(100),
-                        ..style.content()
+                        ..style.content(scale)
                     },
                     Pickable::IGNORE,
                 ))
@@ -750,10 +900,49 @@ fn draw_label(node: &mut EntityCommands, element: &Element, style: Style, illust
     }
 }
 
-fn code_details(node: &mut EntityCommands, art: ArtKey) {
+fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32) {
     match art {
+        ArtKey::Ability(ability) => {
+            node.with_children(|card| {
+                card.spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: percent(4),
+                        top: percent(23),
+                        width: percent(92),
+                        height: percent(70),
+                        border_radius: BorderRadius::all(px(5.0 * scale)),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgb(0.94, 0.94, 0.92)),
+                    Pickable::IGNORE,
+                ));
+                if ability == AbilityId::WorkingTogether {
+                    let layout = skin.ability_card(ability);
+                    for ((x, y), color) in [
+                        (layout.captain, CAPTAIN),
+                        (layout.first_officer, FIRST_OFFICER),
+                    ] {
+                        card.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: percent(x / CARD_DISPLAY_WIDTH * 100.0 - 8.8),
+                                top: percent(y / CARD_DISPLAY_HEIGHT * 100.0 - 13.35),
+                                width: percent(17.6),
+                                height: percent(26.7),
+                                border: UiRect::all(px(2.0 * scale)),
+                                border_radius: BorderRadius::all(px(6.0 * scale)),
+                                ..default()
+                            },
+                            BorderColor::all(color),
+                            Pickable::IGNORE,
+                        ));
+                    }
+                }
+            });
+        }
         ArtKey::Plate(Board::TrackFrame) => {
-            node.with_children(draw_track_frame);
+            node.with_children(|parent| draw_track_frame(parent, scale));
         }
         ArtKey::Traffic | ArtKey::Axis => {
             node.with_children(draw_traffic_plane);
@@ -762,7 +951,7 @@ fn code_details(node: &mut EntityCommands, art: ArtKey) {
             node.with_children(draw_runway);
         }
         ArtKey::MainLight(on) => {
-            node.with_children(|parent| draw_main_light(parent, on));
+            node.with_children(|parent| draw_main_light(parent, on, scale));
         }
         _ => {}
     }
@@ -785,11 +974,11 @@ fn draw_runway(parent: &mut ChildSpawnerCommands) {
     }
 }
 
-fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool) {
+fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool, scale: f32) {
     parent.spawn((
         Node {
             position_type: PositionType::Absolute,
-            right: px(4),
+            right: px(4.0 * scale),
             top: percent(25),
             width: percent(30),
             height: percent(50),
@@ -801,7 +990,7 @@ fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool) {
     ));
 }
 
-fn draw_track_frame(parent: &mut ChildSpawnerCommands) {
+fn draw_track_frame(parent: &mut ChildSpawnerCommands, scale: f32) {
     let right_window = TRACK_DESCENT_X + 124.0;
     for (x, y, w, h) in [
         (0.0, 0.0, TRACK_ROUTE_X, TRACK_FRAME_HEIGHT),
@@ -828,10 +1017,10 @@ fn draw_track_frame(parent: &mut ChildSpawnerCommands) {
         parent.spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: px(x),
-                top: px(y),
-                width: px(w),
-                height: px(h),
+                left: px(x * scale),
+                top: px(y * scale),
+                width: px(w * scale),
+                height: px(h * scale),
                 ..default()
             },
             BackgroundColor(PLATE),
@@ -896,6 +1085,80 @@ mod tests {
     use crate::ui::asset_paths::IdKind;
     use crate::ui::layout::{Layout, Rect};
 
+    #[test]
+    fn scaled_card_preview_matches_gameplay_geometry_and_fallback_text() -> Result<(), String> {
+        fn render(scale: f32) -> World {
+            let mut world = World::new();
+            let root = world.spawn(Node::default()).id();
+            let art = SkinArt::new(
+                Skin::default(),
+                std::path::Path::new(""),
+                &mut Assets::<Image>::default(),
+            );
+            let board = crate::ui::scene::card_preview(
+                AbilityId::WorkingTogether,
+                &crate::ui::layout::CodeLayout,
+            );
+            let changes = Changes::default();
+            let mut queue = bevy::ecs::world::CommandQueue::default();
+            Commands::new(&mut queue, &world)
+                .entity(root)
+                .with_children(|parent| {
+                    let paint = Paint {
+                        art: &art,
+                        anchors: false,
+                        changes: &changes,
+                    };
+                    if (scale - 1.0).abs() < f32::EPSILON {
+                        spawn_board(parent, &board, paint);
+                    } else {
+                        spawn_board_scaled(parent, &board, paint, scale);
+                    }
+                });
+            queue.apply(&mut world);
+            world
+        }
+
+        let mut normal = render(1.0);
+        let mut zoomed = render(2.0);
+        let nodes = normal
+            .query::<&Node>()
+            .iter(&normal)
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>();
+        let scaled = zoomed
+            .query::<&Node>()
+            .iter(&zoomed)
+            .skip(1)
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(nodes.len(), scaled.len());
+        for (base, actual) in nodes.iter().zip(&scaled) {
+            assert_eq!(super::super::board_view::scaled_node(base, 2.0), *actual);
+        }
+        let fonts = normal
+            .query::<(&Text, &TextFont)>()
+            .iter(&normal)
+            .map(|(text, font)| (text.0.clone(), font.font_size))
+            .collect::<Vec<_>>();
+        let scaled_fonts = zoomed
+            .query::<(&Text, &TextFont)>()
+            .iter(&zoomed)
+            .map(|(text, font)| (text.0.clone(), font.font_size))
+            .collect::<Vec<_>>();
+        assert!(fonts.iter().any(|(text, _)| text == "3"));
+        assert_eq!(fonts.len(), scaled_fonts.len());
+        for ((text, font), (scaled_text, scaled_font)) in fonts.iter().zip(&scaled_fonts) {
+            assert_eq!(text, scaled_text);
+            let (FontSize::Px(size), FontSize::Px(scaled_size)) = (font, scaled_font) else {
+                return Err("expected pixel font".into());
+            };
+            assert!((scaled_size - size * 2.0).abs() < 0.01);
+        }
+        Ok(())
+    }
+
     fn illustrated_world(key: ArtKey, rect: Rect, look: Look, label: bool) -> World {
         let mut skin = Skin::default();
         skin.art.push(ArtDef {
@@ -924,7 +1187,7 @@ mod tests {
         Commands::new(&mut queue, &world)
             .entity(root)
             .with_children(|parent| {
-                spawn_element(parent, &element, rect, 0, &art, None);
+                spawn_element(parent, &element, rect, 0, &art, None, None, 1.0);
             });
         queue.apply(&mut world);
         world
@@ -1029,6 +1292,49 @@ mod tests {
     }
 
     #[test]
+    fn used_ability_cards_remain_readable_and_descriptions_are_centered() -> Result<(), String> {
+        let mut card = illustrated_world(
+            ArtKey::Ability(AbilityId::WorkingTogether),
+            Rect::new(0.0, 0.0, CARD_DISPLAY_WIDTH, CARD_DISPLAY_HEIGHT),
+            Look::Disabled,
+            false,
+        );
+        let image = card
+            .query::<&ImageNode>()
+            .single(&card)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(image.color.alpha(), 0.75);
+
+        let mut description = illustrated_world(
+            ArtKey::CardDescription,
+            Rect::new(
+                0.0,
+                0.0,
+                CARD_DISPLAY_WIDTH * 0.94,
+                CARD_DISPLAY_HEIGHT * 0.76,
+            ),
+            Look::Disabled,
+            true,
+        );
+        let (font, color, layout, parent) = description
+            .query::<(&TextFont, &TextColor, &TextLayout, &ChildOf)>()
+            .single(&description)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(font.font_size, FontSize::Px(21.0));
+        assert_eq!(color.0.alpha(), 0.8);
+        assert_eq!(layout.justify, Justify::Center);
+        assert_ne!(layout.linebreak, LineBreak::NoWrap);
+        assert_eq!(
+            description
+                .get::<Node>(parent.parent())
+                .ok_or("description container")?
+                .justify_content,
+            JustifyContent::Center
+        );
+        Ok(())
+    }
+
+    #[test]
     fn uncalibrated_track_remains_available_to_editor_but_not_gameplay()
     -> Result<(), Box<dyn std::error::Error>> {
         let png: &[u8] = &[
@@ -1100,7 +1406,7 @@ mod tests {
         app.add_systems(Startup, |mut commands: Commands| {
             commands
                 .spawn(Node::default())
-                .with_children(draw_track_frame);
+                .with_children(|parent| draw_track_frame(parent, 1.0));
         });
         app.update();
         let world = app.world_mut();
@@ -1146,7 +1452,16 @@ mod tests {
                 hint: String::new(),
             };
             commands.spawn(Node::default()).with_children(|parent| {
-                spawn_element(parent, &die, Rect::new(0.0, 0.0, 40.0, 40.0), 0, &art, None);
+                spawn_element(
+                    parent,
+                    &die,
+                    Rect::new(0.0, 0.0, 40.0, 40.0),
+                    0,
+                    &art,
+                    None,
+                    None,
+                    1.0,
+                );
             });
         });
         app.update();

@@ -115,6 +115,7 @@ pub(super) fn run(
                 sync_text_inputs,
                 rebuild_screen,
                 board_view::board_input,
+                board_view::apply_board_view,
                 refresh_message,
                 refresh_status,
                 show_hover,

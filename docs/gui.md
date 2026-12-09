@@ -77,17 +77,24 @@ rebuild.
   is attached above the runway and slides with the approach track. The openings show the
   current spaces; the exposed lengths above and below the board fit both tracks throughout
   their movement. The default skin combines the common controls and instruments on the main
-  board; the hand, readouts and module-specific slots remain beside it. Without that artwork,
-  the panel and instruments use the separate code-drawn layout.
+  board; module-specific slots remain beside it. Without that artwork, the panel and
+  instruments use the separate code-drawn layout.
   Printed die spaces retain full shared-die-sized click targets and legal-move outlines.
-  Generated dice rows and ability-card grids reserve their shared physical sizes rather than
-  enlarging artwork over fixed, smaller cells; card captions follow the reflowed cards.
-  The cockpit is centred in the space beside the side panel. Mouse wheel zooms the cockpit
-  around the pointer; middle-drag pans it, and Reset board view restores the fitted view.
-  The side panel stays fixed. On the right:
+  Generated dice rows reserve their shared physical sizes. Ability cards preserve their
+  configured aspect ratio but display at least 464×306 logical units, with larger centred captions
+  that wrap within each paragraph. Used cards are lightly dimmed;
+  an ability remains undimmed while its response window is open.
+  The cockpit is fitted independently of the fixed UI scale and starts centred in the window,
+  with room reserved for the side panel. Mouse wheel
+  zooms the cockpit around the pointer; middle-drag pans it, and Reset board view restores the
+  fitted view.
+  Ability cards appear in a transparent, independently scrollable left overlay. The overlay and
+  right side panel stay fixed relative to cockpit zoom and pan. On the right:
+  - the acting seat's status and dice
   - the guide line, which shows the hint of whatever is under the pointer
   - all current choices, and "Back a step"; long lists scroll independently
   - the modules board
+  - the instrument readouts
   - the latest narration
 - **After the game:** a win or loss card (outcome, reasons, round, altitude, distance from
   the runway, tilt, speed against brakes, fuel) and the after-game menu.
@@ -107,9 +114,9 @@ rebuild.
 | Route | A column of 124×72 spaces, the runway and scenario header on top | Illustrated tracks retain printed setup symbols; live traffic planes are overlaid. Generated tracks show traffic dice, heading limits and event badges from the rules. |
 | Descent | A column of 124×72 steps, the ground on top | Illustrated profiles retain their printed player and weather symbols; live retry tokens are overlaid. Generated profiles show all details. |
 | Panel | Stations in rows wrapping at 420 px before shared-size scaling; more than six slots take two rows | 46 px baseline slots, scaled with their spacing to the shared die size; lights under ordered stations, blockers, placed dice. |
-| Instruments | 424×156 | Tilt dial with a turning horizon bar, speed scale 2–12 coloured by drag zone, focus and retry token spots, readouts. |
-| Hand | A row of dice | Click to choose, or to mark for a reroll. |
-| Modules | 464 px baseline width, rows stacked; expands for wider cards | Code-drawn fallback widgets, scenario and weather badges, then ability cards wrapping at their shared size. Working Together shows the offered die on its card. Trainee pieces use numbered token art both in the row and when placed; revealed faults use their matching face art. |
+| Instruments | 424×156 | Tilt dial with a turning horizon bar, speed scale 2–12 coloured by drag zone, focus and retry token spots; readouts appear in the side panel. |
+| Hand | A row of dice in the side panel | Click to choose, or to mark for a reroll. |
+| Modules | 464 px baseline width, rows stacked; expands for wider cards | Code-drawn fallback widgets, scenario and weather badges, then enlarged ability cards. Working Together shows the offered die on the offering pilot's printed space. Trainee pieces use numbered token art both in the row and when placed; revealed faults use their matching face art. |
 
 What a skin might draw, and what it varies with:
 
@@ -221,12 +228,36 @@ in code. The PNG need not have an entry in `skin.ron`.
   code-drawn tracks with hand-drawn traffic. Art can arrive one piece at a time.
 - Images are PNG. Draw at twice the board size for sharpness. Keep SVG or other sources next
   to them if you like; only PNGs are loaded.
+- Working Together artwork should place the Captain and First Officer die spaces at
+  approximately (88.5, 265) and (433.5, 265) respectively on a 522×344 card, each 92×92.
+  These positions scale with the card and can be adjusted in the Ability Cards editor.
+
+#### Ability card layout
+
+`ability_cards` optionally supplies per-card text boxes, font sizes and die centres in a
+464×306 reference canvas. Higher skin layers override individual cards; missing entries use
+the inherited or built-in layout. For example:
+
+```ron
+ability_title: Some((text: (83.52, 12.24, 296.96, 55.08), font: 28)),
+ability_cards: [
+    (WorkingTogether, (text: (14, 64, 436, 130), font: 18,
+        captain: (78.7, 235.7), first_officer: (385.3, 235.7))),
+],
+```
+
+Text rectangles must lie within the reference canvas and font sizes must be positive.
+`ability_title` is shared by every card and inherits independently of per-card entries.
+Die positions are centres; the die size follows the card artwork. Use the editor preview to
+check wrapping and avoid artwork overlaps.
+Entries are optional: omitted settings use inherited or built-in defaults and are not written
+until edited. The separately distributed default skin may therefore omit unchanged settings.
 
 #### Shared component sizes
 
 The main board is a fixed logical ruler. Its reference dimensions are seeded from its
 PNG when creating a fresh document and then saved, independently of future image exports.
-There is no extra Main Game scale. Window fitting and editor zoom scale the view only.
+There is no extra Main Game scale. Window fitting, board zoom and editor zoom scale the view.
 A 1000 x 1000 main board and a 30 x 30 component become 500 x 500 and 15 x 15 at 50% zoom.
 
 `component_sizes` defines target dimensions in these units, for example:
@@ -505,10 +536,13 @@ Player and traffic dice share the `Die` family; airplane and penguin tokens shar
 
 The sizing workbench always draws its added comparisons. **Remove comparison** removes
 the selected example (Undo restores it), not its source asset. Sample-piece visibility
-and **Show all elements** apply only to board screens and are hidden on the workbench.
-Gameplay and both editor views share image fitting and artwork rendering. Fallback
+applies to board and ability-card screens; **Show all elements** applies to board screens.
+Both are hidden on the workbench. Gameplay and editor samples share the element renderer
+and image fitting, including code-drawn fallbacks. Fallback
 padding and rounded corners apply only to code-drawn pieces, not PNG artwork.
 Gameplay playability/selection outlines do not change artwork size or placement.
+Previews show representative samples rather than live game state; scenario-specific
+artwork compatibility may cause gameplay to fall back to different artwork or geometry.
 
 ### Component Sizes
 
@@ -580,12 +614,22 @@ Gameplay playability/selection outlines do not change artwork size or placement.
 - Step buttons move the image by measured intervals past the fixed ruler. Calibration
   never stretches the image. All calibration is family-wide and supports Undo/Redo;
   no per-image geometric overrides exist.
-- Sample count and airplane/penguin choice are preview-only;
-  red warnings identify tokens that overlap or exceed the region, without resizing pieces.
-- Altitude previews show a sample Reroll token. Optional printed-profile metadata is edited
-  as a validated RON list; `[]` disables that compatibility guard. It does not change rules.
-- Reference board canvases and the main-board ruler remain protected; physical module
-  dimensions are edited in Component Sizes. Preview image/row/count choices are not saved.
+
+### Ability Cards
+
+- Choose a card in the left list. The centre preview uses the gameplay renderer, with the
+  title and description boxes outlined and sample dice on Working Together.
+- Show/Hide sample piece hides or restores those dice without changing their positions or
+  the saved skin.
+- Edit text-box X/Y, width, height and font size; for Working Together also edit both die
+  centres. Title box and font apply to all cards. Apply or press Enter to preview changes.
+  Restore inherited buttons remove the respective card or shared title override; Save
+  persists edits to `skin.ron`. Undo/Redo work as in the other views.
+- Click and drag a box or die marker to move it. Drag the selected box's bottom-right handle
+  to resize; arrows and Ctrl+arrows move and resize the selection as on board screens.
+- Coordinates and font sizes use the 464×306 reference canvas and scale with the card.
+- The preview and gameplay board lay out text at the zoomed size instead of magnifying
+  already-rasterized glyphs. Fixed gameplay side panels do not follow board zoom.
 
 ### Common controls and persistence
 
