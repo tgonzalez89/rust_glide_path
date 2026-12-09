@@ -66,8 +66,8 @@ rebuild.
 
 ## 3. Screen and controls
 
-- `UiScale` fits the actual scene dimensions to the window, including larger custom boards;
-  the minimum window is 640×400.
+- `UiScale` fits the 1800×1140 UI design to the window; the cockpit is fitted independently
+  inside its viewport. The minimum window is 640×400.
 - **Menus:** the setup screens show a card for the selected scenario: a stripe and badge in
   the tier's colour, the route and descent with their lengths, a chip per module, and the
   number of abilities.
@@ -271,6 +271,14 @@ and faces share one size; trainee faces share one; alarm fronts and backs share 
 Boards, switches, indicators, cards and distinct marker types have their own groups.
 A 20 x 20 and a 40 x 40 source PNG assigned the same 30 x 30 size are drawn equally large.
 Size refers to the PNG canvas; transparent padding is not trimmed automatically.
+The decoded PNG remains at its original resolution: the renderer samples that image
+directly into the final display rectangle instead of saving an intermediate resized image.
+Enlarging beyond the PNG's resolution can still look soft.
+
+Gameplay board zoom and editor previews use the same node, border and font scaling.
+Bevy lays out and rasterizes text at the scaled size; it does not zoom a screenshot of
+the board. The editor and gameplay can still choose different fit and zoom factors.
+Short piece animations can temporarily scale an already-laid-out element.
 
 Size overrides inherit per component type across skin layers, independently of which
 layer supplies the decoded image. Dimensions must be finite and positive. Old

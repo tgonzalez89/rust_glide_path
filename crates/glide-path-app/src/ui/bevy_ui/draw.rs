@@ -406,7 +406,7 @@ impl Style {
         }
     }
 
-    fn content(self, scale: f32) -> Node {
+    fn content(self) -> Node {
         let (justify_content, align_items, padding) = match self.place {
             Place::Centre => (JustifyContent::Center, AlignItems::Center, px(0)),
             Place::TopLeft => (JustifyContent::FlexStart, AlignItems::FlexStart, px(4)),
@@ -417,15 +417,12 @@ impl Style {
         Node {
             justify_content,
             align_items,
-            padding: UiRect::all(match padding {
-                Val::Px(value) => px(value * scale),
-                value => value,
-            }),
+            padding: UiRect::all(padding),
             ..default()
         }
     }
 
-    fn node(self, rect: crate::ui::layout::Rect, border_width: f32, scale: f32) -> Node {
+    fn node(self, rect: crate::ui::layout::Rect, border_width: f32) -> Node {
         Node {
             position_type: PositionType::Absolute,
             left: px(rect.x),
@@ -434,7 +431,7 @@ impl Style {
             height: px(rect.h),
             border: UiRect::all(px(border_width)),
             border_radius: BorderRadius::all(px(self.radius)),
-            ..self.content(scale)
+            ..self.content()
         }
     }
 }
@@ -579,32 +576,16 @@ fn code_text(element: &Element) -> String {
 
 /// Spawn `board` as a fixed-size node with its elements placed absolutely.
 pub(super) fn spawn_board(parent: &mut ChildSpawnerCommands, board: &BoardScene, paint: Paint) {
-    spawn_board_inner(parent, board, paint, true, 1.0);
+    spawn_board_inner(parent, board, paint, true);
 }
 
-pub(super) fn spawn_board_scaled(
-    parent: &mut ChildSpawnerCommands,
-    board: &BoardScene,
-    paint: Paint,
-    scale: f32,
-) {
-    let mut board = board.clone();
-    board.layout.scale(scale, scale);
-    for element in &mut board.elements {
-        if let Some((w, h)) = &mut element.size {
-            *w *= scale;
-            *h *= scale;
-        }
-    }
-    spawn_board_inner(parent, &board, paint, true, scale);
-}
 /// Pinned boards share their origin with tracks and overlays; their parent reserves overflow.
 pub(super) fn spawn_board_at_origin(
     parent: &mut ChildSpawnerCommands,
     board: &BoardScene,
     paint: Paint,
 ) {
-    spawn_board_inner(parent, board, paint, false, 1.0);
+    spawn_board_inner(parent, board, paint, false);
 }
 
 fn spawn_board_inner(
@@ -612,7 +593,6 @@ fn spawn_board_inner(
     board: &BoardScene,
     paint: Paint,
     reserve: bool,
-    scale: f32,
 ) {
     let bounds = board.bounds();
     parent
@@ -664,9 +644,7 @@ fn spawn_board_inner(
                     } else {
                         None
                     };
-                    spawn_element(
-                        area, element, rect, order, paint.art, motion, card_font, scale,
-                    );
+                    spawn_element(area, element, rect, order, paint.art, motion, card_font);
                 }
             }
             // Pieces that left shrink away where they were.
@@ -687,7 +665,6 @@ fn spawn_board_inner(
                     paint.art,
                     Some(Motion::Vanish),
                     None,
-                    scale,
                 );
             }
             if paint.anchors {
@@ -710,10 +687,6 @@ fn spawn_board_inner(
         });
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "Rendering needs the scene element, geometry, styling and animation context"
-)]
 fn spawn_element(
     parent: &mut ChildSpawnerCommands,
     element: &Element,
@@ -722,14 +695,11 @@ fn spawn_element(
     art: &SkinArt,
     motion: Option<Motion>,
     card_font: Option<f32>,
-    scale: f32,
 ) {
     let mut style = code_drawn(element.art);
     if matches!(element.at, Anchor::ModuleReadout(_)) {
         style.font = 15.0;
     }
-    style.font *= scale;
-    style.radius *= scale;
     match element.art {
         ArtKey::CardTitle | ArtKey::CardDescription => {
             style.font = card_font.unwrap_or(style.font);
@@ -739,8 +709,8 @@ fn spawn_element(
     let image = art.image(element.art);
     let (fill, border, width) = match element.look {
         Look::Idle => (style.fill, Color::NONE, 0.0),
-        Look::Playable => (style.fill, ACCENT, 3.0 * scale),
-        Look::Selected => (style.fill, SELECTED, 3.0 * scale),
+        Look::Playable => (style.fill, ACCENT, 3.0),
+        Look::Selected => (style.fill, SELECTED, 3.0),
         Look::Disabled => (
             if matches!(element.art, ArtKey::MainSlot(_)) {
                 PLATE
@@ -770,7 +740,7 @@ fn spawn_element(
         parent.spawn((node, image, transform, BackgroundColor(Color::NONE)))
     } else {
         parent.spawn((
-            style.node(rect, width, scale),
+            style.node(rect, width),
             BackgroundColor(fill),
             BorderColor::all(border),
             UiTransform::from_rotation(Rot2::degrees(element.turn)),
@@ -781,10 +751,10 @@ fn spawn_element(
     }
     let shows_text = image.as_ref().is_none_or(|(_, label)| *label);
     if shows_text && !matches!(element.art, ArtKey::Ability(_)) {
-        draw_label(&mut node, element, style, image.is_some(), scale);
+        draw_label(&mut node, element, style, image.is_some());
     }
     if image.is_none() {
-        code_details(&mut node, element.art, &art.skin, scale);
+        code_details(&mut node, element.art, &art.skin);
     }
     let hover = if matches!(element.art, ArtKey::CardTitle | ArtKey::CardDescription) {
         HoverColors {
@@ -815,7 +785,6 @@ pub(super) fn spawn_sample(
     key: ArtKey,
     rect: crate::ui::layout::Rect,
     turn: f32,
-    scale: f32,
 ) {
     let label = match key {
         ArtKey::Die(_, value) | ArtKey::TraineeToken(value) | ArtKey::TrafficFace(value) => {
@@ -836,16 +805,10 @@ pub(super) fn spawn_sample(
         size: None,
         hint: String::new(),
     };
-    spawn_element(parent, &element, rect, 0, art, None, None, scale);
+    spawn_element(parent, &element, rect, 0, art, None, None);
 }
 
-fn draw_label(
-    node: &mut EntityCommands,
-    element: &Element,
-    style: Style,
-    illustrated: bool,
-    scale: f32,
-) {
+fn draw_label(node: &mut EntityCommands, element: &Element, style: Style, illustrated: bool) {
     let text = code_text(element);
     if text.is_empty() {
         return;
@@ -889,7 +852,7 @@ fn draw_label(
                         position_type: PositionType::Absolute,
                         width: percent(100),
                         height: percent(100),
-                        ..style.content(scale)
+                        ..style.content()
                     },
                     Pickable::IGNORE,
                 ))
@@ -900,7 +863,7 @@ fn draw_label(
     }
 }
 
-fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32) {
+fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin) {
     match art {
         ArtKey::Ability(ability) => {
             node.with_children(|card| {
@@ -911,7 +874,7 @@ fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32)
                         top: percent(23),
                         width: percent(92),
                         height: percent(70),
-                        border_radius: BorderRadius::all(px(5.0 * scale)),
+                        border_radius: BorderRadius::all(px(5.0)),
                         ..default()
                     },
                     BackgroundColor(Color::srgb(0.94, 0.94, 0.92)),
@@ -930,8 +893,8 @@ fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32)
                                 top: percent(y / CARD_DISPLAY_HEIGHT * 100.0 - 13.35),
                                 width: percent(17.6),
                                 height: percent(26.7),
-                                border: UiRect::all(px(2.0 * scale)),
-                                border_radius: BorderRadius::all(px(6.0 * scale)),
+                                border: UiRect::all(px(2.0)),
+                                border_radius: BorderRadius::all(px(6.0)),
                                 ..default()
                             },
                             BorderColor::all(color),
@@ -942,7 +905,7 @@ fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32)
             });
         }
         ArtKey::Plate(Board::TrackFrame) => {
-            node.with_children(|parent| draw_track_frame(parent, scale));
+            node.with_children(draw_track_frame);
         }
         ArtKey::Traffic | ArtKey::Axis => {
             node.with_children(draw_traffic_plane);
@@ -951,7 +914,7 @@ fn code_details(node: &mut EntityCommands, art: ArtKey, skin: &Skin, scale: f32)
             node.with_children(draw_runway);
         }
         ArtKey::MainLight(on) => {
-            node.with_children(|parent| draw_main_light(parent, on, scale));
+            node.with_children(|parent| draw_main_light(parent, on));
         }
         _ => {}
     }
@@ -974,11 +937,11 @@ fn draw_runway(parent: &mut ChildSpawnerCommands) {
     }
 }
 
-fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool, scale: f32) {
+fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool) {
     parent.spawn((
         Node {
             position_type: PositionType::Absolute,
-            right: px(4.0 * scale),
+            right: px(4.0),
             top: percent(25),
             width: percent(30),
             height: percent(50),
@@ -990,7 +953,7 @@ fn draw_main_light(parent: &mut ChildSpawnerCommands, on: bool, scale: f32) {
     ));
 }
 
-fn draw_track_frame(parent: &mut ChildSpawnerCommands, scale: f32) {
+fn draw_track_frame(parent: &mut ChildSpawnerCommands) {
     let right_window = TRACK_DESCENT_X + 124.0;
     for (x, y, w, h) in [
         (0.0, 0.0, TRACK_ROUTE_X, TRACK_FRAME_HEIGHT),
@@ -1017,10 +980,10 @@ fn draw_track_frame(parent: &mut ChildSpawnerCommands, scale: f32) {
         parent.spawn((
             Node {
                 position_type: PositionType::Absolute,
-                left: px(x * scale),
-                top: px(y * scale),
-                width: px(w * scale),
-                height: px(h * scale),
+                left: px(x),
+                top: px(y),
+                width: px(w),
+                height: px(h),
                 ..default()
             },
             BackgroundColor(PLATE),
@@ -1086,10 +1049,184 @@ mod tests {
     use crate::ui::layout::{Layout, Rect};
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The test exercises Bevy layout and source image retention across zoom changes"
+    )]
+    fn zoom_uses_original_image_and_relayouts_text() -> Result<(), String> {
+        use super::super::board_view::{PreviewScale, apply_preview_scale};
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::asset::RenderAssetUsages;
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
+        use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::{
+            ComputedUiRenderTargetInfo, ComputedUiTargetCamera, sync_font_size_to_em_size,
+            ui_layout_system, ui_surface::UiSurface, update::propagate_ui_target_cameras,
+        };
+
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate),
+            HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate),
+        ))
+        .init_resource::<UiScale>()
+        .init_resource::<UiSurface>()
+        .init_resource::<TextPipeline>()
+        .init_resource::<FontCx>()
+        .init_resource::<RemSize>()
+        .init_resource::<ScaleCx>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, apply_preview_scale)
+        .add_systems(
+            PostUpdate,
+            (
+                ApplyDeferred,
+                propagate_ui_target_cameras,
+                sync_font_size_to_em_size,
+                ui_layout_system,
+            )
+                .chain(),
+        )
+        .configure_sets(
+            PostUpdate,
+            PropagateSet::<ComputedUiTargetCamera>::default()
+                .after(propagate_ui_target_cameras)
+                .before(ui_layout_system),
+        )
+        .configure_sets(
+            PostUpdate,
+            PropagateSet::<ComputedUiRenderTargetInfo>::default()
+                .after(propagate_ui_target_cameras)
+                .before(ui_layout_system),
+        );
+        let target = UVec2::new(500, 500);
+        app.world_mut().spawn((
+            Camera2d,
+            Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: target,
+                        scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                viewport: Some(Viewport {
+                    physical_size: target,
+                    ..default()
+                }),
+                ..default()
+            },
+        ));
+        let image = Image::new_fill(
+            Extent3d {
+                width: 100,
+                height: 100,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[32, 96, 224, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            RenderAssetUsages::default(),
+        );
+        let original = image.data.clone();
+        let handle = app.world_mut().resource_mut::<Assets<Image>>().add(image);
+        let key = ArtKey::Die(Seat::Captain, 4);
+        let mut skin = Skin::default();
+        skin.art.push(ArtDef {
+            key,
+            file: "unused.png".into(),
+            label: true,
+        });
+        let art = SkinArt {
+            skin,
+            images: vec![(key, handle.clone())],
+        };
+        let root = app
+            .world_mut()
+            .spawn((
+                Node {
+                    width: px(500),
+                    height: px(500),
+                    ..default()
+                },
+                PreviewScale(1.0),
+            ))
+            .id();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        Commands::new(&mut queue, app.world())
+            .entity(root)
+            .with_children(|parent| {
+                spawn_sample(parent, &art, key, Rect::new(0.0, 0.0, 40.0, 40.0), 0.0);
+            });
+        queue.apply(app.world_mut());
+        app.update();
+        let (image_node, initial_font) = {
+            let world = app.world_mut();
+            let (entity, node, transform, image_node) = world
+                .query::<(Entity, &ComputedNode, &UiTransform, &ImageNode)>()
+                .single(world)
+                .map_err(|error| error.to_string())?;
+            assert_eq!(node.size(), Vec2::splat(40.0));
+            assert_eq!(transform.scale, Vec2::ONE);
+            assert_eq!(image_node.image, handle);
+            let font = world
+                .query::<&TextFont>()
+                .single(world)
+                .map_err(|error| error.to_string())?
+                .font_size;
+            (entity, font)
+        };
+        app.world_mut()
+            .get_mut::<PreviewScale>(root)
+            .ok_or("preview")?
+            .0 = 3.0;
+        app.update();
+        let world = app.world_mut();
+        assert_eq!(
+            world.get::<ComputedNode>(image_node).ok_or("image")?.size(),
+            Vec2::splat(120.0)
+        );
+        assert_eq!(
+            world
+                .get::<UiTransform>(image_node)
+                .ok_or("image transform")?
+                .scale,
+            Vec2::ONE
+        );
+        let FontSize::Px(first) = initial_font else {
+            return Err("pixel font".into());
+        };
+        let FontSize::Px(zoomed) = world
+            .query::<&TextFont>()
+            .single(world)
+            .map_err(|error| error.to_string())?
+            .font_size
+        else {
+            return Err("pixel font".into());
+        };
+        assert!((zoomed - first * 3.0).abs() < 0.01);
+        let image = world
+            .resource::<Assets<Image>>()
+            .get(&handle)
+            .ok_or("source image")?;
+        assert_eq!((image.width(), image.height()), (100, 100));
+        assert_eq!(image.data, original);
+        Ok(())
+    }
+
+    #[test]
     fn scaled_card_preview_matches_gameplay_geometry_and_fallback_text() -> Result<(), String> {
-        fn render(scale: f32) -> World {
-            let mut world = World::new();
-            let root = world.spawn(Node::default()).id();
+        fn render(scale: f32) -> App {
+            let mut app = App::new();
+            let root = app
+                .world_mut()
+                .spawn((
+                    Node::default(),
+                    super::super::board_view::PreviewScale(scale),
+                ))
+                .id();
             let art = SkinArt::new(
                 Skin::default(),
                 std::path::Path::new(""),
@@ -1101,7 +1238,7 @@ mod tests {
             );
             let changes = Changes::default();
             let mut queue = bevy::ecs::world::CommandQueue::default();
-            Commands::new(&mut queue, &world)
+            Commands::new(&mut queue, app.world())
                 .entity(root)
                 .with_children(|parent| {
                     let paint = Paint {
@@ -1109,27 +1246,27 @@ mod tests {
                         anchors: false,
                         changes: &changes,
                     };
-                    if (scale - 1.0).abs() < f32::EPSILON {
-                        spawn_board(parent, &board, paint);
-                    } else {
-                        spawn_board_scaled(parent, &board, paint, scale);
-                    }
+                    spawn_board(parent, &board, paint);
                 });
-            queue.apply(&mut world);
-            world
+            queue.apply(app.world_mut());
+            app.add_systems(Update, super::super::board_view::apply_preview_scale);
+            app.update();
+            app
         }
 
-        let mut normal = render(1.0);
-        let mut zoomed = render(2.0);
+        let mut normal_app = render(1.0);
+        let mut zoomed_app = render(2.0);
+        let normal = normal_app.world_mut();
+        let zoomed = zoomed_app.world_mut();
         let nodes = normal
             .query::<&Node>()
-            .iter(&normal)
+            .iter(normal)
             .skip(1)
             .cloned()
             .collect::<Vec<_>>();
         let scaled = zoomed
             .query::<&Node>()
-            .iter(&zoomed)
+            .iter(zoomed)
             .skip(1)
             .cloned()
             .collect::<Vec<_>>();
@@ -1139,12 +1276,12 @@ mod tests {
         }
         let fonts = normal
             .query::<(&Text, &TextFont)>()
-            .iter(&normal)
+            .iter(normal)
             .map(|(text, font)| (text.0.clone(), font.font_size))
             .collect::<Vec<_>>();
         let scaled_fonts = zoomed
             .query::<(&Text, &TextFont)>()
-            .iter(&zoomed)
+            .iter(zoomed)
             .map(|(text, font)| (text.0.clone(), font.font_size))
             .collect::<Vec<_>>();
         assert!(fonts.iter().any(|(text, _)| text == "3"));
@@ -1187,7 +1324,7 @@ mod tests {
         Commands::new(&mut queue, &world)
             .entity(root)
             .with_children(|parent| {
-                spawn_element(parent, &element, rect, 0, &art, None, None, 1.0);
+                spawn_element(parent, &element, rect, 0, &art, None, None);
             });
         queue.apply(&mut world);
         world
@@ -1406,7 +1543,7 @@ mod tests {
         app.add_systems(Startup, |mut commands: Commands| {
             commands
                 .spawn(Node::default())
-                .with_children(|parent| draw_track_frame(parent, 1.0));
+                .with_children(draw_track_frame);
         });
         app.update();
         let world = app.world_mut();
@@ -1460,7 +1597,6 @@ mod tests {
                     &art,
                     None,
                     None,
-                    1.0,
                 );
             });
         });

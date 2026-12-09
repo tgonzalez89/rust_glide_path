@@ -649,13 +649,7 @@ pub(super) fn draw_token(
     key: ArtKey,
     rect: Rect,
 ) {
-    let b = Rect::new(
-        editor.pan.x + rect.x * editor.zoom,
-        editor.pan.y + rect.y * editor.zoom,
-        rect.w * editor.zoom,
-        rect.h * editor.zoom,
-    );
-    crate::ui::bevy_ui::draw::spawn_sample(drawing, art, key, b, 0.0, editor.zoom);
+    super::draw_scaled_sample(drawing, editor, art, key, rect, 0.0);
 }
 
 fn outline(drawing: &mut ChildSpawnerCommands, editor: &Editor, rect: Rect, color: Color) {

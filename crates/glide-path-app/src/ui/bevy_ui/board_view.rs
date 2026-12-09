@@ -177,6 +177,9 @@ pub(super) struct ZoomBase {
     pub(super) scale: f32,
 }
 
+#[derive(Component)]
+pub(super) struct PreviewScale(pub(super) f32);
+
 fn scaled_val(value: Val, scale: f32) -> Val {
     match value {
         Val::Px(value) => px(value * scale),
@@ -223,6 +226,89 @@ pub(super) fn scaled_node(base: &Node, scale: f32) -> Node {
         corner.y = scaled_val(corner.y, scale);
     }
     node
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "Both preview and gameplay scale the same node, text, and outline components"
+)]
+fn scale_descendants(
+    commands: &mut Commands,
+    root_children: &Children,
+    scale: f32,
+    children: &Query<&Children, Without<BoardContent>>,
+    nodes: &mut Query<
+        (
+            &mut Node,
+            Option<&mut TextFont>,
+            Option<&mut Outline>,
+            Option<&mut ZoomBase>,
+        ),
+        Without<BoardContent>,
+    >,
+) {
+    let mut pending: Vec<Entity> = root_children.iter().collect();
+    while let Some(entity) = pending.pop() {
+        if let Ok(descendants) = children.get(entity) {
+            pending.extend(descendants.iter());
+        }
+        let Ok((mut node, mut font, mut outline, base)) = nodes.get_mut(entity) else {
+            continue;
+        };
+        if let Some(mut base) = base {
+            if (base.scale - scale).abs() < 0.0001 {
+                continue;
+            }
+            *node = scaled_node(&base.node, scale);
+            if let (Some(font), Some(FontSize::Px(size))) = (&mut font, base.font) {
+                font.font_size = FontSize::Px(size * scale);
+            }
+            if let (Some(outline), Some(original)) = (&mut outline, base.outline) {
+                outline.width = scaled_val(original.width, scale);
+                outline.offset = scaled_val(original.offset, scale);
+            }
+            base.scale = scale;
+        } else {
+            let base = ZoomBase {
+                node: node.clone(),
+                font: font.as_ref().map(|font| font.font_size),
+                outline: outline.as_deref().copied(),
+                scale,
+            };
+            *node = scaled_node(&base.node, scale);
+            if let (Some(font), Some(FontSize::Px(size))) = (&mut font, base.font) {
+                font.font_size = FontSize::Px(size * scale);
+            }
+            if let (Some(outline), Some(original)) = (&mut outline, base.outline) {
+                outline.width = scaled_val(original.width, scale);
+                outline.offset = scaled_val(original.offset, scale);
+            }
+            commands.entity(entity).insert(base);
+        }
+    }
+}
+
+#[expect(
+    clippy::type_complexity,
+    reason = "Preview scaling uses the same component query as gameplay"
+)]
+pub(super) fn apply_preview_scale(
+    mut commands: Commands,
+    previews: Query<(&Children, &PreviewScale)>,
+    children: Query<&Children, Without<BoardContent>>,
+    mut nodes: Query<
+        (
+            &mut Node,
+            Option<&mut TextFont>,
+            Option<&mut Outline>,
+            Option<&mut ZoomBase>,
+        ),
+        Without<BoardContent>,
+    >,
+) {
+    for (root_children, scale) in &previews {
+        scale_descendants(&mut commands, root_children, scale.0, &children, &mut nodes);
+    }
 }
 
 #[expect(
@@ -279,45 +365,7 @@ pub(super) fn apply_board_view(
         view.pan.y - origin.y,
     );
     transform.scale = Vec2::ONE;
-    let mut pending: Vec<Entity> = root_children.iter().collect();
-    while let Some(entity) = pending.pop() {
-        if let Ok(descendants) = children.get(entity) {
-            pending.extend(descendants.iter());
-        }
-        let Ok((mut node, mut font, mut outline, base)) = nodes.get_mut(entity) else {
-            continue;
-        };
-        if let Some(mut base) = base {
-            if (base.scale - scale).abs() < 0.0001 {
-                continue;
-            }
-            *node = scaled_node(&base.node, scale);
-            if let (Some(font), Some(FontSize::Px(size))) = (&mut font, base.font) {
-                font.font_size = FontSize::Px(size * scale);
-            }
-            if let (Some(outline), Some(original)) = (&mut outline, base.outline) {
-                outline.width = scaled_val(original.width, scale);
-                outline.offset = scaled_val(original.offset, scale);
-            }
-            base.scale = scale;
-        } else {
-            let base = ZoomBase {
-                node: node.clone(),
-                font: font.as_ref().map(|font| font.font_size),
-                outline: outline.as_deref().copied(),
-                scale,
-            };
-            *node = scaled_node(&base.node, scale);
-            if let (Some(font), Some(FontSize::Px(size))) = (&mut font, base.font) {
-                font.font_size = FontSize::Px(size * scale);
-            }
-            if let (Some(outline), Some(original)) = (&mut outline, base.outline) {
-                outline.width = scaled_val(original.width, scale);
-                outline.offset = scaled_val(original.offset, scale);
-            }
-            commands.entity(entity).insert(base);
-        }
-    }
+    scale_descendants(&mut commands, root_children, scale, &children, &mut nodes);
     previous.0 = scale;
 }
 

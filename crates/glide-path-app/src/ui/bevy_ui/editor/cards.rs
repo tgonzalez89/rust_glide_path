@@ -8,7 +8,8 @@ use super::{
     ValidationMessage, button, field_value, placed, property_field, text,
 };
 use crate::ui::art::Anchor;
-use crate::ui::bevy_ui::draw::{Paint, spawn_board_scaled};
+use crate::ui::bevy_ui::board_view::PreviewScale;
+use crate::ui::bevy_ui::draw::{Paint, spawn_board};
 use crate::ui::layout::{
     CARD_DISPLAY_HEIGHT, CARD_DISPLAY_WIDTH, CardLayout, CardTitleLayout, Rect,
 };
@@ -354,16 +355,18 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
                 drawing
                     .spawn((placed(position.x, position.y, size.x, size.y),))
                     .with_children(|root| {
-                        spawn_board_scaled(
-                            root,
-                            &board,
-                            Paint {
-                                art: &preview_art,
-                                anchors: false,
-                                changes: &changes,
-                            },
-                            editor.zoom,
-                        );
+                        root.spawn((placed(0.0, 0.0, size.x, size.y), PreviewScale(editor.zoom)))
+                            .with_children(|preview| {
+                                spawn_board(
+                                    preview,
+                                    &board,
+                                    Paint {
+                                        art: &preview_art,
+                                        anchors: false,
+                                        changes: &changes,
+                                    },
+                                );
+                            });
                         if let Some(card_rect) = board.layout.get(Anchor::Card(0)) {
                             let sx = card_rect.w * editor.zoom / CARD_DISPLAY_WIDTH;
                             let sy = card_rect.h * editor.zoom / CARD_DISPLAY_HEIGHT;

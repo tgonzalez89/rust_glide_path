@@ -576,7 +576,15 @@ pub(in crate::ui) fn run(path: &Path) -> Result<(), Box<dyn std::error::Error>> 
         .add_systems(Startup, setup)
         .add_systems(
             Update,
-            (input, apply_on_enter, validate_fields, rebuild, status).chain(),
+            (
+                input,
+                apply_on_enter,
+                validate_fields,
+                rebuild,
+                super::board_view::apply_preview_scale,
+                status,
+            )
+                .chain(),
         )
         .add_observer(activate);
     if app.run().is_error() {
@@ -997,6 +1005,64 @@ fn placed(x: f32, y: f32, w: f32, h: f32) -> Node {
     }
 }
 
+fn scaled_preview(
+    drawing: &mut ChildSpawnerCommands,
+    editor: &Editor,
+    bounds: Rect,
+    draw: impl FnOnce(&mut ChildSpawnerCommands),
+) {
+    let position = editor.pan + Vec2::new(bounds.x, bounds.y) * editor.zoom;
+    drawing
+        .spawn((
+            placed(
+                position.x,
+                position.y,
+                bounds.w * editor.zoom,
+                bounds.h * editor.zoom,
+            ),
+            super::board_view::PreviewScale(editor.zoom),
+            Pickable::IGNORE,
+        ))
+        .with_children(draw);
+}
+
+fn draw_scaled_sample(
+    drawing: &mut ChildSpawnerCommands,
+    editor: &Editor,
+    art: &SkinArt,
+    key: ArtKey,
+    bounds: Rect,
+    turn: f32,
+) {
+    scaled_preview(drawing, editor, bounds, |preview| {
+        super::draw::spawn_sample(
+            preview,
+            art,
+            key,
+            Rect::new(0.0, 0.0, bounds.w, bounds.h),
+            turn,
+        );
+    });
+}
+
+fn draw_scaled_image(
+    drawing: &mut ChildSpawnerCommands,
+    editor: &Editor,
+    key: ArtKey,
+    image: Handle<Image>,
+    bounds: Rect,
+    turn: f32,
+) {
+    scaled_preview(drawing, editor, bounds, |preview| {
+        preview.spawn(artwork::bundle(
+            key,
+            image,
+            Rect::new(0.0, 0.0, bounds.w, bounds.h),
+            turn,
+        ));
+    });
+}
+
 fn draw_sample(
     drawing: &mut ChildSpawnerCommands,
     editor: &Editor,
@@ -1021,14 +1087,7 @@ fn draw_sample(
         } else {
             p.angle.unwrap_or(0.0)
         };
-        super::draw::spawn_sample(
-            drawing,
-            art,
-            key,
-            Rect::new(position.x, position.y, b.w * zoom, b.h * zoom),
-            turn,
-            zoom,
-        );
+        draw_scaled_sample(drawing, editor, art, key, b, turn);
     } else if matches!(target, Target::Origin(_)) {
         drawing.spawn((
             node,
@@ -1168,17 +1227,15 @@ fn draw_board_image(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &S
     let Some(plate) = editor.document.skin.plates.get(editor.board) else {
         return;
     };
-    let size = Vec2::new(plate.width, plate.height) * editor.zoom;
-    let bounds = Rect::new(editor.pan.x, editor.pan.y, size.x, size.y);
     let key = ArtKey::Plate(plate.board);
     let rotating = editor.target() == Some(Target::BoardRotation);
-    super::draw::spawn_sample(
+    draw_scaled_sample(
         drawing,
+        editor,
         art,
         key,
-        bounds,
+        Rect::new(0.0, 0.0, plate.width, plate.height),
         if rotating { editor.preview_turn } else { 0.0 },
-        editor.zoom,
     );
 }
 
@@ -2218,20 +2275,28 @@ mod tests {
     #[test]
     fn card_preview_lays_out_text_at_zoomed_font_size() -> Result<(), String> {
         fn fonts(editor: &Editor) -> Result<(f32, f32), String> {
-            let mut world = World::new();
-            let parent = world.spawn_empty().id();
+            let mut app = App::new();
+            let parent = app.world_mut().spawn_empty().id();
             let mut queue = bevy::ecs::world::CommandQueue::default();
             let art = SkinArt::new(
                 Skin::default(),
                 Path::new(""),
                 &mut Assets::<Image>::default(),
             );
-            cards::draw(&mut Commands::new(&mut queue, &world), parent, editor, &art);
-            queue.apply(&mut world);
+            cards::draw(
+                &mut Commands::new(&mut queue, app.world()),
+                parent,
+                editor,
+                &art,
+            );
+            queue.apply(app.world_mut());
+            app.add_systems(Update, super::super::board_view::apply_preview_scale);
+            app.update();
+            let world = app.world_mut();
             let mut values = world.query::<(&Text, &TextFont)>();
             let mut title = None;
             let mut description = None;
-            for (text, font) in values.iter(&world) {
+            for (text, font) in values.iter(world) {
                 if text.0 == "ANTICIPATION" {
                     title = Some(font.font_size);
                 } else if text.0.contains("Each round, before placing") {
@@ -2261,6 +2326,63 @@ mod tests {
         let zoomed = fonts(&editor)?;
         assert!((zoomed.0 - first.0 * 2.0).abs() < 0.01);
         assert!((zoomed.1 - first.1 * 2.0).abs() < 0.01);
+        Ok(())
+    }
+
+    #[test]
+    fn editor_sample_uses_shared_scaling_without_scaling_its_pan() -> Result<(), String> {
+        let mut editor = test_editor()?;
+        editor.pan = Vec2::new(35.0, 70.0);
+        editor.zoom = 2.0;
+        let art = SkinArt::new(
+            Skin::default(),
+            Path::new(""),
+            &mut Assets::<Image>::default(),
+        );
+        let mut app = App::new();
+        let root = app.world_mut().spawn_empty().id();
+        let mut queue = bevy::ecs::world::CommandQueue::default();
+        Commands::new(&mut queue, app.world())
+            .entity(root)
+            .with_children(|parent| {
+                draw_scaled_sample(
+                    parent,
+                    &editor,
+                    &art,
+                    ArtKey::Die(glide_path_rules::Seat::Captain, 3),
+                    Rect::new(100.0, -10.0, 40.0, 40.0),
+                    30.0,
+                );
+            });
+        queue.apply(app.world_mut());
+        app.add_systems(Update, super::super::board_view::apply_preview_scale);
+        app.update();
+        let world = app.world_mut();
+        let (wrapper, placement) = world
+            .query_filtered::<(Entity, &Node), With<super::super::board_view::PreviewScale>>()
+            .single(world)
+            .map_err(|error| error.to_string())?;
+        assert_eq!((placement.left, placement.top), (px(235), px(50)));
+        assert_eq!((placement.width, placement.height), (px(80), px(80)));
+        let (node, transform) = world
+            .query::<(&Node, &UiTransform, &ChildOf)>()
+            .iter(world)
+            .find_map(|(node, transform, parent)| {
+                (parent.parent() == wrapper).then_some((node, transform))
+            })
+            .ok_or("sample")?;
+        assert_eq!(
+            (node.left, node.top, node.width, node.height),
+            (px(0), px(0), px(80), px(80))
+        );
+        assert_eq!(transform.rotation, Rot2::degrees(30.0));
+        assert_eq!(transform.scale, Vec2::ONE);
+        let (text, font) = world
+            .query::<(&Text, &TextFont)>()
+            .single(world)
+            .map_err(|error| error.to_string())?;
+        assert_eq!(text.0, "3");
+        assert_eq!(font.font_size, FontSize::Px(48.0));
         Ok(())
     }
 

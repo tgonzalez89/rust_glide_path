@@ -6,8 +6,8 @@ use bevy::prelude::*;
 
 use super::{
     ACCENT, Action, Chrome, Drag, Drawing, ERROR_COLOR, Editor, FOOT, Field, InspectorBody, LEFT,
-    PAGE, PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, artwork, button, checkbox,
-    cycle, field_value, placed, property_field, row, text, wrap_rotation,
+    PAGE, PANEL, Properties, RIGHT, SkinArt, TOP, ValidationMessage, button, checkbox, cycle,
+    field_value, placed, property_field, row, text, wrap_rotation,
 };
 use crate::ui::art::{ArtKey, Board};
 use crate::ui::layout::Rect;
@@ -242,12 +242,14 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
                 let (w, h) = editor.document.skin.board_size(Board::Main);
                 let node = placed(editor.pan.x, editor.pan.y, w * editor.zoom, h * editor.zoom);
                 if let Some((image, _)) = art.image(ArtKey::Plate(Board::Main)) {
-                    drawing.spawn(artwork::bundle(
+                    super::draw_scaled_image(
+                        drawing,
+                        editor,
                         ArtKey::Plate(Board::Main),
                         image,
-                        screen_bounds(editor, Rect::new(0.0, 0.0, w, h)),
+                        Rect::new(0.0, 0.0, w, h),
                         0.0,
-                    ));
+                    );
                 } else {
                     drawing.spawn((
                         node,
@@ -260,12 +262,9 @@ pub(super) fn draw(commands: &mut Commands, parent: Entity, editor: &Editor, art
                         && let Some(bounds) = item_rect(editor, item)
                         && let Some((image, _)) = art.image(asset.art)
                     {
-                        drawing.spawn(artwork::bundle(
-                            asset.art,
-                            image,
-                            screen_bounds(editor, bounds),
-                            item.angle,
-                        ));
+                        super::draw_scaled_image(
+                            drawing, editor, asset.art, image, bounds, item.angle,
+                        );
                     } else {
                         let position =
                             editor.pan + Vec2::new(item.center.0, item.center.1) * editor.zoom;

@@ -3,7 +3,7 @@
 use bevy::prelude::*;
 
 use super::sizing::Asset;
-use super::{Action, Editor, SkinArt, Target, artwork, button, calibration, cycle, row, text};
+use super::{Action, Editor, SkinArt, Target, button, calibration, cycle, row, text};
 use crate::ui::art::Anchor;
 use crate::ui::layout::{Rect, track_offset};
 use crate::ui::skin::{ComponentKind, TrackImage};
@@ -236,19 +236,7 @@ pub(super) fn draw(drawing: &mut ChildSpawnerCommands, editor: &Editor, art: &Sk
             && let Some(sample) = sample(editor, window)
             && let Some((image, _)) = art.image(sample.asset.art)
         {
-            let rect = sample.rect;
-            let position = editor.pan + Vec2::new(rect.x, rect.y) * editor.zoom;
-            drawing.spawn(artwork::bundle(
-                sample.asset.art,
-                image,
-                Rect::new(
-                    position.x,
-                    position.y,
-                    rect.w * editor.zoom,
-                    rect.h * editor.zoom,
-                ),
-                0.0,
-            ));
+            super::draw_scaled_image(drawing, editor, sample.asset.art, image, sample.rect, 0.0);
             for token in attachments(editor, &sample) {
                 calibration::draw_token(
                     drawing,
@@ -493,6 +481,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "The test exercises track placement, layering and visibility"
+    )]
     fn previews_render_in_the_shared_behind_board_layer_and_obey_visibility()
     -> Result<(), Box<dyn std::error::Error>> {
         let mut editor = editor()?;
@@ -531,33 +523,52 @@ mod tests {
         editor.zoom = 2.5;
         editor.pan = Vec2::new(17.0, -23.0);
         let render = |editor: &Editor| {
-            let mut world = World::new();
-            let parent = world.spawn_empty().id();
+            let mut app = App::new();
+            let parent = app.world_mut().spawn_empty().id();
             let mut queue = bevy::ecs::world::CommandQueue::default();
-            super::super::draw_canvas(&mut Commands::new(&mut queue, &world), parent, editor, &art);
-            queue.apply(&mut world);
-            world
+            super::super::draw_canvas(
+                &mut Commands::new(&mut queue, app.world()),
+                parent,
+                editor,
+                &art,
+            );
+            queue.apply(app.world_mut());
+            app.add_systems(Update, crate::ui::bevy_ui::board_view::apply_preview_scale);
+            app.update();
+            app
         };
-        let mut world = render(&editor);
+        let mut app = render(&editor);
+        let world = app.world_mut();
         let mut images = world.query::<(&ImageNode, &Node, &ChildOf)>();
-        assert_eq!(images.iter(&world).count(), 3);
+        assert_eq!(images.iter(world).count(), 3);
         for window in WINDOWS {
             let sample = sample(&editor, window).ok_or("sample")?;
             let (handle, _) = art.image(sample.asset.art).ok_or("image")?;
             let (_, node, parent) = images
-                .iter(&world)
+                .iter(world)
                 .find(|(image, _, _)| image.image == handle)
                 .ok_or("rendered track")?;
-            assert_eq!(world.get::<ZIndex>(parent.parent()), Some(&ZIndex(-1)));
+            let wrapper = parent.parent();
+            let layer = world
+                .get::<ChildOf>(wrapper)
+                .ok_or("track wrapper")?
+                .parent();
+            assert_eq!(world.get::<ZIndex>(layer), Some(&ZIndex(-1)));
             assert_eq!(
-                world
-                    .get::<Node>(parent.parent())
-                    .ok_or("track layer")?
-                    .overflow,
+                world.get::<Node>(layer).ok_or("track layer")?.overflow,
                 Overflow::default()
             );
-            assert_eq!(node.left, px(editor.pan.x + sample.rect.x * editor.zoom));
-            assert_eq!(node.top, px(editor.pan.y + sample.rect.y * editor.zoom));
+            let placement = world.get::<Node>(wrapper).ok_or("track placement")?;
+            assert_eq!(
+                placement.left,
+                px(editor.pan.x + sample.rect.x * editor.zoom)
+            );
+            assert_eq!(
+                placement.top,
+                px(editor.pan.y + sample.rect.y * editor.zoom)
+            );
+            assert_eq!(node.left, px(0));
+            assert_eq!(node.top, px(0));
             assert_eq!(node.width, px(sample.rect.w * editor.zoom));
             assert_eq!(node.height, px(sample.rect.h * editor.zoom));
         }
@@ -571,11 +582,13 @@ mod tests {
             assert!(end.cmple(editor.viewport).all());
         }
         editor.show_all = false;
-        let mut world = render(&editor);
-        assert_eq!(world.query::<&ImageNode>().iter(&world).count(), 2);
+        let mut app = render(&editor);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&ImageNode>().iter(world).count(), 2);
         editor.samples = false;
-        let mut world = render(&editor);
-        assert_eq!(world.query::<&ImageNode>().iter(&world).count(), 1);
+        let mut app = render(&editor);
+        let world = app.world_mut();
+        assert_eq!(world.query::<&ImageNode>().iter(world).count(), 1);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
